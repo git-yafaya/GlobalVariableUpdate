@@ -15,7 +15,7 @@ GVU（全局世界书变量更新）是本仓库里不属于任何作品的独�
 ## 不能动摇的设计约束
 
 - 基座仅提供运行机制：ID、数据结构、更新条例均由作者决定；基座不分配 ID、不重命名、不干预作者的数据设计。
-- 数据只存楼层变量的 `gvu` 键，只用 `updateVariablesWith` 改这一个键，绝不整楼替换（`replaceVariables`）。
+- 每个 ID 是楼层变量的顶层键，与 `stat_data` 同级，只存数据；元数据存登记键 `gvu`。基座只读写已在 `gvu` 中登记的 ID 键和 `gvu` 本身，只用 `updateVariablesWith`，绝不整楼替换（`replaceVariables`）。
 - 每个 ID 只能写入自身的根，由基座强制执行，不依赖作者自觉。
 - 基座不执行世界书中的任何代码；数据结构仅以 JSON 声明。
 - 不碰卡本身的 `stat_data`、`<UpdateVariable>` 和它的 schema。

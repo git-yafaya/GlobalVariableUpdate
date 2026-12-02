@@ -1,0 +1,448 @@
+// GVU 核心逻辑：结构声明解析、默认值、更新块提取、指令校验与应用、提示词文本。不依赖酒馆环境，可在 node 中测试。
+import * as jsonpatchModule from 'fast-json-patch';
+
+const jsonpatch = jsonpatchModule.applyOperation ? jsonpatchModule : jsonpatchModule.default;
+
+export const PROTOCOL_VERSION = 1;
+export const REGISTRY_KEY = 'gvu';
+export const RESERVED_IDS = new Set([
+  'gvu',
+  'stat_data',
+  'schema',
+  'display_data',
+  'delta_data',
+  'initialized_lorebooks',
+  'snapshot',
+]);
+
+const ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
+const FORBIDDEN_NAME_CHARS = /[.[\]]/;
+const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const STRUCTURE_COMMENT = /^\[GVU:([^:\]]+):结构\]$/;
+const COMPLETION_COMMENT = /^\[GVU:([^:\]]+):补全\]$/;
+const BLOCK_PATTERN = /<gvu:([a-z][a-z0-9_]{0,31})>([\s\S]*?)<\/gvu:\1>/g;
+const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/;
+const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
+
+/** 从条目注释中取出结构条目或补全条目的 ID；不是 GVU 条目时返回 null。 */
+export function matchEntryComment(comment) {
+  const text = String(comment ?? '').trim();
+  const structure = text.match(STRUCTURE_COMMENT);
+  if (structure) return { kind: 'structure', id: structure[1] };
+  const completion = text.match(COMPLETION_COMMENT);
+  if (completion) return { kind: 'completion', id: completion[1] };
+  return null;
+}
+
+/** 检查 ID 是否合法；合法时返回 null，否则返回原因。 */
+export function checkId(id) {
+  if (typeof id !== 'string' || !ID_PATTERN.test(id)) {
+    return 'ID 只能使用英文小写字母、数字和下划线，以字母开头，长度不超过 32 个字符';
+  }
+  if (RESERVED_IDS.has(id)) return `“${id}”是保留名，不能用作 ID`;
+  return null;
+}
+
+function checkName(name) {
+  if (name === '' || FORBIDDEN_NAME_CHARS.test(name) || FORBIDDEN_NAMES.has(name)) {
+    return `名称“${name}”不合法：不能为空，不能包含 . [ ]，也不能是 ${[...FORBIDDEN_NAMES].join('、')}`;
+  }
+  return null;
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toNumber(text) {
+  return text === undefined ? undefined : Number(text);
+}
+
+const LEAF_PARSERS = [
+  [/^int(?:\s+(-?\d+)\.\.(-?\d+))?$/, m => ({ type: 'int', min: toNumber(m[1]), max: toNumber(m[2]) })],
+  [
+    /^num(?:\s+(-?\d+(?:\.\d+)?)\.\.(-?\d+(?:\.\d+)?))?$/,
+    m => ({ type: 'num', min: toNumber(m[1]), max: toNumber(m[2]) }),
+  ],
+  [/^str(?:\s*(?:≤|<=)\s*(\d+))?$/, m => ({ type: 'str', maxLength: toNumber(m[1]) })],
+  [/^bool$/, () => ({ type: 'bool' })],
+  [/^str\[\](?:\s*(?:≤|<=)\s*(\d+))?$/, m => ({ type: 'str[]', maxItems: toNumber(m[1]) })],
+  [/^enum\s+(.+)$/, m => ({ type: 'enum', options: m[1].split('|').map(option => option.trim()) })],
+];
+
+function parseLeaf(source, path) {
+  const text = source.trim();
+  for (const [pattern, build] of LEAF_PARSERS) {
+    const match = text.match(pattern);
+    if (!match) continue;
+    const leaf = { kind: 'leaf', source: text, ...build(match) };
+    if (leaf.min !== undefined && leaf.min > leaf.max) throw new Error(`${path}：取值范围下限大于上限`);
+    if (leaf.type === 'enum' && (leaf.options.some(option => option === '') || new Set(leaf.options).size !== leaf.options.length)) {
+      throw new Error(`${path}：枚举选项不能为空或重复`);
+    }
+    return leaf;
+  }
+  throw new Error(`${path}：无法识别的类型“${text}”`);
+}
+
+function parseNode(raw, path) {
+  if (typeof raw === 'string') return parseLeaf(raw, path);
+  if (!isPlainObject(raw)) throw new Error(`${path}：枝必须写成对象，叶必须写成类型字符串`);
+  const keys = Object.keys(raw);
+  if (keys.includes('*')) {
+    if (keys.length !== 1) throw new Error(`${path}：动态枝只能包含一个键“*”`);
+    return { kind: 'dynamic', item: parseNode(raw['*'], `${path}/*`) };
+  }
+  if (keys.length === 0) throw new Error(`${path}：枝不能为空`);
+  const children = {};
+  for (const key of keys) {
+    const problem = checkName(key);
+    if (problem) throw new Error(`${path}：${problem}`);
+    children[key] = parseNode(raw[key], `${path}/${key}`);
+  }
+  return { kind: 'branch', children };
+}
+
+function emptyLeafValue(leaf) {
+  switch (leaf.type) {
+    case 'int':
+    case 'num':
+      if (leaf.min !== undefined && (0 < leaf.min || 0 > leaf.max)) return leaf.min;
+      return 0;
+    case 'str':
+      return '';
+    case 'bool':
+      return false;
+    case 'str[]':
+      return [];
+    case 'enum':
+      return leaf.options[0];
+  }
+  throw new Error(`未知的叶类型：${leaf.type}`);
+}
+
+/** 生成某个节点的默认数据：叶取空值，枝逐个子节点生成，动态枝为空对象。 */
+export function defaultValue(node) {
+  if (node.kind === 'leaf') return emptyLeafValue(node);
+  if (node.kind === 'dynamic') return {};
+  return Object.fromEntries(Object.entries(node.children).map(([key, child]) => [key, defaultValue(child)]));
+}
+
+function leafProblem(leaf, value) {
+  const inRange = number => leaf.min === undefined || (number >= leaf.min && number <= leaf.max);
+  switch (leaf.type) {
+    case 'int':
+      if (!Number.isInteger(value)) return '应为整数';
+      return inRange(value) ? null : `应在 ${leaf.min}..${leaf.max} 之间`;
+    case 'num':
+      if (typeof value !== 'number' || !Number.isFinite(value)) return '应为数值';
+      return inRange(value) ? null : `应在 ${leaf.min}..${leaf.max} 之间`;
+    case 'str':
+      if (typeof value !== 'string') return '应为字符串';
+      return leaf.maxLength === undefined || [...value].length <= leaf.maxLength ? null : `长度不能超过 ${leaf.maxLength}`;
+    case 'bool':
+      return typeof value === 'boolean' ? null : '应为布尔值';
+    case 'str[]':
+      if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) return '应为字符串数组';
+      return leaf.maxItems === undefined || value.length <= leaf.maxItems ? null : `项数不能超过 ${leaf.maxItems}`;
+    case 'enum':
+      return leaf.options.includes(value) ? null : `只能取 ${leaf.options.join('、')} 之一`;
+  }
+  return '未知类型';
+}
+
+/**
+ * 按结构校验一个值，缺少的叶按默认值补齐。
+ * @returns {{ok: true, value: any} | {ok: false, error: string}}
+ */
+export function normalizeValue(node, value, path = '') {
+  if (node.kind === 'leaf') {
+    const problem = leafProblem(node, value);
+    return problem ? { ok: false, error: `${path || '/'}：${problem}` } : { ok: true, value: structuredClone(value) };
+  }
+  if (!isPlainObject(value)) return { ok: false, error: `${path || '/'}：应为对象` };
+  const result = {};
+  if (node.kind === 'dynamic') {
+    for (const [key, member] of Object.entries(value)) {
+      const problem = checkName(key);
+      if (problem) return { ok: false, error: `${path}：${problem}` };
+      const child = normalizeValue(node.item, member, `${path}/${key}`);
+      if (!child.ok) return child;
+      result[key] = child.value;
+    }
+    return { ok: true, value: result };
+  }
+  for (const key of Object.keys(value)) {
+    if (!(key in node.children)) return { ok: false, error: `${path}/${key}：不在结构中` };
+  }
+  for (const [key, child] of Object.entries(node.children)) {
+    if (!(key in value)) {
+      result[key] = defaultValue(child);
+      continue;
+    }
+    const normalized = normalizeValue(child, value[key], `${path}/${key}`);
+    if (!normalized.ok) return normalized;
+    result[key] = normalized.value;
+  }
+  return { ok: true, value: result };
+}
+
+/** 把任意数据整理为符合结构的数据：不合法的叶重置为默认值，结构外的键丢弃。用于接续历史数据。 */
+export function conformData(node, value) {
+  if (node.kind === 'leaf') return leafProblem(node, value) ? emptyLeafValue(node) : structuredClone(value);
+  if (!isPlainObject(value)) return defaultValue(node);
+  if (node.kind === 'dynamic') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => !checkName(key))
+        .map(([key, member]) => [key, conformData(node.item, member)]),
+    );
+  }
+  return Object.fromEntries(
+    Object.entries(node.children).map(([key, child]) => [key, key in value ? conformData(child, value[key]) : defaultValue(child)]),
+  );
+}
+
+/**
+ * 解析结构条目的 JSON。
+ * @param {string} text 条目内容
+ * @param {string} commentId 条目注释中的 ID
+ * @returns {{ok: true, decl: {id: string, analysis: boolean, schema: object, defaultData: object}} | {ok: false, error: string}}
+ */
+export function parseStructureEntry(text, commentId) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, error: `结构条目不是合法的 JSON：${error.message}` };
+  }
+  if (!isPlainObject(raw)) return { ok: false, error: '结构条目应为 JSON 对象' };
+  if (raw.gvu !== PROTOCOL_VERSION) return { ok: false, error: `不支持的协议版本 ${raw.gvu}，当前支持 ${PROTOCOL_VERSION}` };
+  const idProblem = checkId(raw.id);
+  if (idProblem) return { ok: false, error: idProblem };
+  if (raw.id !== commentId) return { ok: false, error: `JSON 中的 id“${raw.id}”与条目注释中的“${commentId}”不一致` };
+  let schema;
+  try {
+    schema = parseNode(raw['结构'], '');
+  } catch (error) {
+    return { ok: false, error: `结构有误：${error.message}` };
+  }
+  if (schema.kind === 'leaf') return { ok: false, error: '根必须是枝或动态枝' };
+  const defaults = normalizeValue(schema, raw['默认'] ?? {});
+  if (!defaults.ok) return { ok: false, error: `默认值有误：${defaults.error}` };
+  return { ok: true, decl: { id: raw.id, analysis: raw['分析'] === true, schema, defaultData: defaults.value } };
+}
+
+function decodePointer(path) {
+  return path
+    .split('/')
+    .slice(1)
+    .map(segment => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+}
+
+function resolvePath(schema, segments) {
+  let node = schema;
+  let parentKind = null;
+  let arrayLeaf = null;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (node.kind === 'branch') {
+      if (!Object.hasOwn(node.children, segment)) return { error: '路径不在结构中' };
+      node = node.children[segment];
+      parentKind = 'branch';
+    } else if (node.kind === 'dynamic') {
+      const problem = checkName(segment);
+      if (problem) return { error: problem };
+      node = node.item;
+      parentKind = 'dynamic';
+    } else if (node.type === 'str[]' && index === segments.length - 1 && /^(?:-|\d+)$/.test(segment)) {
+      arrayLeaf = node;
+      node = { kind: 'element' };
+      parentKind = 'array';
+    } else {
+      return { error: '路径不在结构中' };
+    }
+  }
+  return { node, parentKind, arrayLeaf };
+}
+
+function checkOperation(schema, operation) {
+  if (!isPlainObject(operation)) return { error: '指令应为对象' };
+  if (!SUPPORTED_OPS.has(operation.op)) return { error: `不支持的操作“${operation.op}”` };
+  if (typeof operation.path !== 'string' || !operation.path.startsWith('/')) return { error: '路径应以 / 开头' };
+  const segments = decodePointer(operation.path);
+  const target = resolvePath(schema, segments);
+  if (target.error) return { error: target.error };
+  if (operation.op === 'remove') {
+    if (target.parentKind !== 'dynamic' && target.parentKind !== 'array') return { error: '固定枝和固定叶不能删除' };
+    return { operation: { op: 'remove', path: operation.path }, segments };
+  }
+  if (!('value' in operation)) return { error: '缺少 value' };
+  if (target.node.kind === 'element') {
+    if (typeof operation.value !== 'string') return { error: '数组元素应为字符串' };
+    return { operation: { op: operation.op, path: operation.path, value: operation.value }, segments, arrayLeaf: target.arrayLeaf };
+  }
+  const normalized = normalizeValue(target.node, operation.value, operation.path);
+  if (!normalized.ok) return { error: normalized.error };
+  return { operation: { op: operation.op, path: operation.path, value: normalized.value }, segments };
+}
+
+function valueAt(data, segments) {
+  return segments.reduce((current, segment) => current?.[segment], data);
+}
+
+/**
+ * 在数据副本上逐条执行指令，每条都按结构校验；不合法的指令被撤销，其余照常执行。
+ * @returns {{data: object, applied: object[], rejected: {operation: any, reason: string}[]}}
+ */
+export function applyPatch(schema, data, operations) {
+  if (!Array.isArray(operations)) {
+    return { data, applied: [], rejected: [{ operation: operations, reason: '指令列表应为数组' }] };
+  }
+  let current = data;
+  const applied = [];
+  const rejected = [];
+  for (const operation of operations) {
+    const checked = checkOperation(schema, operation);
+    if (checked.error) {
+      rejected.push({ operation, reason: checked.error });
+      continue;
+    }
+    let next;
+    try {
+      next = jsonpatch.applyOperation(current, checked.operation, true, false).newDocument;
+    } catch (error) {
+      rejected.push({ operation, reason: error.message });
+      continue;
+    }
+    if (checked.arrayLeaf?.maxItems !== undefined) {
+      const array = valueAt(next, checked.segments.slice(0, -1));
+      if (array.length > checked.arrayLeaf.maxItems) {
+        rejected.push({ operation, reason: `项数不能超过 ${checked.arrayLeaf.maxItems}` });
+        continue;
+      }
+    }
+    current = next;
+    applied.push(checked.operation);
+  }
+  return { data: current, applied, rejected };
+}
+
+/** 53 位字符串散列，用作更新块和正文的指纹。 */
+export function fingerprint(text) {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+function stripCodeFence(text) {
+  const trimmed = text.trim();
+  const fenced = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n?```$/);
+  return fenced ? fenced[1] : trimmed;
+}
+
+/**
+ * 提取正文中的全部 GVU 更新块。
+ * @returns {{id: string, fingerprint: string, operations: any, error: string | null}[]}
+ */
+export function extractBlocks(text) {
+  return [...String(text ?? '').matchAll(BLOCK_PATTERN)].map(match => {
+    const patch = match[2].match(PATCH_PATTERN);
+    const block = { id: match[1], fingerprint: fingerprint(match[0]), operations: null, error: null };
+    if (!patch) return { ...block, error: '缺少 <GVUPatch>' };
+    try {
+      return { ...block, operations: JSON.parse(stripCodeFence(patch[1])) };
+    } catch (error) {
+      return { ...block, error: `GVUPatch 不是合法的 JSON：${error.message}` };
+    }
+  });
+}
+
+/**
+ * 在基础数据上结算某个 ID 尚未结算过的更新块。
+ * @param {{id: string, schema: object}} decl
+ * @param {object} baseData 上一版数据
+ * @param {ReturnType<typeof extractBlocks>} blocks 正文中的全部更新块
+ * @param {string[]} settledPrints 已结算的块指纹
+ */
+export function settleBlocks(decl, baseData, blocks, settledPrints = []) {
+  const prints = [...settledPrints];
+  let data = baseData;
+  let applied = 0;
+  const rejected = [];
+  for (const block of blocks) {
+    if (block.id !== decl.id || prints.includes(block.fingerprint)) continue;
+    prints.push(block.fingerprint);
+    if (block.error) {
+      rejected.push({ operation: null, reason: block.error });
+      continue;
+    }
+    const result = applyPatch(decl.schema, data, block.operations);
+    data = result.data;
+    applied += result.applied.length;
+    rejected.push(...result.rejected);
+  }
+  return { data, applied, rejected, prints };
+}
+
+function escapeSegment(segment) {
+  return segment.replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+/** 逐行列出结构：每个叶的路径与类型，动态枝以 * 表示。 */
+export function renderStructure(node, prefix = '') {
+  if (node.kind === 'leaf') return [`${prefix}: ${node.source}`];
+  if (node.kind === 'dynamic') return renderStructure(node.item, `${prefix}/*`);
+  return Object.entries(node.children).flatMap(([key, child]) => renderStructure(child, `${prefix}/${escapeSegment(key)}`));
+}
+
+/** 逐行列出数据：“路径: 值”。 */
+export function renderData(node, value, prefix = '') {
+  if (node.kind === 'leaf') return [`${prefix}: ${JSON.stringify(value)}`];
+  if (node.kind === 'dynamic') {
+    const entries = Object.entries(value ?? {});
+    if (entries.length === 0) return [`${prefix}: {}`];
+    return entries.flatMap(([key, member]) => renderData(node.item, member, `${prefix}/${escapeSegment(key)}`));
+  }
+  return Object.entries(node.children).flatMap(([key, child]) =>
+    renderData(child, value?.[key], `${prefix}/${escapeSegment(key)}`),
+  );
+}
+
+const PROTOCOL_PROMPT = `[GVU 变量更新规则]
+以下各 ID 的数据由 GVU 维护。正文写完后，对本轮数据有变化的每个 ID，在回复末尾各输出一个更新块；数据没有变化的 ID 不输出。格式：
+<gvu:ID>
+<analysis>本轮哪些路径需要更新及原因</analysis>
+<GVUPatch>[{"op":"replace","path":"/枝/叶","value":31}]</GVUPatch>
+</gvu:ID>
+- 只有标注“需要分析”的 ID 输出 <analysis>，且必须写在 <GVUPatch> 之前；其余 ID 省略 <analysis>。
+- path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为任意名称。
+- 支持 add、replace、remove；向数组末尾追加使用 /路径/-；remove 只能用于 * 位置的成员和数组元素。
+- JSON 字符串中的 < 一律写作 \\u003c。
+- GVU 的更新不得写入 <UpdateVariable> 或 <JSONPatch>。`;
+
+/**
+ * 生成本轮注入给模型的完整提示词。
+ * @param {{decl: object, data: object, completion: string | null}[]} items
+ */
+export function renderPrompt(items) {
+  const sections = items.map(({ decl, data, completion }) => {
+    const lines = [
+      `[GVU · ${decl.id}]${decl.analysis ? '（需要分析）' : ''}`,
+      '结构：',
+      ...renderStructure(decl.schema),
+      '当前数据：',
+      ...renderData(decl.schema, data),
+    ];
+    if (completion) lines.push(`[GVU · ${decl.id} · 补全]`, completion.trim());
+    return lines.join('\n');
+  });
+  return [PROTOCOL_PROMPT, ...sections].join('\n\n');
+}

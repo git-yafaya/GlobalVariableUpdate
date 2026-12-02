@@ -1,0 +1,186 @@
+// 核心逻辑测试：结构解析、默认值、指令校验、更新块提取与结算。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyPatch,
+  conformData,
+  extractBlocks,
+  matchEntryComment,
+  parseStructureEntry,
+  renderData,
+  renderPrompt,
+  settleBlocks,
+} from '../src/core.js';
+
+// 作者协议第四节的标准示例
+const DEMO = JSON.stringify({
+  gvu: 1,
+  id: 'yafaya_demo',
+  分析: true,
+  结构: {
+    枝A: { 叶1: 'int 0..100', 叶2: 'str ≤8' },
+    动态枝B: { '*': { 叶3: 'str[] ≤10', 叶4: 'enum 甲|乙|丙' } },
+  },
+  默认: { 枝A: { 叶1: 50 } },
+});
+
+function demoDecl() {
+  const result = parseStructureEntry(DEMO, 'yafaya_demo');
+  assert.equal(result.ok, true, result.error);
+  return result.decl;
+}
+
+test('识别结构条目和补全条目的注释', () => {
+  assert.deepEqual(matchEntryComment(' [GVU:yafaya_demo:结构] '), { kind: 'structure', id: 'yafaya_demo' });
+  assert.deepEqual(matchEntryComment('[GVU:yafaya_demo:补全]'), { kind: 'completion', id: 'yafaya_demo' });
+  assert.equal(matchEntryComment('普通条目'), null);
+});
+
+test('解析标准示例并生成默认数据', () => {
+  const decl = demoDecl();
+  assert.equal(decl.analysis, true);
+  assert.deepEqual(decl.defaultData, { 枝A: { 叶1: 50, 叶2: '' }, 动态枝B: {} });
+});
+
+test('拒绝不合格的结构条目', () => {
+  const cases = [
+    [{ gvu: 1, id: 'Bad', 结构: { a: 'int' } }, 'Bad', '英文小写'],
+    [{ gvu: 1, id: 'stat_data', 结构: { a: 'int' } }, 'stat_data', '保留名'],
+    [{ gvu: 1, id: 'a1', 结构: { a: 'int' } }, 'a2', '不一致'],
+    [{ gvu: 2, id: 'a1', 结构: { a: 'int' } }, 'a1', '协议版本'],
+    [{ gvu: 1, id: 'a1', 结构: { 'x.y': 'int' } }, 'a1', '不能包含'],
+    [{ gvu: 1, id: 'a1', 结构: { a: 'float' } }, 'a1', '无法识别'],
+    [{ gvu: 1, id: 'a1', 结构: { a: 'int 5..1' } }, 'a1', '下限大于上限'],
+    [{ gvu: 1, id: 'a1', 结构: { a: 'int 0..10' }, 默认: { a: 11 } }, 'a1', '默认值有误'],
+    [{ gvu: 1, id: 'a1', 结构: { a: 'int' }, 默认: { b: 1 } }, 'a1', '不在结构中'],
+  ];
+  for (const [raw, commentId, expected] of cases) {
+    const result = parseStructureEntry(JSON.stringify(raw), commentId);
+    assert.equal(result.ok, false);
+    assert.match(result.error, new RegExp(expected));
+  }
+  assert.match(parseStructureEntry('{', 'a1').error, /不是合法的 JSON/);
+});
+
+test('范围不含 0 的数值默认取下限，动态枝预置成员补齐缺少的叶', () => {
+  const result = parseStructureEntry(
+    JSON.stringify({
+      gvu: 1,
+      id: 'a1',
+      结构: { 心情: 'int 1..5', 角色: { '*': { 好感: 'int', 标签: 'str[]' } } },
+      默认: { 角色: { 小明: { 好感: 3 } } },
+    }),
+    'a1',
+  );
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(result.decl.defaultData, { 心情: 1, 角色: { 小明: { 好感: 3, 标签: [] } } });
+});
+
+test('执行作者协议的示例指令', () => {
+  const decl = demoDecl();
+  const result = applyPatch(decl.schema, decl.defaultData, [
+    { op: 'replace', path: '/枝A/叶1', value: 53 },
+    { op: 'add', path: '/动态枝B/新名称', value: { 叶3: [], 叶4: '甲' } },
+    { op: 'add', path: '/动态枝B/新名称/叶3/-', value: '某项' },
+  ]);
+  assert.equal(result.rejected.length, 0);
+  assert.equal(result.data.枝A.叶1, 53);
+  assert.deepEqual(result.data.动态枝B.新名称, { 叶3: ['某项'], 叶4: '甲' });
+  assert.equal(decl.defaultData.枝A.叶1, 50, '原数据不应被修改');
+});
+
+test('撤销不合法的指令，其余照常执行', () => {
+  const decl = demoDecl();
+  const result = applyPatch(decl.schema, decl.defaultData, [
+    { op: 'replace', path: '/枝A/叶1', value: 101 },
+    { op: 'replace', path: '/枝A/叶2', value: '超过八个字的字符串呢' },
+    { op: 'remove', path: '/枝A/叶1' },
+    { op: 'replace', path: '/不存在', value: 1 },
+    { op: 'move', path: '/枝A/叶1', from: '/枝A/叶1' },
+    { op: 'replace', path: '', value: {} },
+    { op: 'add', path: '/动态枝B/a.b', value: {} },
+    { op: 'add', path: '/动态枝B/x', value: { 叶5: 1 } },
+    { op: 'replace', path: '/动态枝B/不存在的成员', value: { 叶4: '乙' } },
+    { op: 'replace', path: '/枝A/叶2', value: '合法' },
+  ]);
+  assert.equal(result.applied.length, 1);
+  assert.equal(result.rejected.length, 9);
+  assert.equal(result.data.枝A.叶2, '合法');
+  assert.equal(result.data.枝A.叶1, 50);
+});
+
+test('新建动态成员时补齐缺少的叶，删除成员与数组元素', () => {
+  const decl = demoDecl();
+  let { data } = applyPatch(decl.schema, decl.defaultData, [{ op: 'add', path: '/动态枝B/甲', value: {} }]);
+  assert.deepEqual(data.动态枝B.甲, { 叶3: [], 叶4: '甲' });
+  ({ data } = applyPatch(decl.schema, data, [
+    { op: 'add', path: '/动态枝B/甲/叶3/-', value: 'a' },
+    { op: 'add', path: '/动态枝B/甲/叶3/-', value: 'b' },
+    { op: 'remove', path: '/动态枝B/甲/叶3/0' },
+  ]));
+  assert.deepEqual(data.动态枝B.甲.叶3, ['b']);
+  ({ data } = applyPatch(decl.schema, data, [{ op: 'remove', path: '/动态枝B/甲' }]));
+  assert.deepEqual(data.动态枝B, {});
+});
+
+test('数组超过最大项数时撤销追加', () => {
+  const result = parseStructureEntry(JSON.stringify({ gvu: 1, id: 'a1', 结构: { 列表: 'str[] ≤2' } }), 'a1');
+  const { schema, defaultData } = result.decl;
+  const patched = applyPatch(schema, defaultData, [
+    { op: 'add', path: '/列表/-', value: '1' },
+    { op: 'add', path: '/列表/-', value: '2' },
+    { op: 'add', path: '/列表/-', value: '3' },
+  ]);
+  assert.deepEqual(patched.data.列表, ['1', '2']);
+  assert.match(patched.rejected[0].reason, /项数/);
+});
+
+test('提取更新块：多个 ID、缺少补丁、非法 JSON、代码围栏和转义的 <', () => {
+  const text = [
+    '正文',
+    '<gvu:aaa><analysis>分析</analysis><GVUPatch>[{"op":"replace","path":"/x","value":"\\u003c标签>"}]</GVUPatch></gvu:aaa>',
+    '<gvu:bbb>没有补丁</gvu:bbb>',
+    '<gvu:ccc><GVUPatch>[不是 JSON]</GVUPatch></gvu:ccc>',
+    '<gvu:ddd><GVUPatch>\n```json\n[]\n```\n</GVUPatch></gvu:ddd>',
+    '<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>',
+  ].join('\n');
+  const blocks = extractBlocks(text);
+  assert.deepEqual(
+    blocks.map(block => block.id),
+    ['aaa', 'bbb', 'ccc', 'ddd'],
+  );
+  assert.equal(blocks[0].operations[0].value, '<标签>');
+  assert.match(blocks[1].error, /缺少/);
+  assert.match(blocks[2].error, /不是合法的 JSON/);
+  assert.deepEqual(blocks[3].operations, []);
+});
+
+test('同一更新块只结算一次', () => {
+  const decl = demoDecl();
+  const text = '<gvu:yafaya_demo><GVUPatch>[{"op":"add","path":"/动态枝B/甲","value":{}},{"op":"add","path":"/动态枝B/甲/叶3/-","value":"a"}]</GVUPatch></gvu:yafaya_demo>';
+  const blocks = extractBlocks(text);
+  const first = settleBlocks(decl, decl.defaultData, blocks, []);
+  assert.equal(first.applied, 2);
+  const again = settleBlocks(decl, first.data, blocks, first.prints);
+  assert.equal(again.applied, 0);
+  assert.deepEqual(again.data.动态枝B.甲.叶3, ['a']);
+  const continued = extractBlocks(`${text}\n<gvu:yafaya_demo><GVUPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"b"}]</GVUPatch></gvu:yafaya_demo>`);
+  const next = settleBlocks(decl, first.data, continued, first.prints);
+  assert.deepEqual(next.data.动态枝B.甲.叶3, ['a', 'b']);
+});
+
+test('接续历史数据时按新结构整理', () => {
+  const decl = demoDecl();
+  const conformed = conformData(decl.schema, { 枝A: { 叶1: 'x', 叶2: 'ok', 旧叶: 1 }, 动态枝B: { 甲: { 叶4: '丁' } } });
+  assert.deepEqual(conformed, { 枝A: { 叶1: 0, 叶2: 'ok' }, 动态枝B: { 甲: { 叶3: [], 叶4: '甲' } } });
+});
+
+test('提示词列出结构、当前数据和补全提示', () => {
+  const decl = demoDecl();
+  const prompt = renderPrompt([{ decl, data: decl.defaultData, completion: '根据剧情补全。' }]);
+  assert.match(prompt, /\[GVU · yafaya_demo\]（需要分析）/);
+  assert.match(prompt, /\/动态枝B\/\*\/叶4: enum 甲\|乙\|丙/);
+  assert.match(prompt, /\/枝A\/叶1: 50/);
+  assert.match(prompt, /根据剧情补全。/);
+  assert.deepEqual(renderData(decl.schema, decl.defaultData), ['/枝A/叶1: 50', '/枝A/叶2: ""', '/动态枝B: {}']);
+});

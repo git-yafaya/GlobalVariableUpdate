@@ -74,6 +74,7 @@ export const PACKAGE_CSS = `
 .gvu-foot { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 12px 14px 12px 22px; border-top: 1px solid var(--gvu-line); }
 .gvu-foot:empty { display: none; }
 .gvu-foot-info { margin-right: auto; color: var(--gvu-muted); font-size: 0.9em; }
+.gvu-foot-info.is-warn { color: var(--gvu-warn); }
 .gvu-stage { min-height: 100%; display: flex; flex-direction: column; }
 .gvu-stage > .gvu-drop { flex: 1; }
 .gvu-stage.is-enter { animation: gvu-fade 0.2s ease both; }
@@ -89,6 +90,8 @@ export const PACKAGE_CSS = `
 .gvu-btn.is-primary:hover { filter: brightness(1.08); }
 .gvu-btn.is-ghost { border-color: transparent; background: none; color: var(--gvu-muted); }
 .gvu-btn.is-ghost:hover { color: var(--gvu-fg); background: var(--gvu-soft); }
+.gvu-btn.is-danger { border-color: transparent; background: var(--gvu-err); color: #fff; font-weight: 600; }
+.gvu-btn.is-danger:hover { filter: brightness(1.08); }
 .gvu-btn.is-small { height: 28px; padding: 0 10px; font-size: 0.88em; }
 .gvu-btn:disabled { opacity: 0.4; cursor: default; filter: none; }
 
@@ -129,6 +132,9 @@ export const PACKAGE_CSS = `
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .gvu-row.is-on .gvu-check { background: var(--gvu-accent); border-color: var(--gvu-accent); color: #fff; }
+.gvu-row.is-disabled { cursor: default; opacity: 0.55; }
+.gvu-row.is-disabled:hover { background: none; }
+.gvu-row-meta { flex: none; font-size: 0.85em; color: var(--gvu-muted); }
 .gvu-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gvu-empty { display: grid; place-items: center; gap: 10px; padding: 36px 12px; color: var(--gvu-muted); text-align: center; }
 .gvu-empty i { font-size: 1.6em; opacity: 0.6; }

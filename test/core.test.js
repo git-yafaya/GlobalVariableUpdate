@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyPatch,
+  clearRegisteredIds,
+  countRegisteredIds,
   literal,
   conformData,
   extractBlocks,
@@ -225,4 +227,20 @@ test('注入的名称与数据不含宏和模板标记，JSON 解析后还原', 
   assert.doesNotMatch(dataPart, /<|\{\{/);
   assert.equal(JSON.parse(literal(JSON.stringify('<% x %>{{setvar::a::1}}'))), '<% x %>{{setvar::a::1}}');
   assert.deepEqual(renderData(decl.schema, data)[1], '/枝A/叶2: "<user>{{char}}"', '回复下方的显示不转义');
+});
+
+test('清除指定 ID：覆盖全部楼层和全部 swipe，只删已登记的键', () => {
+  const registered = (extra = {}) => ({ aaa: { x: 1 }, bbb: { y: 2 }, gvu: { aaa: {}, bbb: {} }, stat_data: { z: 3 }, ...extra });
+  const chat = [
+    { variables: [registered(), { aaa: { x: 9 }, gvu: { aaa: {} } }] },
+    { variables: { 0: { aaa: '其他扩展的同名键' } } },
+    { variables: { 0: registered(), 1: registered() } },
+    {},
+  ];
+  assert.deepEqual([...countRegisteredIds(chat)], [['aaa', 2], ['bbb', 2]]);
+  assert.equal(clearRegisteredIds(chat, ['aaa']), 4);
+  assert.deepEqual(chat[0].variables, [{ bbb: { y: 2 }, gvu: { bbb: {} }, stat_data: { z: 3 } }, {}]);
+  assert.deepEqual(chat[1].variables[0], { aaa: '其他扩展的同名键' });
+  assert.deepEqual(chat[2].variables[1].gvu, { bbb: {} });
+  assert.deepEqual([...countRegisteredIds(chat)], [['bbb', 2]]);
 });

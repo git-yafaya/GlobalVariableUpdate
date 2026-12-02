@@ -2,7 +2,9 @@
 import {
   PROTOCOL_VERSION,
   REGISTRY_KEY,
+  clearRegisteredIds,
   conformData,
+  countRegisteredIds,
   extractBlocks,
   fingerprint,
   matchEntryComment,
@@ -308,6 +310,28 @@ function onMessageReceived(messageId, type) {
     ensureFloorConsistent(messageId);
   }
   renderDisplay(messageId);
+}
+
+/** 当前聊天中已登记的 ID，以及它是否仍由生效的世界书声明。 */
+export async function listStoredIds() {
+  await loadDeclarations();
+  return [...countRegisteredIds(tavernContext().chat)].map(([id, floors]) => ({ id, floors, active: state.decls.has(id) }));
+}
+
+/**
+ * 清除指定 ID 在全部楼层、全部 swipe 中的数据和登记（设计草稿第十一节）。
+ * 只清除已不生效的 ID：仍生效时，核对楼层会按正文中的旧更新块把数据算回来。
+ */
+export async function clearStoredIds(ids, chatId) {
+  await loadDeclarations();
+  if (currentChatId() !== chatId) throw new Error('聊天已切换，请重新选择');
+  if (state.generating) throw new Error('正在生成回复，请在生成结束后再清除');
+  const active = ids.filter(id => state.decls.has(id));
+  if (active.length > 0) throw new Error(`${active.join('、')} 仍由生效的世界书声明，请先解绑`);
+  const context = tavernContext();
+  const changed = clearRegisteredIds(context.chat, ids);
+  await context.saveChat();
+  return changed;
 }
 
 function ensureStyle() {

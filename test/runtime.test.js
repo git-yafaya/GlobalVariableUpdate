@@ -17,11 +17,12 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     books: { 书: ids.map(id => ({ name: `[GVU:${id}:结构]`, content: STRUCTURE(id) })) },
     injected: null,
     chatId: 'chat-1',
+    saved: 0,
   };
   Object.assign(globalThis, {
     window: globalThis,
     toastr: { warning() {}, info() {}, error() {} },
-    SillyTavern: { getContext: () => ({ chat: env.chat, getCurrentChatId: () => env.chatId }) },
+    SillyTavern: { getContext: () => ({ chat: env.chat, getCurrentChatId: () => env.chatId, saveChat: async () => (env.saved += 1) }) },
     $: () => ({ length: 0, each() {}, siblings: () => ({ remove() {} }) }),
     tavern_events: new Proxy({}, { get: (_target, key) => String(key) }),
     eventOn: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
@@ -38,7 +39,7 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     uninjectPrompts: () => (env.injected = null),
     retrieveDisplayedMessage: () => ({ length: 0 }),
   });
-  await import(`../src/runtime.js?instance=${++loadCount}`);
+  env.runtime = await import(`../src/runtime.js?instance=${++loadCount}`);
   await new Promise(resolve => setTimeout(resolve, 0));
   env.emit = async (event, ...args) => {
     for (const handler of handlers.get(event) ?? []) await handler(...args);
@@ -138,3 +139,19 @@ test('在末楼生成新 swipe 时，父层是紧前一楼', async () => {
   assert.match(env.injected, /\/x: 7/);
 });
 
+test('清除指定 ID：拒绝仍生效的 ID，清除已解绑的 ID 并保存聊天', async () => {
+  const floor = settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] });
+  floor.variables.zzz = { 旧: 1 };
+  floor.variables.gvu.zzz = { 协议: 1 };
+  const env = await setup({ chat: [user('你好'), { ...floor, variables: [floor.variables] }] });
+  assert.deepEqual(await env.runtime.listStoredIds(), [
+    { id: 'aaa', floors: 1, active: true },
+    { id: 'zzz', floors: 1, active: false },
+  ]);
+  await assert.rejects(env.runtime.clearStoredIds(['aaa'], 'chat-1'), /请先解绑/);
+  await assert.rejects(env.runtime.clearStoredIds(['zzz'], 'chat-2'), /聊天已切换/);
+  assert.equal(await env.runtime.clearStoredIds(['zzz'], 'chat-1'), 1);
+  assert.equal(env.chat[1].variables[0].zzz, undefined);
+  assert.equal(env.chat[1].variables[0].aaa.x, 7);
+  assert.equal(env.saved, 1);
+});

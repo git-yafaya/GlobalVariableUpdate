@@ -3,7 +3,7 @@
 import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, nameKey, regexStage, validatePackage } from './package.js';
 import { PACKAGE_CSS } from './package-style.js';
 
-const BUTTON_NAME = 'GVU 包';
+const BUTTON_NAME = 'GVU';
 const INDEX_KEY = '导入记录';
 const PACKAGE_STYLE_ID = 'gvu-package-style';
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
@@ -1041,6 +1041,72 @@ async function renderRecords(view) {
   );
 }
 
+// ── 数据 ──
+
+/** 列出当前聊天已登记的 ID，清除选中的 ID（设计草稿第十一节）；仍生效的 ID 不能选。 */
+async function renderStoredData(view) {
+  const generation = view.generation;
+  const chatId = currentChatId();
+  const stored = await listStoredIds();
+  if (view.generation !== generation) return;
+  if (stored.length === 0) {
+    view.body.append(h('div', { class: 'gvu-empty', style: 'padding: 72px 12px' }, icon('database'), '当前聊天没有 GVU 数据'));
+    return;
+  }
+  const selected = new Set();
+  const clear = button('清除', { kind: 'is-danger', iconName: 'trash-can', disabled: true, onclick: confirm });
+  const rows = stored.map(({ id, floors, active }) => {
+    const meta = h('span', { class: 'gvu-row-meta' }, `${floors} 层`);
+    if (active) {
+      return h(
+        'div',
+        { class: 'gvu-row is-disabled', 'aria-disabled': 'true', title: '所在世界书仍生效，解绑后才能清除', 'data-name': id },
+        h('span', { class: 'gvu-check' }),
+        h('span', { class: 'gvu-row-name' }, id),
+        badge('生效中'),
+        meta,
+      );
+    }
+    const row = selectRow(id, on => {
+      if (on) selected.add(id);
+      else selected.delete(id);
+      list.setCount(selected.size);
+      clear.prop('disabled', selected.size === 0);
+    });
+    return row.append(meta);
+  });
+  const list = column('当前聊天的数据', rows, '搜索 ID', '');
+  view.body.append(list.element);
+  showActions();
+
+  function showActions() {
+    view.foot.empty().append(h('span', { class: 'gvu-foot-info' }), clear);
+  }
+
+  function confirm() {
+    const ids = [...selected];
+    const go = button('确认清除', {
+      kind: 'is-danger',
+      onclick: guarded('清除数据', async () => {
+        go.prop('disabled', true);
+        try {
+          const changed = await clearStoredIds(ids, chatId);
+          packageNotifier?.success(`已清除 ${ids.join('、')}，共 ${changed} 条回复的数据`, 'GVU');
+        } finally {
+          if (view.generation === generation) view.reload();
+        }
+      }),
+    });
+    view.foot
+      .empty()
+      .append(
+        h('span', { class: 'gvu-foot-info is-warn' }, `将删除 ${ids.join('、')} 在本聊天全部楼层和候选回复中的数据，无法恢复`),
+        button('取消', { kind: 'is-ghost', onclick: showActions }),
+        go,
+      );
+  }
+}
+
 // ── 面板 ──
 
 let panelOpen = false;
@@ -1056,11 +1122,13 @@ function openPanel() {
   if (panelOpen) return;
   panelOpen = true;
   ensurePackageStyle();
-  const tabs = { 打包: renderPack, 导入: renderImport, 记录: renderRecords };
+  const tabs = { 打包: renderPack, 导入: renderImport, 记录: renderRecords, 数据: renderStoredData };
   const body = h('div', { class: 'gvu-body' });
   const foot = h('div', { class: 'gvu-foot' });
-  const view = { body, foot, close };
+  const view = { body, foot, close, reload: () => show(current) };
+  let current = '导入';
   const show = tab => {
+    current = tab;
     // 异步渲染的页面据此判断用户是否已切到别的页
     view.generation = (view.generation ?? 0) + 1;
     openDropdown?.close();

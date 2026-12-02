@@ -482,3 +482,53 @@ export function renderPrompt(items) {
   });
   return [PROTOCOL_PROMPT, ...sections].join('\n\n');
 }
+
+/** 一条消息全部 swipe 的变量对象。酒馆助手按 swipe 序号存放，旧数据可能是以序号为键的普通对象。 */
+function swipeVariables(message) {
+  const all = message?.variables;
+  if (typeof all !== 'object' || all === null) return [];
+  return Object.entries(all)
+    .filter(([key, value]) => /^\d+$/.test(key) && typeof value === 'object' && value !== null)
+    .map(([, value]) => value);
+}
+
+/** 该 swipe 的变量中已登记的 ID；只认登记键的自有属性。 */
+function registeredIdsOf(variables) {
+  const registry = variables[REGISTRY_KEY];
+  return typeof registry === 'object' && registry !== null ? Object.keys(registry) : [];
+}
+
+/**
+ * 统计聊天中已登记的 ID，覆盖每个楼层的全部 swipe。
+ * @returns {Map<string, number>} ID → 含该 ID 的楼层数
+ */
+export function countRegisteredIds(chat) {
+  const counts = new Map();
+  for (const message of chat) {
+    const ids = new Set(swipeVariables(message).flatMap(registeredIdsOf));
+    for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * 从每个楼层的全部 swipe 中删除指定 ID 的数据键及其登记；未登记的同名键属于其他扩展，不动。
+ * @returns {number} 改动的 swipe 数
+ */
+export function clearRegisteredIds(chat, ids) {
+  let changed = 0;
+  for (const message of chat) {
+    for (const variables of swipeVariables(message)) {
+      const registry = variables[REGISTRY_KEY];
+      const targets = ids.filter(id => typeof registry === 'object' && registry !== null && Object.hasOwn(registry, id));
+      if (targets.length === 0) continue;
+      for (const id of targets) {
+        delete variables[id];
+        delete registry[id];
+      }
+      if (Object.keys(registry).length === 0) delete variables[REGISTRY_KEY];
+      changed += 1;
+    }
+  }
+  return changed;
+}

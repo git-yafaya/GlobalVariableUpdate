@@ -19,7 +19,7 @@ npm test
 npm run build
 ```
 
-The build output is `dist/gvu.js`. Paste its entire content into a new Tavern Helper script and enable it. After turning on the script's button switch, a "GVU 包" button appears above the input box for packing, importing and viewing import records.
+The build output is `dist/gvu.js`. Paste its entire content into a new Tavern Helper script and enable it. After turning on the script's button switch, a "GVU" button appears above the input box for packing, importing, viewing import records, and clearing the data of unbound worldbooks from the current chat.
 
 ## Writing worldbooks
 

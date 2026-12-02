@@ -20,7 +20,8 @@ const FORBIDDEN_NAME_CHARS = /[.[\]]/;
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const STRUCTURE_COMMENT = /^\[GVU:([^:\]]+):结构\]$/;
 const COMPLETION_COMMENT = /^\[GVU:([^:\]]+):补全\]$/;
-const BLOCK_PATTERN = /<gvu:([a-z][a-z0-9_]{0,31})>([\s\S]*?)<\/gvu:\1>/g;
+// 块内不得再出现同 ID 的开始标签：模型在正文前面顺带提到 <gvu:ID> 时，从最后一个开始标签起匹配
+const BLOCK_PATTERN = /<gvu:([a-z][a-z0-9_]{0,31})>((?:(?!<gvu:\1>)[\s\S])*?)<\/gvu:\1>/g;
 const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/;
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
 

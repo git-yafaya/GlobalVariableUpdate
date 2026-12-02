@@ -155,6 +155,13 @@ test('提取更新块：多个 ID、缺少补丁、非法 JSON、代码围栏和
   assert.deepEqual(blocks[3].operations, []);
 });
 
+test('正文前面顺带提到开始标签时，只取真正的块', () => {
+  const block = '<gvu:aaa><GVUPatch>[{"op":"replace","path":"/x","value":1}]</GVUPatch></gvu:aaa>';
+  const blocks = extractBlocks(`规划：最后附上 \`<gvu:aaa>\`。\n正文很长。\n${block}`);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].fingerprint, extractBlocks(block)[0].fingerprint);
+});
+
 test('同一更新块只结算一次', () => {
   const decl = demoDecl();
   const text = '<gvu:yafaya_demo><GVUPatch>[{"op":"add","path":"/动态枝B/甲","value":{}},{"op":"add","path":"/动态枝B/甲/叶3/-","value":"a"}]</GVUPatch></gvu:yafaya_demo>';

@@ -16,6 +16,7 @@ const INJECTION_ID = 'gvu-protocol';
 const DISPLAY_CLASS = 'gvu-data';
 const STYLE_ID = 'gvu-style';
 const SKIPPED_GENERATION_TYPES = new Set(['quiet', 'impersonate']);
+const REPLACING_GENERATION_TYPES = new Set(['regenerate', 'swipe', 'continue']);
 
 const state = {
   /** @type {Map<string, object>} 当前生效的声明，键为 ID */
@@ -23,9 +24,16 @@ const state = {
   /** 已提示过的问题，避免每轮重复弹出 */
   reported: new Set(),
   generating: false,
+  /** 生成期间被切换或编辑的楼层，生成结束后回查 */
+  touchedWhileGenerating: new Set(),
+  /** 本轮生成实际注入的内容：{chatId, floor, mode, decls}；结算时只认这一组 */
+  round: null,
+  /** 世界书扫描的序号，较早发起的扫描不能覆盖较新的结果 */
+  scanSeq: 0,
 };
 
 const notifier = globalThis.toastr ?? window.parent.toastr;
+const tavernContext = () => (globalThis.SillyTavern ?? window.parent.SillyTavern).getContext();
 
 function report(problems) {
   for (const problem of problems) {
@@ -54,6 +62,7 @@ function activeWorldbookNames() {
 /** 扫描当前生效的世界书，收集 GVU 声明；同一 ID 只加载先出现的一本。 */
 async function loadDeclarations() {
   // shortcut: 每次生成都重新读取世界书，聊天很长或世界书很多时再按 WORLDINFO_UPDATED 做缓存
+  const seq = ++state.scanSeq;
   const decls = new Map();
   const problems = [];
   for (const name of activeWorldbookNames()) {
@@ -85,24 +94,30 @@ async function loadDeclarations() {
       decls.set(result.decl.id, { ...result.decl, worldbook: name, completion: completions.get(result.decl.id) ?? null });
     }
   }
+  if (seq !== state.scanSeq) return state.decls;
   report(problems);
   state.decls = decls;
   return decls;
 }
 
+/** 聊天中最后一个楼层号；空聊天为 -1。不用酒馆助手的末楼函数：它会跳过正在生成的候选。 */
 function lastMessageId() {
-  return getLastMessageId();
+  return tavernContext().chat.length - 1;
+}
+
+function currentChatId() {
+  return tavernContext().getCurrentChatId?.() ?? null;
 }
 
 function readFloorVariables(messageId) {
   return getVariables({ type: 'message', message_id: messageId }) ?? {};
 }
 
-/** 该楼层当前 swipe 中属于 GVU 的数据；没有登记时返回 null。 */
+/** 该楼层当前 swipe 中属于 GVU 的数据；没有登记时返回 null。只认自有属性。 */
 function ownRecord(variables, id) {
-  const registration = variables[REGISTRY_KEY]?.[id];
-  if (!registration || variables[id] === undefined) return null;
-  return { data: variables[id], registration };
+  const registry = variables[REGISTRY_KEY];
+  if (!registry || !Object.hasOwn(registry, id) || !Object.hasOwn(variables, id)) return null;
+  return { data: variables[id], registration: registry[id] };
 }
 
 /** 取 beforeFloor 之前最近一个含该 ID 数据与登记的楼层。 */
@@ -116,7 +131,7 @@ function findParentRecord(id, beforeFloor) {
 
 /** 楼层中存在同名但未登记的顶层键时，说明该键属于其他扩展。 */
 function isForeignKey(variables, id) {
-  return variables[id] !== undefined && !variables[REGISTRY_KEY]?.[id];
+  return Object.hasOwn(variables, id) && !(variables[REGISTRY_KEY] && Object.hasOwn(variables[REGISTRY_KEY], id));
 }
 
 /**
@@ -128,7 +143,7 @@ function baseFor(decl, floor, mode) {
     const own = ownRecord(readFloorVariables(floor), decl.id);
     if (own) {
       return {
-        data: conformData(decl.schema, own.data),
+        data: conformData(decl.schema, own.data, decl.defaultData),
         prints: own.registration.已结算 ?? [],
         pending: Boolean(own.registration.待补全),
       };
@@ -136,31 +151,36 @@ function baseFor(decl, floor, mode) {
   }
   const parent = findParentRecord(decl.id, floor);
   if (parent) {
-    return { data: conformData(decl.schema, parent.data), prints: [], pending: Boolean(parent.registration.待补全) };
+    return { data: conformData(decl.schema, parent.data, decl.defaultData), prints: [], pending: Boolean(parent.registration.待补全) };
   }
   return { data: structuredClone(decl.defaultData), prints: [], pending: Boolean(decl.completion) };
 }
 
 function isAssistantFloor(messageId) {
   // 负数在 getChatMessages 中表示倒数楼层，这里只接受实际楼层号
-  if (!Number.isInteger(messageId) || messageId < 0) return null;
+  if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId()) return null;
   const [message] = getChatMessages(messageId);
   return message?.role === 'assistant' ? message : null;
 }
 
-/** 生成前：确定目标楼层，注入协议说明、结构与当前数据。 */
+/** 生成前：确定目标楼层，注入协议说明、结构与当前数据，并记下本轮实际注入的声明。 */
 async function onGenerationAfterCommands(type, _option, dryRun) {
+  if (dryRun) return;
   uninjectPrompts([INJECTION_ID]);
-  if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
+  state.round = null;
+  if (SKIPPED_GENERATION_TYPES.has(type)) return;
   const decls = await loadDeclarations();
   if (decls.size === 0) return;
 
   const last = lastMessageId();
-  const replacesLast = ['regenerate', 'swipe', 'continue'].includes(type) && isAssistantFloor(last);
+  const replacesLast = REPLACING_GENERATION_TYPES.has(type) && isAssistantFloor(last);
   const targetFloor = replacesLast ? last : last + 1;
   const mode = type === 'continue' ? 'continue' : 'fresh';
+  // 续写沿用目标楼层自身的数据，先确认它与正文一致
+  if (mode === 'continue' && replacesLast) ensureFloorConsistent(targetFloor);
   const latestVariables = last >= 0 ? readFloorVariables(last) : {};
 
+  const injected = new Map();
   const items = [];
   for (const decl of decls.values()) {
     if (isForeignKey(latestVariables, decl.id)) {
@@ -169,22 +189,27 @@ async function onGenerationAfterCommands(type, _option, dryRun) {
     }
     const base = baseFor(decl, targetFloor, mode);
     items.push({ decl, data: base.data, completion: base.pending ? decl.completion : null });
+    injected.set(decl.id, decl);
   }
   if (items.length === 0) return;
+  state.round = { chatId: currentChatId(), floor: targetFloor, mode, decls: injected };
   injectPrompts([{ id: INJECTION_ID, position: 'in_chat', depth: 0, role: 'system', content: renderPrompt(items), should_scan: false }], {
     once: true,
   });
 }
 
-/** 结算某个 AI 楼层当前 swipe 的更新块，并写入该楼层的变量。 */
-function settleFloor(messageId, mode) {
+/**
+ * 结算某个 AI 楼层当前 swipe 的更新块，并写入该楼层的变量。
+ * @param {Map<string, object>} decls 要结算的声明；未列出的 ID 保持原样
+ */
+function settleFloor(messageId, mode, decls) {
   const message = isAssistantFloor(messageId);
-  if (!message || state.decls.size === 0) return;
+  if (!message || decls.size === 0) return;
   const blocks = extractBlocks(message.message);
   const textPrint = fingerprint(message.message);
   const variables = readFloorVariables(messageId);
   const updates = [];
-  for (const decl of state.decls.values()) {
+  for (const decl of decls.values()) {
     if (isForeignKey(variables, decl.id)) continue;
     const base = baseFor(decl, messageId, mode);
     const result = settleBlocks(decl, base.data, blocks, base.prints);
@@ -217,17 +242,72 @@ function settleFloor(messageId, mode) {
   );
 }
 
-/** 当前 swipe 的登记与正文不符（继承自父层或候选错位）时，从父层按正文重新结算。 */
-function ensureFloorConsistent(messageId) {
+/**
+ * 逐个 ID 核对当前 swipe 的登记与正文：不一致（继承自父层、候选错位或正文被改）的 ID 从父层按正文重新结算，一致的保留原值。
+ * 续写的方式取自本轮注入时的生成类型，因此非流式续写报告的 appendFinal 也按续写结算。
+ * @param {{onlyRegistered?: boolean}} [option] onlyRegistered 为真时只核对已登记的 ID，不为从未结算的楼层写入数据
+ * @returns {boolean} 是否有 ID 被重新结算
+ */
+function ensureFloorConsistent(messageId, { onlyRegistered = false } = {}) {
   const message = isAssistantFloor(messageId);
-  if (!message || message.message === '' || state.decls.size === 0) return;
+  if (!message || state.decls.size === 0) return false;
   const variables = readFloorVariables(messageId);
   const textPrint = fingerprint(message.message);
-  const stale = [...state.decls.keys()].some(id => {
-    if (isForeignKey(variables, id)) return false;
-    return ownRecord(variables, id)?.registration.正文指纹 !== textPrint;
-  });
-  if (stale) settleFloor(messageId, 'fresh');
+  const stale = new Map(
+    [...state.decls].filter(([id]) => {
+      if (isForeignKey(variables, id)) return false;
+      const record = ownRecord(variables, id);
+      if (!record) return !onlyRegistered;
+      return record.registration.正文指纹 !== textPrint;
+    }),
+  );
+  if (stale.size === 0) return false;
+  settleFloor(messageId, 'fresh', stale);
+  return true;
+}
+
+/** 历史楼层被改后，后续楼层的数据仍基于旧值；第一版只提示，不自动重算后续楼层。 */
+function warnIfLaterFloorsDepend(messageId) {
+  for (let floor = messageId + 1; floor <= lastMessageId(); floor += 1) {
+    const variables = readFloorVariables(floor);
+    if ([...state.decls.keys()].some(id => ownRecord(variables, id))) {
+      notifier?.info(`第 ${messageId} 楼的 GVU 数据已按正文重新计算，之后楼层的数据仍基于修改前的值`, 'GVU');
+      return;
+    }
+  }
+}
+
+/** 切换、编辑、删除候选后核对该楼层；生成期间先记下，结束后再核对。 */
+function recheckFloor(messageId) {
+  if (state.generating) {
+    state.touchedWhileGenerating.add(messageId);
+    return;
+  }
+  if (ensureFloorConsistent(messageId)) warnIfLaterFloorsDepend(messageId);
+}
+
+function onGenerationFinished() {
+  state.generating = false;
+  const touched = [...state.touchedWhileGenerating];
+  state.touchedWhileGenerating.clear();
+  for (const messageId of touched) {
+    recheckFloor(messageId);
+    renderDisplay(messageId);
+  }
+}
+
+/** 收到回复：属于本轮注入的目标楼层时按本轮方式结算，其余情况（如重新打开聊天时的开场白）只核对。 */
+function onMessageReceived(messageId, type) {
+  if (SKIPPED_GENERATION_TYPES.has(type)) return;
+  const round = state.round;
+  const matchesRound = round && round.chatId === currentChatId() && round.floor === messageId;
+  if (matchesRound) {
+    state.round = null;
+    settleFloor(messageId, round.mode, round.decls);
+  } else {
+    ensureFloorConsistent(messageId);
+  }
+  renderDisplay(messageId);
 }
 
 function ensureStyle() {
@@ -280,34 +360,26 @@ function guarded(name, handler) {
 }
 
 eventOn(tavern_events.GENERATION_AFTER_COMMANDS, guarded('生成前注入', onGenerationAfterCommands));
-eventOn(tavern_events.GENERATION_STARTED, () => {
-  state.generating = true;
+eventOn(tavern_events.GENERATION_STARTED, (_type, _option, dryRun) => {
+  // 提示词预估（dryRun）也会发出开始事件，但不会有结束事件
+  if (!dryRun) state.generating = true;
 });
-eventOn(tavern_events.GENERATION_ENDED, () => {
-  state.generating = false;
-});
-eventOn(tavern_events.GENERATION_STOPPED, () => {
-  state.generating = false;
-});
+eventOn(tavern_events.GENERATION_ENDED, guarded('生成结束', onGenerationFinished));
+eventOn(tavern_events.GENERATION_STOPPED, guarded('生成停止', onGenerationFinished));
+eventOn(tavern_events.MESSAGE_RECEIVED, guarded('结算更新块', onMessageReceived));
+for (const event of [tavern_events.MESSAGE_SWIPED, tavern_events.MESSAGE_UPDATED]) {
+  eventOn(
+    event,
+    guarded('核对楼层', messageId => {
+      recheckFloor(Number(messageId));
+      renderDisplay(Number(messageId));
+    }),
+  );
+}
 eventOn(
-  tavern_events.MESSAGE_RECEIVED,
-  guarded('结算更新块', (messageId, type) => {
-    if (SKIPPED_GENERATION_TYPES.has(type)) return;
-    settleFloor(messageId, type === 'continue' ? 'continue' : 'fresh');
-    renderDisplay(messageId);
-  }),
-);
-eventOn(
-  tavern_events.MESSAGE_SWIPED,
-  guarded('切换回复', messageId => {
-    if (!state.generating) ensureFloorConsistent(messageId);
-    renderDisplay(messageId);
-  }),
-);
-eventOn(
-  tavern_events.MESSAGE_UPDATED,
-  guarded('更新楼层', messageId => {
-    if (!state.generating) ensureFloorConsistent(messageId);
+  tavern_events.MESSAGE_SWIPE_DELETED,
+  guarded('删除候选', ({ messageId }) => {
+    recheckFloor(messageId);
     renderDisplay(messageId);
   }),
 );
@@ -316,7 +388,10 @@ eventOn(tavern_events.MORE_MESSAGES_LOADED, guarded('显示数据', renderAllDis
 eventOn(
   tavern_events.CHAT_CHANGED,
   guarded('切换聊天', async () => {
+    // 不清除 state.round：该事件不一定意味着换了聊天，本轮记录自带聊天 ID 校验
     await loadDeclarations();
+    // 下一轮会沿用最后一楼的数据，打开聊天时先核对它
+    ensureFloorConsistent(lastMessageId(), { onlyRegistered: true });
     renderAllDisplays();
   }),
 );

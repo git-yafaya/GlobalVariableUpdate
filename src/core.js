@@ -13,6 +13,9 @@ export const RESERVED_IDS = new Set([
   'delta_data',
   'initialized_lorebooks',
   'snapshot',
+  // 普通对象继承的属性名，作 ID 会被误判为已有数据
+  'constructor',
+  'prototype',
 ]);
 
 const ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
@@ -22,7 +25,9 @@ const STRUCTURE_COMMENT = /^\[GVU:([^:\]]+):结构\]$/;
 const COMPLETION_COMMENT = /^\[GVU:([^:\]]+):补全\]$/;
 // 块内不得再出现同 ID 的开始标签：模型在正文前面顺带提到 <gvu:ID> 时，从最后一个开始标签起匹配
 const BLOCK_PATTERN = /<gvu:([a-z][a-z0-9_]{0,31})>((?:(?!<gvu:\1>)[\s\S])*?)<\/gvu:\1>/g;
-const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/;
+const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/g;
+const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
+const ANY_BLOCK_TAG = /<\/?gvu:[a-z][a-z0-9_]{0,31}>/;
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
 
 /** 从条目注释中取出结构条目或补全条目的 ID；不是 GVU 条目时返回 null。 */
@@ -188,10 +193,16 @@ export function normalizeValue(node, value, path = '') {
   return { ok: true, value: result };
 }
 
-/** 把任意数据整理为符合结构的数据：不合法的叶重置为默认值，结构外的键丢弃。用于接续历史数据。 */
-export function conformData(node, value) {
-  if (node.kind === 'leaf') return leafProblem(node, value) ? emptyLeafValue(node) : structuredClone(value);
-  if (!isPlainObject(value)) return defaultValue(node);
+/**
+ * 把任意数据整理为符合结构的数据：不合法或缺少的部分取作者默认值（defaults），结构外的键丢弃。用于接续历史数据。
+ * @param {object} node 结构节点
+ * @param {any} value 历史数据
+ * @param {any} [defaults] 该节点的作者默认数据（声明的 defaultData 中对应的部分）
+ */
+export function conformData(node, value, defaults) {
+  const fallback = () => (defaults === undefined ? defaultValue(node) : structuredClone(defaults));
+  if (node.kind === 'leaf') return leafProblem(node, value) ? fallback() : structuredClone(value);
+  if (!isPlainObject(value)) return fallback();
   if (node.kind === 'dynamic') {
     return Object.fromEntries(
       Object.entries(value)
@@ -200,7 +211,11 @@ export function conformData(node, value) {
     );
   }
   return Object.fromEntries(
-    Object.entries(node.children).map(([key, child]) => [key, key in value ? conformData(child, value[key]) : defaultValue(child)]),
+    Object.entries(node.children).map(([key, child]) => {
+      const childDefault = defaults?.[key];
+      if (Object.hasOwn(value, key)) return [key, conformData(child, value[key], childDefault)];
+      return [key, childDefault === undefined ? defaultValue(child) : structuredClone(childDefault)];
+    }),
   );
 }
 
@@ -355,11 +370,15 @@ function stripCodeFence(text) {
  */
 export function extractBlocks(text) {
   return [...String(text ?? '').matchAll(BLOCK_PATTERN)].map(match => {
-    const patch = match[2].match(PATCH_PATTERN);
     const block = { id: match[1], fingerprint: fingerprint(match[0]), operations: null, error: null };
-    if (!patch) return { ...block, error: '缺少 <GVUPatch>' };
+    // 块内出现任何 GVU 标签都说明嵌套或交叉，无法判断补丁属于哪个根
+    if (ANY_BLOCK_TAG.test(match[2])) return { ...block, error: '更新块嵌套或交叉，已忽略' };
+    // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
+    const patches = [...match[2].replace(ANALYSIS_PATTERN, '').matchAll(PATCH_PATTERN)];
+    if (patches.length === 0) return { ...block, error: '缺少 <GVUPatch>' };
+    if (patches.length > 1) return { ...block, error: '有多个 <GVUPatch>，无法判断以哪个为准' };
     try {
-      return { ...block, operations: JSON.parse(stripCodeFence(patch[1])) };
+      return { ...block, operations: JSON.parse(stripCodeFence(patches[0][1])) };
     } catch (error) {
       return { ...block, error: `GVUPatch 不是合法的 JSON：${error.message}` };
     }
@@ -371,15 +390,23 @@ export function extractBlocks(text) {
  * @param {{id: string, schema: object}} decl
  * @param {object} baseData 上一版数据
  * @param {ReturnType<typeof extractBlocks>} blocks 正文中的全部更新块
- * @param {string[]} settledPrints 已结算的块指纹
+ * @param {string[]} settledPrints 已结算的块指纹，同一内容结算几次就记几次
  */
 export function settleBlocks(decl, baseData, blocks, settledPrints = []) {
   const prints = [...settledPrints];
+  // 按出现次数计：同一内容的块第二次出现是又一次更新，不是重复收到
+  const alreadySettled = new Map();
+  for (const print of settledPrints) alreadySettled.set(print, (alreadySettled.get(print) ?? 0) + 1);
   let data = baseData;
   let applied = 0;
   const rejected = [];
   for (const block of blocks) {
-    if (block.id !== decl.id || prints.includes(block.fingerprint)) continue;
+    if (block.id !== decl.id) continue;
+    const remaining = alreadySettled.get(block.fingerprint) ?? 0;
+    if (remaining > 0) {
+      alreadySettled.set(block.fingerprint, remaining - 1);
+      continue;
+    }
     prints.push(block.fingerprint);
     if (block.error) {
       rejected.push({ operation: null, reason: block.error });

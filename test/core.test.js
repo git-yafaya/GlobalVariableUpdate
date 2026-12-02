@@ -46,6 +46,7 @@ test('拒绝不合格的结构条目', () => {
   const cases = [
     [{ gvu: 1, id: 'Bad', 结构: { a: 'int' } }, 'Bad', '英文小写'],
     [{ gvu: 1, id: 'stat_data', 结构: { a: 'int' } }, 'stat_data', '保留名'],
+    [{ gvu: 1, id: 'constructor', 结构: { a: 'int' } }, 'constructor', '保留名'],
     [{ gvu: 1, id: 'a1', 结构: { a: 'int' } }, 'a2', '不一致'],
     [{ gvu: 2, id: 'a1', 结构: { a: 'int' } }, 'a1', '协议版本'],
     [{ gvu: 1, id: 'a1', 结构: { 'x.y': 'int' } }, 'a1', '不能包含'],
@@ -178,8 +179,9 @@ test('同一更新块只结算一次', () => {
 
 test('接续历史数据时按新结构整理', () => {
   const decl = demoDecl();
-  const conformed = conformData(decl.schema, { 枝A: { 叶1: 'x', 叶2: 'ok', 旧叶: 1 }, 动态枝B: { 甲: { 叶4: '丁' } } });
-  assert.deepEqual(conformed, { 枝A: { 叶1: 0, 叶2: 'ok' }, 动态枝B: { 甲: { 叶3: [], 叶4: '甲' } } });
+  const conformed = conformData(decl.schema, { 枝A: { 叶1: 'x', 叶2: 'ok', 旧叶: 1 }, 动态枝B: { 甲: { 叶4: '丁' } } }, decl.defaultData);
+  assert.deepEqual(conformed, { 枝A: { 叶1: 50, 叶2: 'ok' }, 动态枝B: { 甲: { 叶3: [], 叶4: '甲' } } }, '不合法的叶取作者默认值');
+  assert.deepEqual(conformData(decl.schema, { 动态枝B: {} }, decl.defaultData).枝A, { 叶1: 50, 叶2: '' }, '缺少的枝取作者默认值');
 });
 
 test('提示词列出结构、当前数据和补全提示', () => {
@@ -190,4 +192,26 @@ test('提示词列出结构、当前数据和补全提示', () => {
   assert.match(prompt, /\/枝A\/叶1: 50/);
   assert.match(prompt, /根据剧情补全。/);
   assert.deepEqual(renderData(decl.schema, decl.defaultData), ['/枝A/叶1: 50', '/枝A/叶2: ""', '/动态枝B: {}']);
+});
+
+test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示例不算', () => {
+  const patch = value => `<GVUPatch>[{"op":"replace","path":"/x","value":${value}}]</GVUPatch>`;
+  const nested = extractBlocks(`<gvu:aaa>${patch(1)}<gvu:bbb>${patch(2)}</gvu:bbb></gvu:aaa>`);
+  assert.deepEqual(nested.map(block => [block.id, Boolean(block.error)]), [['aaa', true]]);
+  const crossed = extractBlocks(`<gvu:aaa>${patch(1)}<gvu:bbb></gvu:aaa>${patch(2)}</gvu:bbb>`);
+  assert.equal(crossed.every(block => block.error), true);
+  assert.match(extractBlocks(`<gvu:aaa>${patch(1)}${patch(2)}</gvu:aaa>`)[0].error, /多个/);
+  const withExample = extractBlocks(`<gvu:aaa><analysis>无变化时写 <GVUPatch>[]</GVUPatch></analysis>${patch(3)}</gvu:aaa>`);
+  assert.equal(withExample[0].operations[0].value, 3);
+});
+
+test('内容相同的块再次出现时照常结算', () => {
+  const decl = demoDecl();
+  const block = '<gvu:yafaya_demo><GVUPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"签到"}]</GVUPatch></gvu:yafaya_demo>';
+  const base = applyPatch(decl.schema, decl.defaultData, [{ op: 'add', path: '/动态枝B/甲', value: {} }]).data;
+  const first = settleBlocks(decl, base, extractBlocks(block), []);
+  const second = settleBlocks(decl, first.data, extractBlocks(`${block}\n${block}`), first.prints);
+  assert.deepEqual(second.data.动态枝B.甲.叶3, ['签到', '签到']);
+  const again = settleBlocks(decl, second.data, extractBlocks(`${block}\n${block}`), second.prints);
+  assert.equal(again.applied, 0, '同一正文重复处理不再追加');
 });

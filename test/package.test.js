@@ -1,0 +1,66 @@
+// GVU 包测试：打包结果可通过校验，不合格的包被整包拒绝，重名改名与作用阶段正确。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildPackage, claimFreeName, nameKey, regexStage, validatePackage } from '../src/package.js';
+
+const STRUCTURE = JSON.stringify({ gvu: 1, id: 'demo', 结构: { a: 'int' } });
+
+function nativeWorldbook(content = STRUCTURE) {
+  return { entries: { 0: { uid: 0, comment: '[GVU:demo:结构]', content, disable: true } }, originalData: { name: '保留' } };
+}
+
+function nativeRegex(name, extra = {}) {
+  return { id: 'x', scriptName: name, findRegex: '/<gvu:demo>[\\s\\S]*?<\\/gvu:demo>/g', replaceString: '', placement: [2], ...extra };
+}
+
+function demoPackage() {
+  return buildPackage(
+    { 名称: '示例', 版本: '1.0.0', 作者: 'yafaya' },
+    [{ name: '示例世界书', data: nativeWorldbook(), regexNames: ['隐藏'] }],
+    [nativeRegex('隐藏', { markdownOnly: true, promptOnly: true }), nativeRegex('美化')],
+  );
+}
+
+test('打包结果通过校验，世界书保留顶层字段', () => {
+  const result = validatePackage(JSON.parse(JSON.stringify(demoPackage())));
+  assert.equal(result.ok, true, result.errors?.join('\n'));
+  assert.deepEqual(result.pkg.世界书[0].内容.originalData, { name: '保留' });
+});
+
+test('不合格的包被整包拒绝并列出原因', () => {
+  const cases = [
+    [pkg => (pkg.gvu包 = 2), '格式版本'],
+    [pkg => (pkg.正则[1].scriptName = '隐藏'), '重复'],
+    [pkg => (pkg.世界书[0].正则 = ['不存在']), '不在包内'],
+    [pkg => (pkg.世界书[0].内容 = { 条目: {} }), '缺少 entries'],
+    [pkg => (pkg.世界书[0].名称 = 'a/b'), '文件名'],
+    [pkg => (pkg.世界书[0].内容.entries[0].content = '{"gvu":1,"id":"Bad","结构":{}}'), '不合格'],
+    [pkg => delete pkg.正则[0].placement, 'placement'],
+  ];
+  for (const [mutate, expected] of cases) {
+    const pkg = demoPackage();
+    mutate(pkg);
+    const result = validatePackage(pkg);
+    assert.equal(result.ok, false, expected);
+    assert.match(result.errors.join('\n'), new RegExp(expected));
+  }
+  const same = demoPackage();
+  same.世界书.push({ ...same.世界书[0], 名称: '示例世界书' });
+  assert.match(validatePackage(same).errors.join('\n'), /世界书名称「示例世界书」重复/);
+  assert.equal(validatePackage(demoPackage()).ok, true, '替换内容为空属于合法值');
+});
+
+test('重名时追加编号，计入本次已占用的名称且不区分大小写', () => {
+  const taken = new Set(['示例', '示例_2', 'abc'].map(nameKey));
+  assert.equal(claimFreeName('示例', taken), '示例_3');
+  assert.equal(claimFreeName('示例', taken), '示例_4');
+  assert.equal(claimFreeName('ABC', taken), 'ABC_2');
+  assert.equal(claimFreeName('新的', taken), '新的');
+});
+
+test('正则作用阶段', () => {
+  assert.equal(regexStage({ markdownOnly: true, promptOnly: true }), '显示和提示词，不改写正文');
+  assert.equal(regexStage({ markdownOnly: true }), '仅显示');
+  assert.equal(regexStage({ promptOnly: true }), '仅提示词');
+  assert.equal(regexStage({}), '直接改写保存的正文');
+});

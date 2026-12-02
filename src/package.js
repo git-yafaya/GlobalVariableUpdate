@@ -28,12 +28,15 @@ export const nameKey = name => name.normalize('NFD').replace(/[\u0300-\u036f]/g,
 
 const utf8Bytes = text => new TextEncoder().encode(text).length;
 
-/** 世界书名称作为文件名是否会被 SillyTavern 改动；不会时返回 null。 */
-export function fileNameProblem(name) {
+/**
+ * 世界书名称作为文件名是否会被 SillyTavern 改动；不会时返回 null。
+ * 包中的名称要为重名时追加的编号预留长度；改名后的最终名称按实际长度检查。
+ */
+export function fileNameProblem(name, { reserveSuffix = true } = {}) {
   if (ILLEGAL_FILE_CHARS.test(name)) return '含有不能用作文件名的字符';
   if (/^\.+$/.test(name) || /[. ]$/.test(name)) return '不能以点或空格结尾';
   if (WINDOWS_RESERVED.test(name)) return '是 Windows 保留的文件名';
-  if (utf8Bytes(`${name}.json`) + RENAME_SUFFIX_BYTES > FILE_NAME_BYTES) return '过长';
+  if (utf8Bytes(`${name}.json`) + (reserveSuffix ? RENAME_SUFFIX_BYTES : 0) > FILE_NAME_BYTES) return '过长';
   return null;
 }
 

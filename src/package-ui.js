@@ -180,7 +180,7 @@ function planBooks(pkg, names) {
   const taken = new Set([...existing.keys(), ...pkg.世界书.map(book => nameKey(book.名称))]);
   return pkg.世界书.map(book => {
     const current = existing.get(nameKey(book.名称));
-    const rename = current ? claimFreeName(book.名称, taken, candidate => !fileNameProblem(candidate)) : null;
+    const rename = current ? claimFreeName(book.名称, taken, candidate => !fileNameProblem(candidate, { reserveSuffix: false })) : null;
     // 编号用尽时只能覆盖
     return { 原名: book.名称, 内容: book.内容, 配对: book.正则, existing: current, rename, choice: current && !rename ? 'overwrite' : 'rename' };
   });
@@ -195,7 +195,9 @@ function planRegexes(pkg, target) {
         ? [{ script, position: index + 1, uniqueId: typeof script.id === 'string' && script.id !== '' && target.filter(other => other.id === script.id).length === 1 }]
         : [],
     );
-    return { 原名: regex.scriptName, regex, matches, rename: matches.length > 0 ? claimFreeName(regex.scriptName, taken) : null, choice: 'rename', matchIndex: 0 };
+    const rename = matches.length > 0 ? claimFreeName(regex.scriptName, taken) : null;
+    // 编号用尽时只能覆盖
+    return { 原名: regex.scriptName, regex, matches, rename, choice: matches.length > 0 && !rename ? 'overwrite' : 'rename', matchIndex: 0 };
   });
 }
 
@@ -215,11 +217,22 @@ function finalRegexName(item) {
  * 确认时定下写入计划，之后界面上的改动不再影响它。正则的 ID 在此固定，重试时据此原地更新，避免重复追加；
  * 被覆盖的旧规则没有唯一 ID 时换用新 ID，并记下它确认时的内容和位置，写入时据此找回。
  */
-function toPlan(bookItems, regexItems) {
+function toPlan(bookItems, regexItems, regexBaseline) {
   const ctx = st();
   return {
     notices: new Set(),
-    books: bookItems.map(item => ({ 原名: item.原名, 内容: item.内容, 覆盖: isOverwrite(item), 名称: finalBookName(item), 状态: '未写入' })),
+    /** 预览时目标位置的整组正则；写入时目标须仍是这个样子，或是上次写入后的样子 */
+    regexBaseline: structuredClone(regexBaseline),
+    regexWritten: null,
+    books: bookItems.map(item => ({
+      原名: item.原名,
+      内容: item.内容,
+      覆盖: isOverwrite(item),
+      // 被覆盖的世界书在预览时的内容：写入和重试前据此判断它是否在别处被改过
+      基线: isOverwrite(item) ? item.基线 : undefined,
+      名称: finalBookName(item),
+      状态: '未写入',
+    })),
     regexes: regexItems.map(item => {
       const match = isOverwrite(item) ? item.matches[item.matchIndex] : null;
       return {
@@ -279,7 +292,8 @@ async function writeBook(plan, book) {
   try {
     current = await bookOnServer(book.名称);
   } catch (error) {
-    mark(book, '未写入', `读取目标失败：${error.message}`);
+    // 此前未确认的项目可能已经写入，读不到现状时不能改判为未写入
+    mark(book, book.状态 === '未确认' ? '未确认' : '未写入', `读取目标失败：${error.message}`);
     return;
   }
   if (!(current && sameJson(current, book.内容))) {
@@ -300,7 +314,8 @@ async function writeBook(plan, book) {
     if (saved && sameJson(saved, book.内容) && book.覆盖) {
       // 编辑器中尚未落盘的同书修改会在延时后保存，覆盖刚写入的内容；等它过去再核对一次
       await sleep(PENDING_SAVE_WAIT_MS);
-      saved = await readBook(book.名称);
+      // 仍按名单核对：文件被删除时 SillyTavern 返回空书，内容可能恰好与包一致
+      saved = await bookOnServer(book.名称);
     }
   } catch (error) {
     mark(book, '未确认', `读回失败：${error.message}`);
@@ -313,7 +328,8 @@ async function writeBook(plan, book) {
 }
 
 /**
- * 在整组正则中找到计划项的位置：-1 表示追加。按 ID 找；被覆盖的旧规则没有唯一 ID 时按确认时的内容找。
+ * 在整组正则中找到计划项的位置：-1 表示追加。调用前已确认整组仍是预览时或上次写入后的样子：
+ * 按 ID 找；被覆盖的旧规则没有唯一 ID 时，它仍在预览时的位置上。
  * @returns {{index: number} | {error: string}}
  */
 function locateRegex(scripts, item, expected) {
@@ -325,27 +341,40 @@ function locateRegex(scripts, item, expected) {
     return { error: '该正则已在别处修改，未覆盖' };
   }
   if (!item.覆盖) return { index: -1 };
-  const byContent = scripts.flatMap((script, index) => (sameJson(script, item.original) ? [index] : []));
-  if (byContent.length === 1) return { index: byContent[0] };
-  if (byContent.includes(item.position)) return { index: item.position };
-  return { error: byContent.length > 1 ? '有多条内容相同的正则，无法确定覆盖哪一条' : '要覆盖的正则已被修改或删除' };
+  if (sameJson(scripts[item.position], item.original)) return { index: item.position };
+  return { error: '要覆盖的正则已被修改或删除' };
 }
+
+const expectedRegex = item => ({ ...structuredClone(item.regex), id: item.id, scriptName: item.名称 });
 
 async function writeRegexGroup(pkg, plan, items, location) {
   let scripts;
   try {
     scripts = structuredClone(await loadRegexes(location));
   } catch (error) {
-    for (const item of items) mark(item, '未写入', error.message);
+    for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', error.message);
     return;
   }
   if (!pageMatchesServer(location, scripts)) {
     for (const item of items) mark(item, '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;
   }
+  if (!sameJson(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
+    // 目标在确认后被别处改过：已在目标中的项目直接确认，其余不写，避免覆盖错项或重复追加
+    for (const item of items) {
+      if (scripts.some(script => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+      else mark(item, '未写入', '目标位置的正则在确认后有变化，请重新导入');
+    }
+    return;
+  }
+  const before = structuredClone(scripts);
   const writing = [];
   for (const item of items) {
-    const expected = { ...structuredClone(item.regex), id: item.id, scriptName: item.名称 };
+    if (!item.名称) {
+      mark(item, '未写入', '没有可用的新名称');
+      continue;
+    }
+    const expected = expectedRegex(item);
     const found = locateRegex(scripts, item, expected);
     if (found.error) {
       mark(item, '未写入', found.error);
@@ -356,12 +385,14 @@ async function writeRegexGroup(pkg, plan, items, location) {
     writing.push([item, expected]);
   }
   if (writing.length === 0) return;
+  let writeError = null;
   try {
     await writeRegexes(location, scripts);
   } catch (error) {
-    for (const [item] of writing) mark(item, '未写入', error.message);
-    return;
+    // 回执丢失时服务器可能已经写入，交给下面的读回判断
+    writeError = error;
   }
+  plan.regexWritten = scripts;
   let saved;
   try {
     saved = await waitForSavedRegexes(location, scripts);
@@ -369,29 +400,37 @@ async function writeRegexGroup(pkg, plan, items, location) {
     for (const [item] of writing) mark(item, '未确认', error.message);
     return;
   }
+  if (writeError && sameJson(saved, before)) {
+    for (const [item] of writing) mark(item, '未写入', writeError.message);
+    return;
+  }
   // 整组比较：其他正则被改动或顺序变化时，所有项目都标为未确认
   const othersIntact = sameJson(saved, scripts);
   for (const [item, expected] of writing) {
-    const confirmed = othersIntact && saved.some(script => sameJson(script, expected));
-    mark(item, confirmed ? '已写入' : '未确认', confirmed ? null : '目标位置的正则与预期不一致');
-    if (!confirmed) continue;
-    recordSafely(plan, pkg.名称, record => ({ ...record, 正则: { ...record.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
+    if (othersIntact && saved.some(script => sameJson(script, expected))) confirmRegex(pkg, plan, item);
+    else mark(item, '未确认', '目标位置的正则与预期不一致');
   }
+}
+
+function confirmRegex(pkg, plan, item) {
+  mark(item, '已写入');
+  recordSafely(plan, pkg.名称, record => ({ ...record, 正则: { ...record.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
 }
 
 /** 写入计划中尚未确认的项目；可重复调用以重试，每一项写入前都会重新核对目标。 */
 async function writePending(pkg, plan, location) {
   const books = plan.books.filter(item => item.状态 !== '已写入');
-  for (const book of books) await writeBook(plan, book);
+  for (const book of books) {
+    await writeBook(plan, book);
+    if (book.状态 !== '已写入') continue;
+    const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
+    recordSafely(plan, pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+  }
   if (books.length > 0) {
     try {
       await st().updateWorldInfoList();
     } catch (error) {
       plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
-    }
-    for (const book of books.filter(item => item.状态 === '已写入')) {
-      const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
-      recordSafely(plan, pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
     }
   }
   const regexes = plan.regexes.filter(item => item.状态 !== '已写入');
@@ -717,7 +756,8 @@ function renderImport(view) {
   let regexItems = [];
   /** 生成正则计划时目标位置的整组正则；写入前据此判断目标是否在别处被改过 */
   let regexBaseline = [];
-  let locationSeq = 0;
+  /** 预览的序号：选包、切换位置和重新确认都生成新的预览，只采用最后发起的一次 */
+  let previewSeq = 0;
 
   showPicker(false, null);
 
@@ -783,17 +823,27 @@ function renderImport(view) {
       showPicker(true, validation.errors);
       return;
     }
-    pkg = validation.pkg;
-    location = pkg.正则.length > 0 ? currentLocations().全局 : null;
-    await replan();
-    showReview(true, null);
+    if (await preview(validation.pkg, validation.pkg.正则.length > 0 ? currentLocations().全局 : null)) showReview(true, null);
   }
 
-  /** 按服务器上的现状重新生成计划。 */
-  async function replan() {
-    bookItems = planBooks(pkg, await serverWorldNames());
-    regexBaseline = location ? await loadRegexes(location) : [];
-    regexItems = planRegexes(pkg, regexBaseline);
+  /**
+   * 按服务器上的现状生成整份预览：包、位置、各项计划和覆盖目标的现有内容读完后一起替换，
+   * 界面上不会出现标题是一个包、内容是另一个包的组合。期间又发起了新的预览时作废。
+   * @returns {Promise<boolean>} 是否已采用
+   */
+  async function preview(nextPkg, nextLocation) {
+    const seq = ++previewSeq;
+    const nextBooks = planBooks(nextPkg, await serverWorldNames());
+    // 覆盖时以预览时的内容为准：之后在别处改过的书不会被当作获准覆盖的原版
+    for (const item of nextBooks.filter(book => book.existing)) item.基线 = await readBook(item.existing);
+    const baseline = nextLocation ? await loadRegexes(nextLocation) : [];
+    if (seq !== previewSeq) return false;
+    pkg = nextPkg;
+    location = nextLocation;
+    bookItems = nextBooks;
+    regexBaseline = baseline;
+    regexItems = planRegexes(nextPkg, baseline);
+    return true;
   }
 
   function packageHeader(extra, shown = pkg) {
@@ -837,19 +887,20 @@ function renderImport(view) {
             Object.keys(locations).find(key => locations[key] && sameJson(locations[key], location)) ?? '全局',
             guarded('选择位置', async key => {
               // 读完目标再切换，读取期间不能导入；连续切换时只认最后一次
-              const seq = ++locationSeq;
-              const next = locations[key];
               const startButton = view.foot.find('.gvu-btn.is-primary').prop('disabled', true);
+              const bookChoices = new Map(bookItems.map(item => [item.原名, item.choice]));
+              let adopted;
               try {
-                const target = await loadRegexes(next);
-                if (seq !== locationSeq) return;
-                location = next;
-                regexBaseline = target;
-                regexItems = planRegexes(pkg, target);
-                renderItems();
-              } finally {
-                if (seq === locationSeq) startButton.prop('disabled', false);
+                adopted = await preview(pkg, locations[key]);
+              } catch (error) {
+                // 回到上一份完整的预览，选中的位置也随之复原
+                showReview(false, null);
+                throw error;
               }
+              if (!adopted) return;
+              for (const item of bookItems) if (item.rename && bookChoices.has(item.原名)) item.choice = bookChoices.get(item.原名);
+              renderItems();
+              startButton.prop('disabled', false);
             }),
             'is-cards',
           ),
@@ -960,7 +1011,7 @@ function renderImport(view) {
         side.prepend(
           segmented(
             [
-              { value: 'rename', label: '改名' },
+              { value: 'rename', label: '改名', disabled: !item.rename },
               { value: 'overwrite', label: item.matches.length > 1 ? `覆盖（同名 ${item.matches.length} 条）` : '覆盖' },
             ],
             item.choice,
@@ -991,31 +1042,35 @@ function renderImport(view) {
   async function write(start) {
     if (writing) return;
     writing = true;
-    // 点击时立即冻结计划、包和位置，之后界面上的改动不影响这次写入
+    // 点击时立即冻结计划、包和位置，之后界面上的改动和尚未完成的预览都不影响这次写入
+    previewSeq += 1;
     view.body.find('button, input').prop('disabled', true);
     start.prop('disabled', true);
-    const plan = toPlan(bookItems, regexItems);
+    const [plan, frozenPkg, frozenLocation] = [toPlan(bookItems, regexItems, regexBaseline), pkg, location];
     try {
-      await writeConfirmed(start, plan, pkg, location, regexBaseline);
+      await writeConfirmed(start, plan, frozenPkg, frozenLocation);
+    } catch (error) {
+      // 恢复可操作的界面：尚未开始写入时回到预览，否则显示结果以便重试
+      if (plan.started) showResult(plan, frozenPkg, frozenLocation);
+      else showReview(false, null);
+      throw error;
     } finally {
       writing = false;
     }
   }
 
-  async function writeConfirmed(start, plan, frozenPkg, frozenLocation, baseline) {
-    if (await targetsChanged(plan, frozenLocation, baseline)) {
+  async function writeConfirmed(start, plan, frozenPkg, frozenLocation) {
+    if (await targetsChanged(plan, frozenLocation, plan.regexBaseline)) {
       const locations = currentLocations();
-      const stillAvailable = !location || Object.values(locations).some(value => value && sameJson(value, location));
-      if (!stillAvailable) location = locations.全局;
-      await replan();
+      const stillAvailable = !frozenLocation || Object.values(locations).some(value => value && sameJson(value, frozenLocation));
+      await preview(frozenPkg, stillAvailable ? frozenLocation : locations.全局);
       showReview(
         true,
         `确认后目标位置发生了变化（可能在其他窗口中导入或修改了同名项目），已按最新情况重新生成${stillAvailable ? '' : '，正则位置已改为全局'}，请再次确认。`,
       );
       return;
     }
-    // 记下被覆盖的世界书在确认时的内容：写入和重试前据此判断它是否在别处被改过
-    for (const book of plan.books.filter(item => item.覆盖)) book.基线 = await readBook(book.名称);
+    plan.started = true;
     updateRecord(frozenPkg.名称, () => ({ 版本: frozenPkg.版本, 作者: frozenPkg.作者, 时间: new Date().toISOString(), 位置: frozenLocation, 世界书: {}, 正则: {} }));
     start.empty().append(icon('spinner').addClass('fa-spin'), '正在写入');
     await writePending(frozenPkg, plan, frozenLocation);

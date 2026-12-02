@@ -30,7 +30,7 @@ async function setup({ ids = ['aaa'], chat = [], regex = null } = {}) {
     saved: 0,
     // saveFails 为真时保存不落盘
     saveFails: false,
-    serverChat: null,
+    serverChats: {},
     dataset: {},
   };
   const context = () => ({
@@ -41,14 +41,22 @@ async function setup({ ids = ['aaa'], chat = [], regex = null } = {}) {
     getRequestHeaders: () => ({}),
     saveChat: async () => {
       env.saved += 1;
-      if (!env.saveFails) env.serverChat = structuredClone(env.chat);
+      if (!env.saveFails) env.serverChats[env.avatar] = structuredClone(env.chat);
     },
     ...(regex ? { getRegexedString: regex } : {}),
   });
   Object.assign(globalThis, {
     window: globalThis,
     document: { body: { dataset: env.dataset } },
-    fetch: async () => ({ ok: true, json: async () => [{ header: true }, ...(env.serverChat ?? [])] }),
+    fetch: async (url, { body }) => {
+      if (url === '/api/worldinfo/get') {
+        const { name } = JSON.parse(body);
+        if (env.failingBooks.has(name)) return { ok: false, status: 500 };
+        return { ok: true, json: async () => ({ entries: Object.fromEntries((env.books[name] ?? []).map((entry, uid) => [uid, { comment: entry.name }])) }) };
+      }
+      const chat = env.serverChats[JSON.parse(body).avatar_url] ?? [];
+      return { ok: true, json: async () => [{ header: true }, ...chat] };
+    },
     toastr: { warning() {}, info() {}, error() {} },
     SillyTavern: { getContext: context },
     $: () => ({ length: 0, each() {}, siblings: () => ({ remove() {} }) }),
@@ -209,7 +217,7 @@ test('只重算与正文不符的 ID，相符的保留原值', async () => {
   const env = await setup({ ids: ['aaa', 'bbb'], chat: [user('你好'), floor] });
   await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 1, swipeId: 0, newSwipeId: 0 });
   assert.equal(valueOf(env, 1), 7);
-  assert.equal(valueOf(env, 1, 'bbb'), 1, '缺少登记的 bbb 按正文补算');
+  assert.equal(variablesOf(env.chat[1]).bbb, undefined, '正文中没有 bbb 的块，不补写，读取时沿用父层');
 });
 
 test('删除当前候选时，等新候选的正文同步后再核对', async () => {
@@ -315,4 +323,144 @@ test('清除：世界书读取失败时拒绝；保存未落盘时报告未保�
   env.saveFails = false;
   assert.equal(await env.runtime.retryClearSave(key), true);
   assert.deepEqual((await env.runtime.listStoredIds()).unsaved, []);
+});
+
+/** 带候选的已结算楼层：每个候选一个槽位，候选共用同一个 send_date（一次生成多个候选）。 */
+function swipedFloor(texts, values, swipeId = 0) {
+  const floors = texts.map((text, index) => settledFloor(text, { x: values[index], 列表: [] }));
+  return { role: 'assistant', message: texts[swipeId], mes: texts[swipeId], swipes: [...texts], swipe_id: swipeId, send_date: 't', variables: floors.map(floor => floor.variables) };
+}
+
+test('续写刷新生成时间后，仍在续写前的数据上结算（隐藏旧块、续文只写正文）', async () => {
+  const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor], regex: hideBlocks });
+  await env.generate('continue', () => {
+    floor.send_date = 't2';
+    floor.message = '开头，接着写。';
+    return 2;
+  });
+  assert.equal(valueOf(env, 2), 7);
+  floor.message = '开头，接着写！';
+  await env.emit('MESSAGE_UPDATED', 2);
+  assert.equal(valueOf(env, 2), 7, '之后改标点不回退到父层');
+});
+
+test('续写时原回复只有被隐藏的块：前缀为空，同样的块再写一次仍算新动作', async () => {
+  const first = push('aaa', '签到');
+  const env = await setup({ chat: [user('你好'), settledFloor(first, { x: 1, 列表: ['签到'] })], regex: hideBlocks });
+  await env.generate('continue', () => {
+    env.chat[1].message = push('aaa', '签到');
+    return 1;
+  });
+  assert.deepEqual(listOf(env, 1), ['签到', '签到']);
+});
+
+test('续写只隐藏部分旧块：之后修改新块时从基线重算，保留旧块的效果', async () => {
+  const hideFirst = text => text.replace(/<gvu:aaa>[\s\S]*?甲[\s\S]*?<\/gvu:aaa>/, '');
+  const text = `${push('aaa', '甲')}${push('aaa', '乙')}`;
+  const env = await setup({ chat: [user('你好'), settledFloor(text, { x: 1, 列表: ['甲', '乙'] })], regex: hideFirst });
+  await env.generate('continue', () => {
+    env.chat[1].message = `${push('aaa', '乙')}${push('aaa', '丙')}`;
+    return 1;
+  });
+  assert.deepEqual(listOf(env, 1), ['甲', '乙', '丙']);
+  env.chat[1].message = `${push('aaa', '乙')}${push('aaa', '丁')}`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.deepEqual(listOf(env, 1), ['甲', '乙', '丁']);
+});
+
+test('删除前面的候选后，从错位的槽位找回当前候选自己的记录', async () => {
+  const texts = [`甲${set('aaa', 3)}`, `乙${set('aaa', 8)}`];
+  const floor = swipedFloor(texts, [3, 8], 1);
+  // 乙的隐藏历史：数据与正文结算结果不同
+  floor.variables[1].aaa.x = 9;
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
+  // SillyTavern 删除甲：正文左移，酒馆助手没有移动变量
+  floor.swipes.splice(0, 1);
+  floor.swipe_id = 0;
+  await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 2, swipeId: 0, newSwipeId: 0 });
+  assert.equal(valueOf(env, 2), 9);
+});
+
+test('命令插入的消息不消耗本轮；重新生成 /sys 旁白时结算原楼号的新回复', async () => {
+  const env = await setup({ chat: [user('你好')] });
+  await env.generate('normal', async () => {
+    env.chat.push(ai(set('aaa', 2)));
+    await env.emit('MESSAGE_RECEIVED', 1, 'command');
+    return env.chat.push(ai(set('aaa', 5))) - 1;
+  });
+  assert.equal(variablesOf(env.chat[1]).aaa, undefined);
+  assert.equal(valueOf(env, 2), 5);
+  env.chat.push({ role: 'system', is_system: true, message: '旁白', variables: {} });
+  await env.generate('regenerate', () => {
+    env.chat[3] = ai(set('aaa', 6));
+    return 3;
+  });
+  assert.equal(valueOf(env, 3), 6);
+});
+
+test('准备注入期间换了聊天：本轮作废，不往新聊天写入', async () => {
+  const env = await setup({ chat: [user('你好')] });
+  const pending = env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  env.chat = [user('别处')];
+  env.avatar = 'b.png';
+  await pending;
+  assert.equal(env.injected, null);
+  env.chat.push(ai(set('aaa', 4)));
+  await env.emit('MESSAGE_RECEIVED', 1, 'normal');
+  assert.equal(variablesOf(env.chat[1]).aaa, undefined);
+});
+
+test('本轮未注入的 ID，之后编辑该楼也不补算', async () => {
+  const foreign = { role: 'assistant', message: '回复', variables: { aaa: { 其他扩展: true } } };
+  const env = await setup({ chat: [user('你好'), foreign] });
+  await env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    return env.chat.push(ai(set('aaa', 9))) - 1;
+  });
+  env.chat[3].message = `改过${set('aaa', 9)}`;
+  await env.emit('MESSAGE_UPDATED', 3);
+  assert.equal(variablesOf(env.chat[3]).aaa, undefined);
+});
+
+test('编辑时按块的顺序和解析结果核对：交换顺序、包进嵌套都会重算', async () => {
+  const text = `${set('aaa', 1)}${set('aaa', 2)}`;
+  const env = await setup({ chat: [user('你好'), settledFloor(text, { x: 2, 列表: [] })] });
+  env.chat[1].message = `${set('aaa', 2)}${set('aaa', 1)}`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.equal(valueOf(env, 1), 1);
+  env.chat[1].message = `<gvu:aaa>${set('aaa', 2)}</gvu:aaa>`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.equal(valueOf(env, 1), 1, '嵌套的块不生效，回到父层默认值');
+});
+
+test('流式续写出错、没有收到回复时，生成期间的改动仍在结束后核对', async () => {
+  const env = await setup({ chat: [user('你好'), settledFloor(`开头${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  env.chat[1].message = `开头${set('aaa', 8)}`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  await env.emit('GENERATION_ENDED', 2);
+  delete env.dataset.generating;
+  assert.equal(valueOf(env, 1), 8);
+});
+
+test('清除后保存失败再切到别的聊天：不误报已保存；回到原聊天重试会重新清除', async () => {
+  const floor = settledFloor('回复', { x: 7, 列表: [] }, 'zzz');
+  const env = await setup({ chat: [user('你好'), { ...floor, variables: [floor.variables] }] });
+  const key = env.runtime.currentChatKey();
+  env.serverChats['a.png'] = structuredClone(env.chat);
+  env.saveFails = true;
+  const original = env.chat;
+  assert.deepEqual(await env.runtime.clearStoredIds(['zzz'], key), { changed: 1, saved: false });
+  env.chat = [user('别处')];
+  env.avatar = 'b.png';
+  env.saveFails = false;
+  await assert.rejects(env.runtime.retryClearSave(key), /聊天已切换/);
+  // 重新打开原聊天：旧登记从磁盘回来
+  env.chat = structuredClone(env.serverChats['a.png']);
+  env.avatar = 'a.png';
+  assert.equal(original[1].variables[0].zzz, undefined);
+  assert.equal(await env.runtime.retryClearSave(key), true);
+  assert.equal(env.chat[1].variables[0].zzz, undefined);
 });

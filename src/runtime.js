@@ -1,6 +1,7 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、注入提示词、结算更新块并显示数据。
 import {
   PROTOCOL_VERSION,
+  blockKey,
   REGISTRY_KEY,
   clearRegisteredIds,
   conformData,
@@ -18,7 +19,10 @@ const INJECTION_ID = 'gvu-protocol';
 const DISPLAY_CLASS = 'gvu-data';
 const STYLE_ID = 'gvu-style';
 const SKIPPED_GENERATION_TYPES = new Set(['quiet', 'impersonate']);
-const REPLACING_GENERATION_TYPES = new Set(['regenerate', 'swipe', 'continue']);
+// 在末楼上原地生成的类型；重新生成另行判断
+const REPLACING_GENERATION_TYPES = new Set(['swipe', 'continue']);
+// 收到消息事件中不是模型回复的类型（script.js 开场白、slash-commands.js /sendas 等命令）
+const NON_REPLY_TYPES = new Set(['command', 'first_message']);
 // SillyTavern regex_placement.AI_OUTPUT
 const AI_OUTPUT_PLACEMENT = 2;
 // 续写时 SillyTavern 计算最后一楼正则的深度（script.js 中 coreChat 的 depth 公式）
@@ -34,10 +38,14 @@ const state = {
   touched: new Map(),
   /** 本轮生成实际注入的内容；结算时只认这一组 */
   round: null,
+  /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
+  roundSeq: 0,
+  /** 生成前正在准备注入：SillyTavern 在这之后才设置自己的生成状态 */
+  preparing: false,
   /** 世界书扫描的序号，较早发起的扫描不能覆盖较新的结果 */
   scanSeq: 0,
-  /** 已在内存中清除、尚未确认保存的 ID：{chatKey, ids} */
-  pendingClear: null,
+  /** 已在内存中清除、尚未确认保存的 ID：聊天身份 → ID 列表 */
+  pendingClear: new Map(),
 };
 
 const hostWindow = window.parent ?? window;
@@ -53,9 +61,12 @@ function report(problems) {
   }
 }
 
-/** SillyTavern 自己的生成状态：开始生成时设置，解除界面锁定时清除（script.js deactivateSendButtons）。 */
+/**
+ * 是否正在生成：GVU 准备注入期间，或 SillyTavern 自己的生成状态
+ * （deactivateSendButtons 设置，解除界面锁定时清除；它在生成前事件之后才设置）。
+ */
 function isGenerating() {
-  return hostWindow.document?.body?.dataset?.generating === 'true';
+  return state.preparing || hostWindow.document?.body?.dataset?.generating === 'true';
 }
 
 /**
@@ -150,11 +161,6 @@ function readFloorVariables(messageId) {
   return getVariables({ type: 'message', message_id: messageId }) ?? {};
 }
 
-/** 当前候选的生成时间；SillyTavern 按候选分别保存，用来识别变量是否属于这个候选。 */
-function swipeStamp(messageId) {
-  return tavernContext().chat[messageId]?.send_date ?? null;
-}
-
 /** 该楼层当前 swipe 中属于 GVU 的数据；没有登记时返回 null。只认自有属性。 */
 function ownRecord(variables, id) {
   const registry = variables[REGISTRY_KEY];
@@ -162,13 +168,38 @@ function ownRecord(variables, id) {
   return { data: variables[id], registration: registry[id] };
 }
 
+/** 一条消息全部候选槽位中该 ID 的记录，只读。酒馆助手删除候选时没有同步移动变量，记录可能在别的槽位上。 */
+function slotRecords(messageId, id) {
+  const all = tavernContext().chat[messageId]?.variables;
+  if (typeof all !== 'object' || all === null) return [];
+  return Object.entries(all)
+    .filter(([key, variables]) => /^\d+$/.test(key) && typeof variables === 'object' && variables !== null)
+    .map(([, variables]) => ownRecord(variables, id))
+    .filter(Boolean);
+}
+
+/** 当前候选之外各候选正文的指纹。 */
+function otherSwipePrints(messageId) {
+  const message = tavernContext().chat[messageId];
+  if (!Array.isArray(message?.swipes)) return new Set();
+  const current = message.swipe_id ?? 0;
+  return new Set(message.swipes.filter((_text, index) => index !== current).map(text => fingerprint(String(text))));
+}
+
 /**
- * 登记是否属于当前候选。酒馆助手删除候选时没有同步移动变量，变量可能错位到别的候选上；
- * 两边都有生成时间且不同即为错位。旧登记没有记录时间，只能靠正文指纹判断。
+ * 找出属于当前候选的记录。正文指纹相符的记录属于它，可能在别的槽位上（删除候选后错位）。
+ * reason 为 edit 时正文刚被改过，当前槽位的旧记录也算它的，除非那份记录对应的是另一个候选的正文。
+ * @param {'edit' | 'swipe' | 'open'} reason
+ * @returns {{record: object, adopted: boolean} | null} adopted 表示记录来自别的槽位
  */
-function belongsToSwipe(registration, messageId) {
-  const stamp = swipeStamp(messageId);
-  return !registration.候选 || !stamp || registration.候选 === stamp;
+function findOwnRecord(messageId, id, variables, text, reason) {
+  const textPrint = fingerprint(text);
+  const current = ownRecord(variables, id);
+  if (current?.registration.正文指纹 === textPrint) return { record: current, adopted: false };
+  const elsewhere = slotRecords(messageId, id).find(record => record.registration.正文指纹 === textPrint);
+  if (elsewhere) return { record: elsewhere, adopted: true };
+  if (current && reason === 'edit' && !otherSwipePrints(messageId).has(current.registration.正文指纹)) return { record: current, adopted: false };
+  return null;
 }
 
 /** 取 beforeFloor 之前最近一个含该 ID 数据与登记的楼层。 */
@@ -192,14 +223,6 @@ function parentBase(decl, floor) {
   return { data: structuredClone(decl.defaultData), pending: Boolean(decl.completion) };
 }
 
-/** 本楼当前候选自己的记录（续写时沿用）；不属于当前候选时返回 null。 */
-function ownBase(decl, floor) {
-  if (floor > lastMessageId()) return null;
-  const own = ownRecord(readFloorVariables(floor), decl.id);
-  if (!own || !belongsToSwipe(own.registration, floor)) return null;
-  return { ...own, data: conformData(decl.schema, own.data, decl.defaultData) };
-}
-
 function isAssistantFloor(messageId) {
   // 负数在 getChatMessages 中表示倒数楼层，这里只接受实际楼层号
   if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId()) return null;
@@ -220,7 +243,7 @@ async function promptPrefixOf(text) {
         .getRegexedString;
     return regexed(text, AI_OUTPUT_PLACEMENT, { isPrompt: true, depth: CONTINUE_DEPTH });
   } catch (error) {
-    console.warn('[GVU] 无法预测续写前缀，续写按块指纹结算', error);
+    console.warn('[GVU] 无法预测续写前缀，续写按块内容结算', error);
     return null;
   }
 }
@@ -228,15 +251,14 @@ async function promptPrefixOf(text) {
 /**
  * 续写后的正文中，新写的部分从哪里开始；无法确定时返回 null。
  * 优先认 SillyTavern 实际使用的前缀：旧块被隐藏后又被原样重写一遍时，只有这样才能认出它是新动作。
+ * 预测的前缀可以是空串（原回复只有被隐藏的更新块），原正文为空则不作为依据。
  */
 function continueBoundary(round, text) {
-  const candidates = [round.prefix, round.before].filter(candidate => typeof candidate === 'string' && candidate !== '');
-  for (const candidate of candidates) {
-    for (const variant of [candidate, candidate.trimEnd()]) {
-      if (variant !== '' && text.startsWith(variant)) return variant.length;
-    }
-  }
-  return null;
+  const candidates = [];
+  if (typeof round.prefix === 'string') candidates.push(round.prefix, round.prefix.trimEnd());
+  if (round.before) candidates.push(round.before, round.before.trimEnd());
+  const hit = candidates.find(candidate => text.startsWith(candidate) && (candidate !== '' || round.prefix === ''));
+  return hit === undefined ? null : hit.length;
 }
 
 /** 生成前：确定目标楼层，注入协议说明、结构与当前数据，并记下本轮实际注入的声明。 */
@@ -245,32 +267,67 @@ async function onGenerationAfterCommands(type, _option, dryRun) {
   if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
   uninjectPrompts([INJECTION_ID]);
   state.round = null;
-  const decls = await loadDeclarations();
-  const last = lastMessageId();
-  const replacesLast = REPLACING_GENERATION_TYPES.has(type) && isAssistantFloor(last);
+  const seq = ++state.roundSeq;
+  // 聊天身份在第一次等待之前固定：等待期间换了聊天，本轮作废
+  const chatKey = currentChatKey();
+  state.preparing = true;
+  try {
+    await prepareRound(type, seq, chatKey);
+  } finally {
+    if (seq === state.roundSeq) state.preparing = false;
+  }
+}
+
+async function prepareRound(type, seq, chatKey) {
+  const scan = await scanWorldbooks();
+  const stillCurrent = () => seq === state.roundSeq && currentChatKey() === chatKey;
+  if (!stillCurrent()) return;
+  const chat = tavernContext().chat;
+  const last = chat.length - 1;
+  // 重新生成会删掉末尾的非用户楼（含 /sys 旁白），在原楼号写入新回复（script.js Generate 中删除末楼的分支）
+  const replacesLast =
+    type === 'regenerate' ? last >= 0 && !chat[last].is_user : REPLACING_GENERATION_TYPES.has(type) && Boolean(isAssistantFloor(last));
   const mode = type === 'continue' && replacesLast ? 'continue' : 'fresh';
   // 用户楼在此之后才插入，新回复的楼层号此时还不确定，只知道在最后一楼之后
   const targetFloor = replacesLast ? last : last + 1;
-  // 续写沿用目标楼层自身的数据，先确认它与正文一致
-  if (mode === 'continue') ensureFloorConsistent(targetFloor);
+  // 续写沿用目标楼层自身的数据：先核对，再留一份快照，收到回复时不再依赖可能已被刷新的候选信息
+  let targetVariables = null;
+  let targetPrint = null;
+  if (mode === 'continue') {
+    ensureFloorConsistent(targetFloor, 'swipe');
+    targetVariables = readFloorVariables(targetFloor);
+    targetPrint = fingerprint(isAssistantFloor(targetFloor).message);
+  }
   const latestVariables = last >= 0 ? readFloorVariables(last) : {};
 
   const injected = new Map();
+  const own = new Map();
   const items = [];
-  for (const decl of decls.values()) {
+  for (const decl of scan.decls.values()) {
     if (isForeignKey(latestVariables, decl.id)) {
       report([`ID ${decl.id} 与其他扩展使用的变量同名，世界书「${decl.worldbook}」未加载`]);
       continue;
     }
-    const base = (mode === 'continue' && ownBase(decl, targetFloor)) || parentBase(decl, targetFloor);
-    const pending = base.registration ? Boolean(base.registration.待补全) : base.pending;
-    items.push({ decl, data: base.data, completion: pending ? decl.completion : null });
+    let data;
+    let pending;
+    const record = targetVariables && ownRecord(targetVariables, decl.id);
+    if (record && record.registration.正文指纹 === targetPrint) {
+      data = conformData(decl.schema, record.data, decl.defaultData);
+      pending = Boolean(record.registration.待补全);
+      own.set(decl.id, { data, registration: record.registration });
+    } else {
+      ({ data, pending } = parentBase(decl, targetFloor));
+    }
+    items.push({ decl, data, completion: pending ? decl.completion : null });
     injected.set(decl.id, decl);
   }
-  const round = { chatKey: currentChatKey(), floor: replacesLast ? last : null, after: last, mode, decls: injected };
-  if (mode === 'continue' && injected.size > 0) {
+  const round = { chatKey, floor: replacesLast ? last : null, after: last, mode, decls: injected, own };
+  if (mode === 'continue') {
+    round.message = chat[last];
+    round.swipeId = chat[last].swipe_id ?? 0;
     round.before = isAssistantFloor(last).message;
-    round.prefix = await promptPrefixOf(round.before);
+    if (injected.size > 0) round.prefix = await promptPrefixOf(round.before);
+    if (!stillCurrent()) return;
   }
   // 空集合也要记下：本轮没有注入任何 ID 时，新回复中的块一律不结算
   state.round = round;
@@ -280,14 +337,17 @@ async function onGenerationAfterCommands(type, _option, dryRun) {
   });
 }
 
-/** 收到的回复是否是本轮注入的目标。 */
-function matchesRound(round, messageId) {
-  if (!round || round.chatKey !== currentChatKey()) return false;
+/** 收到的回复是否是本轮注入的目标。命令插入的消息和开场白不是本轮的回复。 */
+function matchesRound(round, messageId, type) {
+  if (!round || NON_REPLY_TYPES.has(type) || round.chatKey !== currentChatKey()) return false;
   return round.floor === null ? messageId > round.after : messageId === round.floor;
 }
 
-const sortedPrints = prints => JSON.stringify([...prints].sort());
-const blockPrints = (blocks, id) => blocks.filter(block => block.id === id).map(block => block.fingerprint);
+const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const blockKeys = (blocks, id) => blocks.filter(block => block.id === id).map(blockKey);
+
+/** 登记中与基线有关的字段，原样带到下一版登记。 */
+const baselineOf = registration => ({ 基线: registration.基线, 基线块: registration.基线块, 基线待补全: registration.基线待补全 });
 
 /** 从父层按正文结算一个 ID。 */
 function settleFresh(decl, messageId, blocks) {
@@ -297,76 +357,106 @@ function settleFresh(decl, messageId, blocks) {
 }
 
 /**
- * 续写：在本楼已结算的数据上只应用新写部分的块。旧块全部被隐藏正则去掉时，
- * 把续写前的数据存为基线，之后修改本楼更新块时从基线重算，不丢失旧块的效果。
+ * 从基线重算：基线已含 基线块 的效果，正文中依次跳过这些块，其余的应用在基线上。
+ * 基线块被改掉或删掉时，它的效果已在基线中，无法撤销，只提示。
  */
-function settleContinue(decl, messageId, blocks, boundary) {
-  const own = ownBase(decl, messageId);
+function settleFromBaseline(decl, messageId, blocks, registration) {
+  const included = registration.基线块 ?? [];
+  const matched = [];
+  const rest = [];
+  for (const block of blocks.filter(item => item.id === decl.id)) {
+    if (matched.length < included.length && blockKey(block) === included[matched.length]) matched.push(blockKey(block));
+    else rest.push(block);
+  }
+  if (matched.length < included.length) {
+    report([`${decl.id} 第 ${messageId} 楼中续写前已生效的更新块被改动，它们的效果无法撤销`]);
+  }
+  const result = settleBlocks(decl, conformData(decl.schema, registration.基线, decl.defaultData), rest, []);
+  const pending = Boolean(registration.基线待补全 ?? registration.待补全);
+  return {
+    result,
+    registration: { 待补全: pending && result.applied === 0, 已结算: blockKeys(blocks, decl.id), ...baselineOf(registration), 基线块: matched },
+  };
+}
+
+/**
+ * 续写：在续写前的数据（快照）上只应用新写的块。能确定新写部分的起点时按位置区分新旧块，
+ * 否则把与已结算内容相同的块当作旧块。旧块没有全部留在正文中时（被隐藏正则去掉），
+ * 把续写前的数据存为基线，并记下仍在正文中的旧块，之后修改本楼更新块时从基线重算。
+ */
+function settleContinue(decl, messageId, blocks, boundary, own) {
   if (!own) return settleFresh(decl, messageId, blocks);
   const registration = own.registration;
   const settled = registration.已结算 ?? [];
   const pending = Boolean(registration.待补全);
-  if (boundary === null) {
-    const result = settleBlocks(decl, own.data, blocks, settled);
-    return { result, registration: { 待补全: pending && result.applied === 0, 已结算: result.prints, 基线: registration.基线 } };
-  }
   const ownBlocks = blocks.filter(block => block.id === decl.id);
-  const kept = ownBlocks.filter(block => block.end <= boundary).map(block => block.fingerprint);
-  const added = ownBlocks.filter(block => block.end > boundary);
-  const result = settleBlocks(decl, own.data, added, []);
-  const next = { 待补全: pending && result.applied === 0 };
-  if (kept.length === 0 && settled.length > 0) {
-    Object.assign(next, { 已结算: result.prints, 基线: own.data });
-  } else if (sortedPrints(kept) === sortedPrints(settled)) {
-    Object.assign(next, { 已结算: [...settled, ...result.prints], 基线: registration.基线 });
+  let old;
+  if (boundary !== null) {
+    old = ownBlocks.filter(block => block.end <= boundary);
   } else {
-    // 只有部分旧块被去掉：之后若修改本楼更新块，被去掉的块的效果会丢失
-    console.warn(`[GVU] ${decl.id} 第 ${messageId} 楼续写时只有部分旧更新块保留在正文中`);
-    Object.assign(next, { 已结算: [...kept, ...result.prints] });
+    report([`第 ${messageId} 楼续写后无法确定新写部分的起点，${decl.id} 按块内容结算，请核对数据`]);
+    const remaining = new Map();
+    for (const key of settled) remaining.set(key, (remaining.get(key) ?? 0) + 1);
+    old = ownBlocks.filter(block => {
+      const count = remaining.get(blockKey(block)) ?? 0;
+      if (count > 0) remaining.set(blockKey(block), count - 1);
+      return count > 0;
+    });
   }
+  const added = ownBlocks.filter(block => !old.includes(block));
+  const result = settleBlocks(decl, own.data, added, []);
+  const oldKeys = old.map(blockKey);
+  const next = { 待补全: pending && result.applied === 0, 已结算: blockKeys(blocks, decl.id) };
+  // 旧块都还在：沿用原有基线（可能没有）
+  if (sameList(oldKeys, settled)) Object.assign(next, baselineOf(registration));
+  else Object.assign(next, { 基线: own.data, 基线块: oldKeys, 基线待补全: pending });
   return { result, registration: next };
 }
 
 /**
- * 核对时重算一个 ID：本楼更新块没变（只改了其他正文）时保留数据；变了时从基线或父层按正文重算。
- * @returns {{result?: object, registration: object, keep?: boolean}}
+ * 核对时重算一个 ID：本楼更新块（顺序和解析结果）没变时保留数据；变了时从基线或父层按正文重算。
+ * 记录来自别的槽位时把它搬到当前候选。
+ * @returns {{result?: object, data?: object, registration: object}}
  */
-function settleRecheck(decl, messageId, blocks, own) {
-  if (!own || !belongsToSwipe(own.registration, messageId)) return settleFresh(decl, messageId, blocks);
-  const registration = own.registration;
-  if (sortedPrints(blockPrints(blocks, decl.id)) === sortedPrints(registration.已结算 ?? [])) {
-    return { keep: true, registration: { 待补全: Boolean(registration.待补全), 已结算: registration.已结算 ?? [], 基线: registration.基线 } };
+function settleRecheck(decl, messageId, blocks, found) {
+  if (!found) return settleFresh(decl, messageId, blocks);
+  const registration = found.record.registration;
+  if (sameList(blockKeys(blocks, decl.id), registration.已结算 ?? [])) {
+    return {
+      data: found.adopted ? found.record.data : undefined,
+      registration: { 待补全: Boolean(registration.待补全), 已结算: registration.已结算 ?? [], ...baselineOf(registration) },
+    };
   }
-  if (registration.基线 === undefined) return settleFresh(decl, messageId, blocks);
-  const result = settleBlocks(decl, conformData(decl.schema, registration.基线, decl.defaultData), blocks, []);
-  return { result, registration: { 待补全: Boolean(registration.待补全) && result.applied === 0, 已结算: result.prints, 基线: registration.基线 } };
+  if (registration.基线 !== undefined) return settleFromBaseline(decl, messageId, blocks, registration);
+  return settleFresh(decl, messageId, blocks);
 }
 
 /**
  * 结算某个 AI 楼层当前 swipe 的更新块，并写入该楼层的变量。
  * @param {'fresh' | 'continue' | 'recheck'} mode
  * @param {Map<string, object>} decls 要结算的声明；未列出的 ID 保持原样
- * @param {number | null} [boundary] 续写时新写部分的起点
+ * @param {{boundary?: number | null, snapshot?: Map<string, object>, reason?: 'edit' | 'swipe' | 'open'}} [option]
+ * boundary 是续写时新写部分的起点，snapshot 是续写前各 ID 的记录，reason 是核对的起因
  */
-function settleFloor(messageId, mode, decls, boundary = null) {
+function settleFloor(messageId, mode, decls, { boundary = null, snapshot = new Map(), reason = 'swipe' } = {}) {
   const message = isAssistantFloor(messageId);
   if (!message || decls.size === 0) return;
   const blocks = extractBlocks(message.message);
   const variables = readFloorVariables(messageId);
-  const common = { 协议: PROTOCOL_VERSION, 正文指纹: fingerprint(message.message), 候选: swipeStamp(messageId) ?? undefined };
+  const common = { 协议: PROTOCOL_VERSION, 正文指纹: fingerprint(message.message) };
   const updates = [];
   for (const decl of decls.values()) {
     if (isForeignKey(variables, decl.id)) continue;
     let outcome;
-    if (mode === 'continue') outcome = settleContinue(decl, messageId, blocks, boundary);
-    else if (mode === 'recheck') outcome = settleRecheck(decl, messageId, blocks, ownRecord(variables, decl.id));
+    if (mode === 'continue') outcome = settleContinue(decl, messageId, blocks, boundary, snapshot.get(decl.id));
+    else if (mode === 'recheck') outcome = settleRecheck(decl, messageId, blocks, findOwnRecord(messageId, decl.id, variables, message.message, reason));
     else outcome = settleFresh(decl, messageId, blocks);
-    for (const { operation, reason } of outcome.result?.rejected ?? []) {
-      console.warn(`[GVU] ${decl.id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
+    for (const { operation, reason: why } of outcome.result?.rejected ?? []) {
+      console.warn(`[GVU] ${decl.id} 第 ${messageId} 楼的指令被撤销：${why}`, operation);
     }
     const registration = { ...common, ...outcome.registration };
     for (const key of Object.keys(registration)) if (registration[key] === undefined) delete registration[key];
-    updates.push({ id: decl.id, data: outcome.keep ? undefined : outcome.result.data, registration });
+    updates.push({ id: decl.id, data: outcome.result ? outcome.result.data : outcome.data, registration });
   }
   if (updates.length === 0) return;
   updateVariablesWith(
@@ -384,26 +474,34 @@ function settleFloor(messageId, mode, decls, boundary = null) {
 }
 
 /**
- * 逐个 ID 核对当前 swipe 的登记与正文：正文指纹或候选不符（继承自父层、候选错位或正文被改）的 ID 重新核对，一致的保留原值。
- * @param {{onlyRegistered?: boolean}} [option] onlyRegistered 为真时只核对已登记的 ID，不为从未结算的楼层写入数据
+ * 逐个 ID 核对当前 swipe 的登记与正文，不符的重新核对，一致的保留原值。
+ * - edit：正文被改过。没有记录的 ID 不补算：它不在结算这一楼的那轮注入中。
+ * - swipe：换到了另一个候选。没有记录、但正文中有它的块时补算（如一次生成的多个候选）。
+ * - open：打开聊天或收到本轮之外的消息。只修正错位或过期的记录，不补算。
+ * @param {'edit' | 'swipe' | 'open'} reason
  * @returns {boolean} 是否有 ID 的数据被重算
  */
-function ensureFloorConsistent(messageId, { onlyRegistered = false } = {}) {
+function ensureFloorConsistent(messageId, reason) {
   const message = isAssistantFloor(messageId);
   if (!message || state.decls.size === 0) return false;
   const variables = readFloorVariables(messageId);
   const textPrint = fingerprint(message.message);
+  let blocks = null;
   const stale = new Map(
     [...state.decls].filter(([id]) => {
       if (isForeignKey(variables, id)) return false;
       const record = ownRecord(variables, id);
-      if (!record) return !onlyRegistered;
-      return record.registration.正文指纹 !== textPrint || !belongsToSwipe(record.registration, messageId);
+      if (record) return record.registration.正文指纹 !== textPrint;
+      if (reason === 'edit') return false;
+      if (slotRecords(messageId, id).some(item => item.registration.正文指纹 === textPrint)) return true;
+      if (reason !== 'swipe') return false;
+      blocks ??= extractBlocks(message.message);
+      return blocks.some(block => block.id === id);
     }),
   );
   if (stale.size === 0) return false;
   const before = Object.fromEntries([...stale.keys()].map(id => [id, JSON.stringify(variables[id])]));
-  settleFloor(messageId, 'recheck', stale);
+  settleFloor(messageId, 'recheck', stale, { reason });
   const after = readFloorVariables(messageId);
   return [...stale.keys()].some(id => JSON.stringify(after[id]) !== before[id]);
 }
@@ -420,46 +518,55 @@ function warnIfLaterFloorsDepend(messageId) {
 }
 
 /** 切换、编辑、删除候选后核对该楼层；生成期间先记下，结束后再核对。 */
-function recheckFloor(messageId) {
+function recheckFloor(messageId, reason) {
   if (isGenerating()) {
     const chatKey = currentChatKey();
-    state.touched.set(`${chatKey}#${messageId}`, { chatKey, messageId });
+    const key = `${chatKey}#${messageId}`;
+    // 期间换过候选时按换候选处理：当前槽位的记录不一定属于它
+    const merged = state.touched.get(key)?.reason === 'swipe' ? 'swipe' : reason;
+    state.touched.set(key, { chatKey, messageId, reason: merged });
     return;
   }
-  if (ensureFloorConsistent(messageId)) warnIfLaterFloorsDepend(messageId);
+  if (ensureFloorConsistent(messageId, reason)) warnIfLaterFloorsDepend(messageId);
   renderDisplay(messageId);
 }
 
 /**
- * 生成结束：核对生成期间被改动的楼层。只处理当前聊天的；本轮的目标楼层留给收到回复时结算
- * （流式生成时，SillyTavern 先发结束事件，后发收到回复事件）。
+ * 生成结束、停止或失败：核对生成期间被改动的楼层，只处理当前聊天的。
+ * 本轮目标楼层也在此核对：续写按注入时的快照结算，不依赖这次核对的结果；流式续写出错时不会再收到回复。
  */
 function onGenerationFinished() {
   const chatKey = currentChatKey();
-  for (const [key, { chatKey: touchedChat, messageId }] of state.touched) {
-    if (touchedChat !== chatKey) {
-      state.touched.delete(key);
-      continue;
-    }
-    if (matchesRound(state.round, messageId)) continue;
+  for (const [key, { chatKey: touchedChat, messageId, reason }] of state.touched) {
     state.touched.delete(key);
-    if (ensureFloorConsistent(messageId)) warnIfLaterFloorsDepend(messageId);
+    if (touchedChat !== chatKey) continue;
+    if (ensureFloorConsistent(messageId, reason)) warnIfLaterFloorsDepend(messageId);
     renderDisplay(messageId);
   }
 }
 
-/** 收到回复：属于本轮注入的目标楼层时按本轮方式结算，其余情况（如重新打开聊天时的开场白）只核对。 */
+/** 收到回复：属于本轮注入的目标楼层时按本轮方式结算，其余情况（开场白、命令插入的消息等）只核对。 */
 function onMessageReceived(messageId, type) {
   if (SKIPPED_GENERATION_TYPES.has(type)) return;
   const round = state.round;
-  if (matchesRound(round, messageId)) {
+  if (matchesRound(round, messageId, type)) {
     state.round = null;
     state.touched.delete(`${round.chatKey}#${messageId}`);
-    const message = isAssistantFloor(messageId);
-    const boundary = round.mode === 'continue' && message ? continueBoundary(round, message.message) : null;
-    settleFloor(messageId, round.mode, round.decls, boundary);
+    let mode = round.mode;
+    let boundary = null;
+    if (mode === 'continue') {
+      const target = tavernContext().chat[messageId];
+      if (target !== round.message || (target.swipe_id ?? 0) !== round.swipeId) {
+        // 续写的候选已不在原处，快照对不上：按正文从父层结算
+        if (round.decls.size > 0) report([`第 ${messageId} 楼续写期间候选有变化，GVU 数据按正文从父层重新结算`]);
+        mode = 'fresh';
+      } else {
+        boundary = continueBoundary(round, isAssistantFloor(messageId)?.message ?? '');
+      }
+    }
+    settleFloor(messageId, mode, round.decls, { boundary, snapshot: round.own });
   } else if (!round || round.chatKey !== currentChatKey()) {
-    ensureFloorConsistent(messageId);
+    ensureFloorConsistent(messageId, 'open');
   }
   // 本轮之外但仍在同一聊天中生成的回复（如其他扩展插入的）：本轮没有为它注入数据，不结算
   renderDisplay(messageId);
@@ -467,29 +574,84 @@ function onMessageReceived(messageId, type) {
 
 // ── 清除指定 ID（设计草稿第十一节） ──
 
+/** 清除前核对用的世界书名单：当前生效的，加上群聊各成员绑定的（群聊空闲时没有当前角色）。 */
+function clearWorldbookNames() {
+  const names = activeWorldbookNames();
+  const context = tavernContext();
+  const group = context.groupId ? context.groups?.find(item => item.id === context.groupId) : null;
+  for (const avatar of group?.members ?? []) {
+    const books = getCharWorldbookNames(avatar);
+    if (books.primary) names.push(books.primary);
+    names.push(...books.additional);
+  }
+  return [...new Set(names)];
+}
+
+/**
+ * 读取名单中各世界书提到的 ID：服务器上的文件和页面中的副本都看，任何一处读取失败都记为失败。
+ * 不只靠酒馆助手：SillyTavern 读书失败时返回空，助手会把它当成空书。
+ */
+async function readMentionedIds() {
+  const names = clearWorldbookNames();
+  const context = tavernContext();
+  const mentioned = new Set();
+  const failed = [];
+  const note = comment => {
+    const matched = matchEntryComment(String(comment ?? ''));
+    if (matched?.kind === 'structure') mentioned.add(matched.id);
+  };
+  for (const name of names) {
+    try {
+      const response = await hostWindow.fetch('/api/worldinfo/get', {
+        method: 'POST',
+        headers: context.getRequestHeaders(),
+        body: JSON.stringify({ name }),
+        cache: 'no-cache',
+      });
+      if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
+      const book = await response.json();
+      for (const entry of Object.values(book?.entries ?? {})) note(entry?.comment);
+      for (const entry of await getWorldbook(name)) note(entry.name);
+    } catch (error) {
+      failed.push(name);
+      console.warn(`[GVU] 读取世界书「${name}」失败`, error);
+    }
+  }
+  return { names, mentioned, failed };
+}
+
 /**
  * 当前聊天中已登记的 ID，以及它是否仍出现在生效的世界书中。世界书读取失败时无法判断，不允许清除。
  * @returns {Promise<{ids: {id: string, floors: number, active: boolean}[], blocked: string | null, unsaved: string[]}>}
  */
 export async function listStoredIds() {
-  const scan = await scanWorldbooks();
   const chatKey = currentChatKey();
-  const ids = [...countRegisteredIds(tavernContext().chat)].map(([id, floors]) => ({ id, floors, active: scan.mentioned.has(id) }));
-  return {
-    ids,
-    blocked: scan.failed.length > 0 ? `读取世界书「${scan.failed.join('、')}」失败，无法确认哪些 ID 已解绑` : null,
-    unsaved: state.pendingClear?.chatKey === chatKey ? state.pendingClear.ids : [],
-  };
+  let check;
+  let blocked = null;
+  try {
+    check = await readMentionedIds();
+    if (check.failed.length > 0) blocked = `读取世界书「${check.failed.join('、')}」失败，无法确认哪些 ID 已解绑`;
+  } catch (error) {
+    check = { mentioned: new Set() };
+    blocked = `无法读取绑定的世界书：${error.message}`;
+  }
+  if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
+  const ids = [...countRegisteredIds(tavernContext().chat)].map(([id, floors]) => ({ id, floors, active: check.mentioned.has(id) }));
+  return { ids, blocked, unsaved: state.pendingClear.get(chatKey) ?? [] };
 }
 
-/** 从服务器读回当前聊天，确认其中已没有这些 ID 的登记。 */
-async function savedChatHasNone(ids) {
+/** 当前聊天在服务器上的读取方式；清除开始时固定，之后切换聊天也只核对这一份。 */
+function chatLocator() {
   const context = tavernContext();
   const chatId = context.getCurrentChatId();
+  if (context.groupId) return ['/api/chats/group/get', { id: chatId }];
   const character = context.characters?.[context.characterId];
-  const [url, body] = context.groupId
-    ? ['/api/chats/group/get', { id: chatId }]
-    : ['/api/chats/get', { ch_name: character?.name, file_name: chatId, avatar_url: character?.avatar }];
+  return ['/api/chats/get', { ch_name: character?.name, file_name: chatId, avatar_url: character?.avatar }];
+}
+
+/** 从服务器读回清除时的聊天，确认其中已没有这些 ID 的登记。 */
+async function savedChatHasNone([url, body], ids) {
+  const context = tavernContext();
   const response = await hostWindow.fetch(url, { method: 'POST', headers: context.getRequestHeaders(), body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`读取聊天返回 ${response.status}`);
   const lines = await response.json();
@@ -498,14 +660,15 @@ async function savedChatHasNone(ids) {
   return ids.every(id => !remaining.has(id));
 }
 
-/** 保存聊天并读回核对；SillyTavern 的保存在超时或请求失败时不会报错。 */
-async function saveClearedChat(ids) {
+/** 保存聊天并读回核对；SillyTavern 的保存在超时或请求失败时不会报错，且总是保存当时打开的聊天。 */
+async function saveClearedChat(chatKey, locator, ids) {
   const context = tavernContext();
   let lastError = null;
   for (let attempt = 0; attempt < CLEAR_SAVE_ATTEMPTS; attempt += 1) {
+    if (currentChatKey() !== chatKey) break;
     try {
       await context.saveChat();
-      if (await savedChatHasNone(ids)) return true;
+      if (await savedChatHasNone(locator, ids)) return true;
     } catch (error) {
       lastError = error;
     }
@@ -520,28 +683,29 @@ async function saveClearedChat(ids) {
  * @returns {Promise<{changed: number, saved: boolean}>}
  */
 export async function clearStoredIds(ids, chatKey) {
-  const scan = await scanWorldbooks();
+  const check = await readMentionedIds();
   if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新选择');
-  if (scan.seq !== state.scanSeq) throw new Error('世界书正在重新读取，请再试一次');
-  if (scan.failed.length > 0) throw new Error(`读取世界书「${scan.failed.join('、')}」失败，无法确认 ID 是否已解绑`);
+  if (check.failed.length > 0) throw new Error(`读取世界书「${check.failed.join('、')}」失败，无法确认 ID 是否已解绑`);
+  if (!sameList(check.names, clearWorldbookNames())) throw new Error('世界书的绑定在核对期间有变化，请再试一次');
   if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再清除');
-  const active = ids.filter(id => scan.mentioned.has(id));
+  const active = ids.filter(id => check.mentioned.has(id));
   if (active.length > 0) throw new Error(`${active.join('、')} 仍出现在生效的世界书中，请先解绑`);
+  const locator = chatLocator();
   const changed = clearRegisteredIds(tavernContext().chat, ids);
-  const unsaved = [...new Set([...(state.pendingClear?.chatKey === chatKey ? state.pendingClear.ids : []), ...ids])];
-  state.pendingClear = { chatKey, ids: unsaved };
-  const saved = await saveClearedChat(unsaved);
-  if (saved) state.pendingClear = null;
+  // 已注入、尚未收到回复的一轮不能把它们写回来
+  if (state.round?.chatKey === chatKey) for (const id of ids) state.round.decls.delete(id);
+  const unsaved = [...new Set([...(state.pendingClear.get(chatKey) ?? []), ...ids])];
+  state.pendingClear.set(chatKey, unsaved);
+  const saved = await saveClearedChat(chatKey, locator, unsaved);
+  if (saved) state.pendingClear.delete(chatKey);
   return { changed, saved };
 }
 
-/** 重新保存上次未确认的清除。 */
+/** 重新清除并保存上次未确认的 ID：重新打开聊天后内存中的旧登记会从磁盘回来，须再清一次。 */
 export async function retryClearSave(chatKey) {
-  const pending = state.pendingClear;
-  if (!pending || pending.chatKey !== chatKey || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
-  const saved = await saveClearedChat(pending.ids);
-  if (saved) state.pendingClear = null;
-  return saved;
+  const ids = state.pendingClear.get(chatKey);
+  if (!ids || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
+  return (await clearStoredIds(ids, chatKey)).saved;
 }
 
 // ── 显示 ──
@@ -599,16 +763,15 @@ export function guarded(name, handler) {
 function onSwipeDeleted({ messageId }) {
   const message = tavernContext().chat[messageId];
   if (message && Array.isArray(message.swipes) && message.mes !== message.swipes[message.swipe_id ?? 0]) return;
-  recheckFloor(messageId);
+  recheckFloor(messageId, 'swipe');
 }
 
 eventOn(tavern_events.GENERATION_AFTER_COMMANDS, guarded('生成前注入', onGenerationAfterCommands));
 eventOn(tavern_events.GENERATION_ENDED, guarded('生成结束', onGenerationFinished));
 eventOn(tavern_events.GENERATION_STOPPED, guarded('生成停止', onGenerationFinished));
 eventOn(tavern_events.MESSAGE_RECEIVED, guarded('结算更新块', onMessageReceived));
-for (const event of [tavern_events.MESSAGE_SWIPED, tavern_events.MESSAGE_UPDATED]) {
-  eventOn(event, guarded('核对楼层', messageId => recheckFloor(Number(messageId))));
-}
+eventOn(tavern_events.MESSAGE_SWIPED, guarded('核对楼层', messageId => recheckFloor(Number(messageId), 'swipe')));
+eventOn(tavern_events.MESSAGE_UPDATED, guarded('核对楼层', messageId => recheckFloor(Number(messageId), 'edit')));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded('删除候选', onSwipeDeleted));
 eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED, guarded('显示数据', messageId => renderDisplay(messageId)));
 eventOn(tavern_events.MORE_MESSAGES_LOADED, guarded('显示数据', renderAllDisplays));
@@ -618,7 +781,7 @@ eventOn(
     // 不清除 state.round：该事件不一定意味着换了聊天，本轮记录自带聊天身份校验
     await loadDeclarations();
     // 下一轮会沿用最后一楼的数据，打开聊天时先核对它
-    ensureFloorConsistent(lastMessageId(), { onlyRegistered: true });
+    ensureFloorConsistent(lastMessageId(), 'open');
     renderAllDisplays();
   }),
 );

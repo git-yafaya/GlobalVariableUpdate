@@ -443,12 +443,15 @@ export function extractBlocks(text) {
     .map(block => readBlock(source, block));
 }
 
+/** 块在登记中的记法：出错的块从未生效，加 ! 与同内容的有效块区分，修好后会重新结算。 */
+export const blockKey = block => (block.error ? `!${block.fingerprint}` : block.fingerprint);
+
 /**
  * 在基础数据上结算某个 ID 尚未结算过的更新块。
  * @param {{id: string, schema: object}} decl
  * @param {object} baseData 上一版数据
  * @param {ReturnType<typeof extractBlocks>} blocks 正文中的全部更新块
- * @param {string[]} settledPrints 已结算的块指纹，同一内容结算几次就记几次
+ * @param {string[]} settledPrints 已结算的块（blockKey），同一内容结算几次就记几次
  */
 export function settleBlocks(decl, baseData, blocks, settledPrints = []) {
   const prints = [...settledPrints];
@@ -460,12 +463,13 @@ export function settleBlocks(decl, baseData, blocks, settledPrints = []) {
   const rejected = [];
   for (const block of blocks) {
     if (block.id !== decl.id) continue;
-    const remaining = alreadySettled.get(block.fingerprint) ?? 0;
+    const key = blockKey(block);
+    const remaining = alreadySettled.get(key) ?? 0;
     if (remaining > 0) {
-      alreadySettled.set(block.fingerprint, remaining - 1);
+      alreadySettled.set(key, remaining - 1);
       continue;
     }
-    prints.push(block.fingerprint);
+    prints.push(key);
     if (block.error) {
       rejected.push({ operation: null, reason: block.error });
       continue;

@@ -102,3 +102,10 @@ test('名称归一与 SillyTavern 相同：日文浊点不归为同名；改名�
   const full = new Set(Array.from({ length: 999 }, (_v, index) => nameKey(index === 0 ? 'x' : `x_${index + 1}`)));
   assert.equal(claimFreeName('x', full), null);
 });
+
+test('改名后的最终世界书名按实际长度检查，不再重复预留编号的长度', () => {
+  const name = 'a'.repeat(246);
+  assert.equal(fileNameProblem(name), null, '包中的名称预留编号长度后仍可用');
+  assert.equal(fileNameProblem(`${name}_2`, { reserveSuffix: false }), null, '实际 253 字节的文件名可用');
+  assert.equal(fileNameProblem(`${name}_2`), '过长');
+});

@@ -193,7 +193,7 @@ test('提示词列出结构、当前数据和补全提示', () => {
   const decl = demoDecl();
   const prompt = renderPrompt([{ decl, data: decl.defaultData, completion: '根据剧情补全。' }]);
   assert.match(prompt, /\[GVU · yafaya_demo\]（需要分析）/);
-  assert.match(prompt, /"\/动态枝B\/\*\/叶4": enum 甲\|乙\|丙/);
+  assert.match(prompt, /"\/动态枝B\/\*\/叶4": enum "甲"\|"乙"\|"丙"/);
   assert.match(prompt, /"\/枝A\/叶1": 50/);
   assert.match(prompt, /"\/动态枝B": \{\}/);
   assert.match(prompt, /根据剧情补全。/);
@@ -203,7 +203,13 @@ test('提示词列出结构、当前数据和补全提示', () => {
 test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示例不算', () => {
   const patch = value => `<GVUPatch>[{"op":"replace","path":"/x","value":${value}}]</GVUPatch>`;
   const nested = extractBlocks(`<gvu:aaa>${patch(1)}<gvu:bbb>${patch(2)}</gvu:bbb></gvu:aaa>`);
-  assert.deepEqual(nested.map(block => [block.id, Boolean(block.error)]), [['bbb', true]]);
+  assert.deepEqual(nested.map(block => [block.id, Boolean(block.error)]), [['aaa', true], ['bbb', true]]);
+  const bad = `<gvu:ccc><gvu:ddd>${patch(1)}</gvu:ddd></gvu:ccc>`;
+  const apart = extractBlocks(`${bad}<gvu:aaa>${patch(5)}</gvu:aaa>${bad}`);
+  assert.equal(apart.find(block => block.id === 'aaa').operations[0].value, 5, '前后独立的坏块不连累中间的合法块');
+  const cut = extractBlocks(`<gvu:aaa><analysis>例如 <gvu:aaa>${patch(6)}</gvu:aaa>`);
+  assert.equal(cut.every(block => block.error), true, '外层块和分析段都未闭合时，其中的示例块不执行');
+  assert.equal(extractBlocks(`提到 <gvu:aaa> 标签。<gvu:aaa>${patch(7)}</gvu:aaa>`)[0].operations[0].value, 7);
   const sameId = extractBlocks(`<gvu:aaa>${patch(1)}<gvu:aaa>${patch(2)}</gvu:aaa>${patch(3)}</gvu:aaa>`);
   assert.equal(sameId.every(block => block.error), true, '同 ID 嵌套时内层也不执行');
   assert.match(extractBlocks(`<gvu:aaa><analysis>示例 ${patch(4)}</gvu:aaa>`)[0].error, /未闭合/);

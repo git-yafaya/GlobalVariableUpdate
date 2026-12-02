@@ -23,7 +23,7 @@ const FORBIDDEN_NAME_CHARS = /[.[\]]/;
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const STRUCTURE_COMMENT = /^\[GVU:([^:\]]+):结构\]$/;
 const COMPLETION_COMMENT = /^\[GVU:([^:\]]+):补全\]$/;
-const TAG_PATTERN = /<(\/?)gvu:([a-z][a-z0-9_]{0,31})>/g;
+const TOKEN_PATTERN = /<(\/?)(?:gvu:([a-z][a-z0-9_]{0,31})|analysis)>/g;
 const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/g;
 const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
 const ANALYSIS_TAG = /<\/?analysis>/;
@@ -364,53 +364,83 @@ function stripCodeFence(text) {
   return fenced ? fenced[1] : trimmed;
 }
 
+const NESTED_ERROR = '更新块嵌套或交叉，已忽略';
+const OPEN_ANALYSIS_ERROR = '<analysis> 未闭合，已忽略';
+
+/** 块及其内部的全部块，按出现顺序。 */
+const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block.nested)]);
+
+/** 读取一个已配对的块：解析分析段之外唯一的 <GVUPatch>。 */
+function readBlock(source, block) {
+  const result = {
+    id: block.id,
+    fingerprint: fingerprint(source.slice(block.start, block.end)),
+    start: block.start,
+    end: block.end,
+    operations: null,
+    error: block.error,
+  };
+  if (result.error) return result;
+  // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
+  const body = source.slice(block.bodyStart, block.bodyEnd).replace(ANALYSIS_PATTERN, '');
+  if (ANALYSIS_TAG.test(body)) return { ...result, error: OPEN_ANALYSIS_ERROR };
+  const patches = [...body.matchAll(PATCH_PATTERN)];
+  if (patches.length === 0) return { ...result, error: '缺少 <GVUPatch>' };
+  if (patches.length > 1) return { ...result, error: '有多个 <GVUPatch>，无法判断以哪个为准' };
+  try {
+    return { ...result, operations: JSON.parse(stripCodeFence(patches[0][1])) };
+  } catch (error) {
+    return { ...result, error: `GVUPatch 不是合法的 JSON：${error.message}` };
+  }
+}
+
 /**
- * 提取正文中的全部 GVU 更新块。相邻的一对同 ID 开始、结束标签才构成更新块；
- * 正文前面顺带提到的开始标签不成对，不影响其后真正的块。不成对的开始标签在前、结束标签在后时，
- * 说明块被嵌套在另一层标签中，无法判断补丁属于哪个根，整块忽略。
+ * 提取正文中的全部 GVU 更新块。按顺序扫描一遍，结束标签与最近的同 ID 开始标签配对：
+ * - 块内还有别的块标签（嵌套或交叉）时，无法判断补丁属于哪个根，涉及的块全部忽略；
+ * - 结束标签不跨出未闭合的分析段，分析段中完整的块只是举例，不结算；
+ * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块。
  * @returns {{id: string, fingerprint: string, start: number, end: number, operations: any, error: string | null}[]}
  */
 export function extractBlocks(text) {
   const source = String(text ?? '');
-  const tags = [...source.matchAll(TAG_PATTERN)].map(match => ({
-    closing: match[1] === '/',
-    id: match[2],
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
-  const pairs = [];
-  const paired = new Set();
-  for (let index = 0; index + 1 < tags.length; index += 1) {
-    const [open, close] = [tags[index], tags[index + 1]];
-    if (open.closing || !close.closing || open.id !== close.id) continue;
-    pairs.push([open, close]);
-    paired.add(index).add(index + 1);
-    index += 1;
-  }
-  const loose = tags.filter((_tag, index) => !paired.has(index));
-  return pairs.map(([open, close]) => {
-    const block = {
-      id: open.id,
-      fingerprint: fingerprint(source.slice(open.start, close.end)),
-      start: open.start,
-      end: close.end,
-      operations: null,
-      error: null,
-    };
-    const enclosed = loose.some(tag => !tag.closing && tag.end <= open.start) && loose.some(tag => tag.closing && tag.start >= close.end);
-    if (enclosed) return { ...block, error: '更新块嵌套或交叉，已忽略' };
-    // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
-    const body = source.slice(open.end, close.start).replace(ANALYSIS_PATTERN, '');
-    if (ANALYSIS_TAG.test(body)) return { ...block, error: '<analysis> 未闭合，已忽略' };
-    const patches = [...body.matchAll(PATCH_PATTERN)];
-    if (patches.length === 0) return { ...block, error: '缺少 <GVUPatch>' };
-    if (patches.length > 1) return { ...block, error: '有多个 <GVUPatch>，无法判断以哪个为准' };
-    try {
-      return { ...block, operations: JSON.parse(stripCodeFence(patches[0][1])) };
-    } catch (error) {
-      return { ...block, error: `GVUPatch 不是合法的 JSON：${error.message}` };
+  /** 未闭合的标签；id 为 null 的是分析段。inner 是其中已配对的块 */
+  const stack = [];
+  const topLevel = [];
+  const adopt = blocks => (stack.length > 0 ? stack.at(-1).inner : topLevel).push(...blocks);
+  for (const match of source.matchAll(TOKEN_PATTERN)) {
+    const token = { closing: match[1] === '/', id: match[2] ?? null, start: match.index, end: match.index + match[0].length, inner: [] };
+    if (!token.closing) {
+      // 块外顺带提到的分析标签不影响解析
+      if (token.id !== null || stack.some(element => element.id !== null)) stack.push(token);
+      continue;
     }
-  });
+    const floor = token.id === null ? 0 : stack.findLastIndex(element => element.id === null) + 1;
+    const index = stack.findLastIndex((element, position) => position >= floor && element.id === token.id);
+    if (index < 0) continue;
+    const [opened, ...unclosed] = stack.splice(index);
+    const inner = [opened, ...unclosed].flatMap(element => element.inner);
+    if (token.id === null) continue;
+    const block = { id: token.id, start: opened.start, end: token.end, bodyStart: opened.end, bodyEnd: token.start, error: null, nested: inner };
+    if (unclosed.length > 0 || inner.length > 0) for (const member of withNested([block])) member.error = NESTED_ERROR;
+    adopt([block]);
+  }
+  while (stack.length > 0) {
+    const element = stack.pop();
+    if (element.id === null) {
+      for (const member of withNested(element.inner)) member.error ??= `位于未闭合的 <analysis> 中，已忽略`;
+      const owner = stack.at(-1);
+      // 块写到分析段就断了：报出这个块，方便作者发现
+      if (owner?.id) {
+        const cut = { id: owner.id, start: owner.start, end: source.length, error: OPEN_ANALYSIS_ERROR, nested: [] };
+        stack.pop();
+        adopt([cut, ...owner.inner]);
+      }
+    }
+    adopt(element.inner);
+  }
+  return withNested(topLevel)
+    .sort((a, b) => a.start - b.start)
+    .map(block => readBlock(source, block));
 }
 
 /**
@@ -454,21 +484,22 @@ function escapeSegment(segment) {
 
 /**
  * 注入给模型的文本须原样到达：SillyTavern 会对注入内容展开宏（{{…}}、<user> 等旧式标记，新版宏引擎还会把 \{ 还原为 {），
- * 提示词模板扩展还可能执行 <% %>。花括号和紧跟字母、%、/、!、? 的 < 改用 JSON 的 Unicode 转义；
+ * 提示词模板扩展还可能执行 <% %>。花括号、紧跟字母、%、/、!、? 的 < 和紧跟 > 的 % 改用 JSON 的 Unicode 转义；
  * 只用于 JSON 字符串内部或作者写的类型文本，模型照抄进补丁时，JSON 解析后仍是原字符。
  */
 export function literal(text) {
   return text
     .replace(/[{}]/g, brace => (brace === '{' ? '\\u007b' : '\\u007d'))
-    .replace(/<(?=[A-Za-z%/!?])/g, '\\u003c');
+    .replace(/<(?=[A-Za-z%/!?])/g, '\\u003c')
+    .replace(/%(?=>)/g, '\\u0025');
 }
 
 /** 空的动态枝在数据中写作 {}，不是叶的值。 */
 const EMPTY_DYNAMIC = Symbol('空的动态枝');
 
-/** 逐项列出结构：[路径, 类型]，动态枝以 * 表示。 */
+/** 逐项列出结构：[路径, 叶]，动态枝以 * 表示。 */
 function structureEntries(node, prefix = '') {
-  if (node.kind === 'leaf') return [[prefix, node.source]];
+  if (node.kind === 'leaf') return [[prefix, node]];
   if (node.kind === 'dynamic') return structureEntries(node.item, `${prefix}/*`);
   return Object.entries(node.children).flatMap(([key, child]) => structureEntries(child, `${prefix}/${escapeSegment(key)}`));
 }
@@ -488,13 +519,16 @@ const valueText = value => (value === EMPTY_DYNAMIC ? '{}' : JSON.stringify(valu
 
 /** 逐行列出结构，用于显示：“路径: 类型”。 */
 export function renderStructure(node) {
-  return structureEntries(node).map(([path, source]) => `${path}: ${source}`);
+  return structureEntries(node).map(([path, leaf]) => `${path}: ${leaf.source}`);
 }
 
 /** 逐行列出数据，用于显示：“路径: 值”。 */
 export function renderData(node, value) {
   return dataEntries(node, value).map(([path, leaf]) => `${path}: ${valueText(leaf)}`);
 }
+
+/** 注入用的类型文本：枚举选项逐个写成 JSON 字符串，转义后不同的选项不会显示成同一个。 */
+const promptType = leaf => literal(leaf.type === 'enum' ? `enum ${leaf.options.map(option => JSON.stringify(option)).join('|')}` : leaf.source);
 
 /** 注入用的一行：路径写成 JSON 字符串，不同的键不会渲染成同一行。 */
 const promptLine = (path, text) => `${literal(JSON.stringify(path))}: ${text}`;
@@ -520,7 +554,7 @@ export function renderPrompt(items) {
     const lines = [
       `[GVU · ${decl.id}]${decl.analysis ? '（需要分析）' : ''}`,
       '结构：',
-      ...structureEntries(decl.schema).map(([path, source]) => promptLine(path, literal(source))),
+      ...structureEntries(decl.schema).map(([path, leaf]) => promptLine(path, promptType(leaf))),
       '当前数据：',
       ...dataEntries(decl.schema, data).map(([path, leaf]) => promptLine(path, leaf === EMPTY_DYNAMIC ? '{}' : literal(valueText(leaf)))),
     ];

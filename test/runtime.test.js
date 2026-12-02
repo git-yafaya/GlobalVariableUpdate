@@ -549,16 +549,6 @@ test('删去部分基线块时，仍在正文中的基线块不再执行', async
   assert.deepEqual(listOf(env, 1), ['H', 'A', 'B']);
 });
 
-test('旧版登记没有出错标记：去掉非法外层后按正文重算', async () => {
-  const inner = set('aaa', 9);
-  const floor = settledFloor(`<gvu:aaa>${inner}</gvu:aaa>`, { x: 1, 列表: [] });
-  floor.variables.gvu.aaa.已结算 = [extractBlocks(inner)[0].fingerprint];
-  const env = await setup({ chat: [user('你好'), floor] });
-  env.chat[1].message = inner;
-  await env.emit('MESSAGE_UPDATED', 1);
-  assert.equal(valueOf(env, 1), 9);
-});
-
 test('本轮因同名键跳过的 ID，之后对该楼续写也不结算', async () => {
   const foreign = { role: 'assistant', message: '回复', variables: { aaa: { 其他扩展: true } } };
   const env = await setup({ chat: [user('你好'), foreign] });
@@ -572,4 +562,71 @@ test('本轮因同名键跳过的 ID，之后对该楼续写也不结算', async
   });
   assert.equal(variablesOf(env.chat[3]).aaa, undefined);
   assert.doesNotMatch(env.injected ?? '', /GVU · aaa/);
+});
+
+test('基线块按顺序对齐：开头插入与末尾相同的新块，只执行新块', async () => {
+  const hideH = text => text.replace(/<gvu:aaa>[^]*?"H"[^]*?<\/gvu:aaa>/, '');
+  const visible = `${push('aaa', 'A')}${push('aaa', 'B')}${push('aaa', 'C')}`;
+  const env = await setup({ chat: [user('你好'), settledFloor(`${push('aaa', 'H')}${visible}`, { x: 1, 列表: ['H', 'A', 'B', 'C'] })], regex: hideH });
+  await env.generate('continue', () => {
+    env.chat[1].message = `${visible}接着写。`;
+    return 1;
+  });
+  env.chat[1].message = `${push('aaa', 'C')}${visible}接着写。`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.deepEqual(listOf(env, 1), ['H', 'A', 'B', 'C', 'C']);
+});
+
+test('流式续写出错后用户改了正文：之后另一次生成结束时不再用旧快照', async () => {
+  const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor], });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  floor.message = `开头${set('aaa', 7)}写到一半`;
+  await env.emit('GENERATION_ENDED', 3);
+  delete env.dataset.generating;
+  floor.message = '开头，写到一半';
+  await env.emit('MESSAGE_UPDATED', 2);
+  assert.equal(valueOf(env, 2), 1);
+  // 代写用户消息不准备新的一轮，只发结束事件
+  await env.emit('GENERATION_ENDED', 3);
+  assert.equal(valueOf(env, 2), 1);
+});
+
+test('重新生成期间删了更早的楼层：新回复按锚点消息定位，仍结算', async () => {
+  const env = await setup({ chat: [user('你好'), ai('旁白'), user('继续'), ai(set('aaa', 3))] });
+  await env.generate('regenerate', () => {
+    env.chat.splice(3, 1);
+    env.chat.splice(1, 1);
+    return env.chat.push(ai(set('aaa', 6))) - 1;
+  });
+  assert.equal(valueOf(env, 2), 6);
+});
+
+test('生成期间先后编辑同一楼号上的两条消息：两条都在结束后核对', async () => {
+  const x = settledFloor(`甲${set('aaa', 7)}`, { x: 7, 列表: [] });
+  const env = await setup({ chat: [user('你好'), x] });
+  env.dataset.generating = 'true';
+  x.message = `甲${set('aaa', 8)}`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  const y = settledFloor(`乙${set('aaa', 2)}`, { x: 2, 列表: [] });
+  env.chat.splice(1, 0, y);
+  y.message = `乙${set('aaa', 3)}`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  delete env.dataset.generating;
+  await env.emit('GENERATION_ENDED', 3);
+  assert.equal(valueOf(env, 1), 3);
+  assert.equal(valueOf(env, 2), 8);
+});
+
+test('准备注入结束、宿主还没上锁时，编辑延后、清除被拒', async () => {
+  const env = await setup({ chat: [user('你好'), settledFloor(`甲${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  env.chat[1].message = `甲${set('aaa', 8)}`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.equal(valueOf(env, 1), 7);
+  env.books = { 书: [] };
+  await assert.rejects(env.runtime.clearStoredIds(['aaa'], env.runtime.currentChatKey()), /正在生成/);
+  await env.emit('GENERATION_ENDED', 2);
+  assert.equal(valueOf(env, 1), 8);
 });

@@ -27,6 +27,7 @@ const TOKEN_PATTERN = /<(\/?)(?:gvu:([a-z][a-z0-9_]{0,31})|analysis)>/g;
 const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/g;
 const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
 const ANALYSIS_TAG = /<\/?analysis>/;
+const ANALYSIS_CLOSE_PATTERN = /<\/analysis>/g;
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
 
 /** 从条目注释中取出结构条目或补全条目的 ID；不是 GVU 条目时返回 null。 */
@@ -401,7 +402,9 @@ function readBlock(source, block) {
 /**
  * 提取正文中的全部 GVU 更新块。按顺序扫描一遍，结束标签与最近的同 ID 开始标签配对：
  * - 块内还有别的块标签（嵌套或交叉）时，无法判断补丁属于哪个根，涉及的块全部忽略；
+ *   交叉进来的开始标签仍留着配对，之后闭合时它和其中的块同样忽略；
  * - 结束标签不跨出未闭合的分析段，分析段中完整的块只是举例，不结算；
+ *   分析段之后还有足够的 </analysis> 时，段中提到的结束标签只是文字；
  * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块。
  * @returns {{id: string, fingerprint: string, start: number, end: number, operations: any, error: string | null}[]}
  */
@@ -422,25 +425,37 @@ export function extractBlocks(text) {
     let index = stack.findLastIndex((element, position) => position >= floor && element.id === token.id);
     let cut = false;
     if (index < 0 && token.id !== null) {
-      // 分析段中没有对应的开始标签：分析段直接属于同 ID 的块时，这是该块的结束标签，分析段没写完
+      // 分析段中没有对应的开始标签：分析段直接属于同 ID 的块、且之后没有足够的 </analysis> 时，这是该块的结束标签，分析段没写完
       const owner = stack.slice(0, floor).findLastIndex(element => element.id !== null);
-      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null)) {
+      const openAnalyses = floor - owner - 1;
+      const laterCloses = (source.slice(token.end).match(ANALYSIS_CLOSE_PATTERN) ?? []).length;
+      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null) && laterCloses < openAnalyses) {
         index = owner;
         cut = true;
       }
     }
     if (index < 0) continue;
-    const [opened, ...unclosed] = stack.splice(index);
+    if (token.id === null) {
+      stack.splice(index);
+      continue;
+    }
+    const opened = stack[index];
+    // 交叉：开始标签在本块内、结束标签在本块外的块。分析段截断时整段作废；否则它们留在栈中继续配对
+    const unclosed = stack.slice(index + 1);
+    stack.splice(index, cut ? Infinity : 1);
     const inner = [opened, ...unclosed].flatMap(element => element.inner);
-    if (token.id === null) continue;
+    for (const element of unclosed) {
+      element.inner = [];
+      element.broken = true;
+    }
     const block = { id: token.id, start: opened.start, end: token.end, bodyStart: opened.end, bodyEnd: token.start, error: null, nested: inner };
     if (cut) {
       block.error = OPEN_ANALYSIS_ERROR;
       for (const member of withNested(inner)) member.error ??= IN_OPEN_ANALYSIS_ERROR;
-    } else if (unclosed.length > 0 || inner.length > 0) {
+    } else if (opened.broken || unclosed.length > 0 || inner.length > 0) {
       for (const member of withNested([block])) member.error = NESTED_ERROR;
     }
-    adopt([block]);
+    (index > 0 ? stack[index - 1].inner : topLevel).push(block);
   }
   while (stack.length > 0) {
     const element = stack.pop();

@@ -283,17 +283,28 @@ async function bookOnServer(name) {
   return (await serverWorldNames()).includes(name) ? readBook(name) : null;
 }
 
+/** 服务器上是否有名称归一后相同、拼写不同的另一本书：大小写不敏感的文件系统上写入会覆盖它。 */
+async function hasNameClash(name) {
+  return (await serverWorldNames()).some(other => other !== name && nameKey(other) === nameKey(name));
+}
+
 /**
  * 写入一本世界书。首次写入和重试相同：先看服务器上的现状，只在目标仍是确认时的样子时写入。
  * 不用 saveWorldInfo(…, true)：它会取消 SillyTavern 所有世界书共用的延时保存，丢掉别的书尚未落盘的编辑。
  */
 async function writeBook(plan, book) {
   let current;
+  let clash;
   try {
     current = await bookOnServer(book.名称);
+    clash = !current && (await hasNameClash(book.名称));
   } catch (error) {
     // 此前未确认的项目可能已经写入，读不到现状时不能改判为未写入
     mark(book, book.状态 === '未确认' ? '未确认' : '未写入', `读取目标失败：${error.message}`);
+    return;
+  }
+  if (clash) {
+    mark(book, '未写入', '已有名称只差大小写或重音的世界书，未写入');
     return;
   }
   if (!(current && sameJson(current, book.内容))) {
@@ -347,7 +358,8 @@ function locateRegex(scripts, item, expected) {
 
 const expectedRegex = item => ({ ...structuredClone(item.regex), id: item.id, scriptName: item.名称 });
 
-async function writeRegexGroup(pkg, plan, items, location) {
+async function writeRegexGroup(pkg, plan, pendingItems, location) {
+  let items = pendingItems;
   let scripts;
   try {
     scripts = structuredClone(await loadRegexes(location));
@@ -355,8 +367,14 @@ async function writeRegexGroup(pkg, plan, items, location) {
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', error.message);
     return;
   }
+  if (plan.regexWritten && sameJson(scripts, plan.regexWritten)) {
+    // 上次写入已落盘，只是读回失败或超时：直接确认，不再写
+    for (const item of items) if (scripts.some(script => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+    items = items.filter(item => item.状态 !== '已写入');
+    if (items.length === 0) return;
+  }
   if (!pageMatchesServer(location, scripts)) {
-    for (const item of items) mark(item, '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
+    for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;
   }
   if (!sameJson(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
@@ -857,6 +875,8 @@ function renderImport(view) {
     const itemsArea = h('div');
     const allowedArea = h('div');
     const locations = currentLocations();
+    // 预览所用的位置已不在可选位置中（如期间换了角色）：不选中任何位置，选好之前不能导入
+    const locationKey = location ? (Object.keys(locations).find(key => locations[key] && sameJson(locations[key], location)) ?? null) : '全局';
     const renderItems = () => {
       itemsArea.empty().append(reviewItems());
       allowedArea.empty();
@@ -869,8 +889,19 @@ function renderImport(view) {
     stage(
       view,
       animate,
-      packageHeader(button('重新选择', { kind: 'is-ghost is-small', iconName: 'arrow-rotate-left', onclick: () => showPicker(true, null) })),
-      notice && h('div', { style: 'margin-bottom: 20px' }, callout('is-warn', 'triangle-exclamation', notice)),
+      packageHeader(
+        button('重新选择', {
+          kind: 'is-ghost is-small',
+          iconName: 'arrow-rotate-left',
+          onclick: () => {
+            // 在途的位置读取和预览一并作废
+            previewSeq += 1;
+            showPicker(true, null);
+          },
+        }),
+      ),
+      (notice || locationKey === null) &&
+        h('div', { style: 'margin-bottom: 20px' }, callout('is-warn', 'triangle-exclamation', notice ?? '原先选择的正则位置已不可用，请重新选择')),
       pkg.正则.length > 0 &&
         section(
           '正则放在',
@@ -881,7 +912,7 @@ function renderImport(view) {
               sub: value ? (value.类型 === '全局' ? '所有聊天' : value.目标) : '当前没有',
               disabled: !value,
             })),
-            Object.keys(locations).find(key => locations[key] && sameJson(locations[key], location)) ?? '全局',
+            locationKey,
             guarded('选择位置', async key => {
               // 读完目标再切换，读取期间不能导入；连续切换时只认最后一次
               const seq = ++previewSeq;
@@ -923,7 +954,7 @@ function renderImport(view) {
       ),
     );
     renderItems();
-    const start = button('导入', { kind: 'is-primary', iconName: 'file-import', onclick: guarded('导入', () => write(start)) });
+    const start = button('导入', { kind: 'is-primary', iconName: 'file-import', disabled: locationKey === null, onclick: guarded('导入', () => write(start)) });
     view.foot.append(
       h('span', { class: 'gvu-foot-info' }, [bookItems.length && `${bookItems.length} 本世界书`, regexItems.length && `${regexItems.length} 条正则`].filter(Boolean).join(' · ')),
       start,
@@ -1148,17 +1179,18 @@ async function existingRegexIds(location) {
 }
 
 async function renderRecords(view) {
+  const generation = view.generation;
   // 页面名单刷新失败时不会报错，以服务器为准；读不到时不判断世界书是否还在
   const bookNames = await serverWorldNames().then(
     names => new Set(names),
     () => null,
   );
+  if (view.generation !== generation) return;
   const records = Object.entries(readIndex()).sort(([, a], [, b]) => String(b.时间).localeCompare(String(a.时间)));
   if (records.length === 0) {
     view.body.append(h('div', { class: 'gvu-empty', style: 'padding: 72px 12px' }, icon('box-open'), '尚未导入 GVU 包'));
     return;
   }
-  const generation = view.generation;
   const regexIdsByRecord = await Promise.all(records.map(([, record]) => existingRegexIds(record.位置)));
   if (view.generation !== generation) return;
   view.body.append(
@@ -1220,9 +1252,12 @@ async function renderStoredData(view) {
       iconName: 'rotate-right',
       onclick: guarded('保存聊天', async () => {
         retry.prop('disabled', true);
-        const saved = await retryClearSave(chatKey);
-        if (!saved) packageNotifier?.error('聊天仍未保存成功，请稍后再试', 'GVU');
-        if (view.generation === generation) view.reload();
+        try {
+          const saved = await retryClearSave(chatKey);
+          if (!saved) packageNotifier?.error('聊天仍未保存成功，请稍后再试', 'GVU');
+        } finally {
+          if (view.generation === generation) view.reload();
+        }
       }),
     });
     view.body.append(

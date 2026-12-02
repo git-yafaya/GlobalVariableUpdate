@@ -223,6 +223,10 @@ test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示�
   assert.match(extractBlocks(`<gvu:aaa>${patch(1)}${patch(2)}</gvu:aaa>`)[0].error, /多个/);
   const withExample = extractBlocks(`<gvu:aaa><analysis>无变化时写 <GVUPatch>[]</GVUPatch></analysis>${patch(3)}</gvu:aaa>`);
   assert.equal(withExample[0].operations[0].value, 3);
+  const crossedThenNested = extractBlocks(`<gvu:aaa><gvu:bbb></gvu:aaa><gvu:ccc>${patch(5)}</gvu:ccc></gvu:bbb>`);
+  assert.equal(crossedThenNested.every(block => block.error), true, '交叉进来的开始标签仍参与配对，其中的块不执行');
+  const mentionsClose = extractBlocks(`<gvu:aaa><analysis>结束标签写作 </gvu:aaa>，示例 <gvu:bbb>${patch(1)}</gvu:bbb></analysis>${patch(6)}</gvu:aaa>`);
+  assert.deepEqual(mentionsClose.map(block => [block.id, block.error, block.operations?.[0].value]), [['aaa', null, 6]], '完整分析段中提到的结束标签只是文字');
 });
 
 test('内容相同的块再次出现时照常结算', () => {

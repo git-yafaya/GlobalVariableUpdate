@@ -796,3 +796,25 @@ test('迟到的历史楼收件不被当成本轮回复', async () => {
   });
   assert.equal(valueOf(env, 2), 9);
 });
+
+test('删除错位后对当前候选取消编辑：仍找回它自己在别的槽位上的记录', async () => {
+  // 删去最前的候选后，酒馆助手没有移动变量：槽 0 仍是已删除候选的记录
+  const floor = swipedFloor([`甲${set('aaa', 2)}`, `乙${set('aaa', 3)}`], [7, 8]);
+  floor.swipes.splice(0, 1);
+  floor.message = floor.mes = floor.swipes[0];
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
+  await env.emit('MESSAGE_UPDATED', 2);
+  assert.equal(valueOf(env, 2), 8);
+});
+
+test('流式续写出字前取消编辑、随后断流：仍按续写前的快照结算', async () => {
+  const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor], regex: hideBlocks });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('MESSAGE_UPDATED', 2);
+  floor.message = '开头，接着写的正文';
+  await env.emit('GENERATION_ENDED', 3);
+  delete env.dataset.generating;
+  assert.equal(valueOf(env, 2), 7);
+});

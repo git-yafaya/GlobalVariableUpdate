@@ -260,9 +260,9 @@ function otherSwipePrints(messageId) {
 
 /**
  * 找出属于当前候选的记录。正文指纹相符的记录属于它，可能在别的槽位上或被寄存（删除候选后错位）。
- * 正文是用户编辑得到的（编辑事件已指明改的是当前候选，或之前编辑过、当时在生成中又切走了）：
+ * 都不相符、正文是用户编辑得到的（编辑事件已指明改的是当前候选，或之前编辑过、当时在生成中又切走了）：
  * 当前槽位的旧记录算它的，除非那份记录对应的是另一个候选的正文。其他情况不沿用：
- * 删除候选后槽位上可能是已删除候选的记录。
+ * 删除候选后槽位上可能是已删除候选的记录。编辑成与另一个候选相同的正文时，直接用当前槽位的旧记录。
  * @param {'edit' | 'swipe' | 'open'} reason
  * @returns {{record: object, adopted: boolean} | null} adopted 表示记录来自别的槽位
  */
@@ -270,8 +270,10 @@ function findOwnRecord(messageId, id, variables, text, reason) {
   const textPrint = fingerprint(text);
   const current = ownRecord(variables, id);
   if (current?.registration.正文指纹 === textPrint) return { record: current, adopted: false };
-  const currentIsOwn = current && !otherSwipePrints(messageId).has(current.registration.正文指纹);
-  if (currentIsOwn && reason === 'edit') return { record: current, adopted: false };
+  const others = otherSwipePrints(messageId);
+  const currentIsOwn = current && !others.has(current.registration.正文指纹);
+  // 改成了与另一个候选相同的正文：别处那份精确相符的记录是那个候选的，不能认领
+  if (currentIsOwn && reason === 'edit' && others.has(textPrint)) return { record: current, adopted: false };
   const elsewhere = slotRecords(messageId, id).find(record => record.registration.正文指纹 === textPrint);
   if (elsewhere) return { record: elsewhere, adopted: true };
   const edited = state.editedPrints.get(tavernContext().chat[messageId])?.get(textPrint)?.has(current?.registration.正文指纹);
@@ -675,6 +677,8 @@ function noteEdit(messageId, message) {
   if (text === undefined) return;
   const textPrint = fingerprint(text);
   const registry = readFloorVariables(messageId)[REGISTRY_KEY] ?? {};
+  if (Object.values(registry).some(registration => registration?.正文指纹 === textPrint)) return;
+  if (Object.keys(registry).some(id => slotRecords(messageId, id).some(record => record.registration.正文指纹 === textPrint))) return;
   const before = new Set(Object.values(registry).map(registration => registration?.正文指纹).filter(print => print && print !== textPrint));
   if (before.size === 0) return;
   const edits = state.editedPrints.get(message) ?? new Map();
@@ -706,6 +710,8 @@ function recheckFloor(messageId, reason) {
   const round = state.round;
   const text = isAssistantFloor(messageId)?.message;
   if (!isGenerating() && round?.ended && round.target === message && text !== (round.settledText ?? round.before)) state.round = null;
+  // 生成期间对本轮目标楼的通知，正文仍是续写前（或上次结算时）的样子：取消编辑之类，不算改动
+  if (isGenerating() && round?.target === message && text === (round.settledText ?? round.before)) return;
   // 换聊天后的扫描尚未完成：先记下，扫描完成后核对
   if (isGenerating() || state.declsChat !== currentChatKey()) {
     const chatKey = currentChatKey();
@@ -723,7 +729,6 @@ function recheckFloor(messageId, reason) {
 
 /**
  * 生成结束、停止或失败：核对生成期间被改动的楼层，只处理当前聊天的。
- * 准备注入尚未完成就结束（停止或宿主提前退出）：本轮作废。
  * 流式续写在结束时正文已经写好，出错时不会再收到回复（script.js onErrorStreaming），正文变了就在此先结算并记下结算时的正文；
  * 之后的结束、停止或收件事件正文没变时不再结算，变了（停止时最后一段才写回）再按快照结算。
  * 正文与续写前相同时不在此结算：没有任何输出也是这样（请求失败、被拦截器中止），只有收到回复才能确认是模型原样重写了旧块。

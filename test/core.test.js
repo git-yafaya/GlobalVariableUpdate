@@ -229,7 +229,9 @@ test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示�
   const afterBadAnalysis = extractBlocks(`<gvu:aaa><analysis>坏段</gvu:aaa><gvu:bbb><analysis>正常</analysis>${patch(7)}</gvu:bbb>`);
   assert.deepEqual(afterBadAnalysis.map(block => [block.id, Boolean(block.error)]), [['aaa', true], ['bbb', false]], '后面块自己的分析段不算前面坏段的结束');
   const lonelyClose = extractBlocks(`<gvu:aaa><analysis>坏段</gvu:aaa><gvu:bbb><analysis>正常</analysis>${patch(7)}</gvu:bbb> 文字 </analysis>`);
-  assert.deepEqual(lonelyClose.map(block => [block.id, Boolean(block.error)]), [['aaa', true], ['bbb', false]], '后文孤立的 </analysis> 不改变前面块的归属');
+  assert.equal(lonelyClose.every(block => block.error), true, '截断的分析段之后还有它的 </analysis> 时，中间的块无法与举例区分，不执行');
+  const exampleBeforeClose = extractBlocks(`<gvu:aaa><analysis>结束标签写作 </gvu:aaa>，示例 <gvu:bbb>${patch(9)}</gvu:bbb>。</analysis>`);
+  assert.equal(exampleBeforeClose.every(block => block.error), true, '外层缺结束标签时，分析段里的示例也不执行');
   const mentionsBoth = extractBlocks(`<gvu:aaa><analysis>闭标签写作 </gvu:aaa>，示例 <gvu:bbb>${patch(9)}</gvu:bbb>，开标签写作 <analysis>。</analysis><GVUPatch>[]</GVUPatch></gvu:aaa>`);
   assert.equal(mentionsBoth.every(block => block.error), true, '归属有歧义的示例块不执行');
   assert.deepEqual(mentionsClose.map(block => [block.id, block.error, block.operations?.[0].value]), [['aaa', null, 6]], '完整分析段中提到的结束标签只是文字');

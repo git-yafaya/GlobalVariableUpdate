@@ -369,6 +369,19 @@ const OPEN_ANALYSIS_ERROR = '<analysis> 未闭合，已忽略';
 const IN_OPEN_ANALYSIS_ERROR = '位于未闭合的 <analysis> 中，已忽略';
 const BLOCK_TAG = /<\/?gvu:[a-z][a-z0-9_]{0,31}>/;
 
+const ANALYSIS_TAGS = /<(\/?)analysis>/g;
+
+/** from 之后第一个没有与之后新开的分析段配对的 </analysis> 的位置；没有时为 -1。 */
+function analysisCloseAfter(source, from) {
+  let depth = 0;
+  for (const match of source.slice(from).matchAll(ANALYSIS_TAGS)) {
+    if (match[1] !== '/') depth += 1;
+    else if (depth > 0) depth -= 1;
+    else return from + match.index;
+  }
+  return -1;
+}
+
 /** 块及其内部的全部块，按出现顺序。 */
 const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block.nested)]);
 
@@ -413,6 +426,8 @@ export function extractBlocks(text) {
   const stack = [];
   const topLevel = [];
   const adopt = blocks => (stack.length > 0 ? stack.at(-1).inner : topLevel).push(...blocks);
+  // 截断未闭合分析段后，这个位置之前开始的块归属不明
+  let ambiguousUntil = -1;
   for (const match of source.matchAll(TOKEN_PATTERN)) {
     const token = { closing: match[1] === '/', id: match[2] ?? null, start: match.index, end: match.index + match[0].length, inner: [] };
     if (!token.closing) {
@@ -445,10 +460,20 @@ export function extractBlocks(text) {
       element.inner = [];
       element.broken = true;
     }
-    const block = { id: token.id, start: opened.start, end: token.end, bodyStart: opened.end, bodyEnd: token.start, error: null, nested: inner };
+    const block = {
+      id: token.id,
+      start: opened.start,
+      end: token.end,
+      bodyStart: opened.end,
+      bodyEnd: token.start,
+      error: opened.start < ambiguousUntil ? IN_OPEN_ANALYSIS_ERROR : null,
+      nested: inner,
+    };
     if (cut) {
       block.error = OPEN_ANALYSIS_ERROR;
       for (const member of withNested(inner)) member.error ??= IN_OPEN_ANALYSIS_ERROR;
+      // 之后还有这段分析的 </analysis>：截断处到它之间的内容可能仍是这段分析里的举例，其中的块一律不执行
+      ambiguousUntil = Math.max(ambiguousUntil, analysisCloseAfter(source, token.end));
     } else if (opened.broken || unclosed.length > 0 || inner.length > 0) {
       for (const member of withNested([block])) member.error = NESTED_ERROR;
     }
@@ -573,7 +598,7 @@ const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 <analysis>本轮哪些路径需要更新及原因</analysis>
 <GVUPatch>[{"op":"replace","path":"/枝/叶","value":31}]</GVUPatch>
 </gvu:ID>
-- 只有标注“需要分析”的 ID 输出 <analysis>，且必须写在 <GVUPatch> 之前；其余 ID 省略 <analysis>。
+- 只有标注“需要分析”的 ID 输出 <analysis>，且必须写在 <GVUPatch> 之前；其余 ID 省略 <analysis>。<analysis> 中不要写出任何标签。
 - path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为任意名称。结构和当前数据中的路径写成 JSON 字符串，照原样用作 path 的值。
 - 支持 add、replace、remove；向数组末尾追加使用 /路径/-；remove 只能用于 * 位置的成员和数组元素。
 - JSON 字符串中的 < 一律写作 \\u003c。

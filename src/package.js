@@ -20,8 +20,11 @@ const RESERVED_PACKAGE_NAMES = new Set(['__proto__', 'constructor', 'prototype']
 const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isNonEmptyString = value => typeof value === 'string' && value.trim() !== '';
 
-/** 名称比较与 SillyTavern 一致，不区分大小写和重音；macOS 等文件系统上只差大小写的文件也会互相覆盖。 */
-export const nameKey = name => name.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+/**
+ * 名称比较与 SillyTavern 一致（utils.js compareIgnoreCaseAndAccents），只去掉组合重音符号并忽略大小写；
+ * macOS 等文件系统上只差大小写的文件也会互相覆盖。日文浊点等不属于这一范围，不归为同名。
+ */
+export const nameKey = name => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 const utf8Bytes = text => new TextEncoder().encode(text).length;
 
@@ -162,7 +165,16 @@ export function validatePackage(raw) {
     bookNames.add(nameKey(book.名称));
   });
 
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, pkg: { ...raw, 正则: raw.正则.map(withRegexDefaults) } };
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, pkg: { ...raw, 世界书: raw.世界书.map(withEntryDefaults), 正则: raw.正则.map(withRegexDefaults) } };
+}
+
+/** 酒馆助手读取世界书时直接对每个条目的 key、keysecondary 调用 map，缺少时整本书读取失败，补成空数组。 */
+function withEntryDefaults(book) {
+  const entries = Object.fromEntries(
+    Object.entries(book.内容.entries).map(([uid, entry]) => [uid, { ...entry, key: entry.key ?? [], keysecondary: entry.keysecondary ?? [] }]),
+  );
+  return { ...book, 内容: { ...book.内容, entries } };
 }
 
 /** 补齐旧版导出可能缺少的字段，其余字段（含未知的扩展字段）原样保留。 */
@@ -170,15 +182,21 @@ function withRegexDefaults(regex) {
   return { trimStrings: [], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: false, minDepth: null, maxDepth: null, ...regex };
 }
 
+const MAX_RENAME_NUMBER = 999;
+
 /**
- * 重名时在名称后追加 _2、_3……取第一个未被占用的编号，并把结果记入 taken。
+ * 重名时在名称后追加 _2、_3……取第一个未被占用且可用的编号，并把结果记入 taken；到 _999 仍没有时返回 null。
  * @param {Set<string>} taken 已占用的名称，经 nameKey 处理
+ * @param {(candidate: string) => boolean} [usable] 额外条件，如世界书名称作文件名不会被改动
  */
-export function claimFreeName(name, taken) {
-  let candidate = name;
-  for (let number = 2; taken.has(nameKey(candidate)); number += 1) candidate = `${name}_${number}`;
-  taken.add(nameKey(candidate));
-  return candidate;
+export function claimFreeName(name, taken, usable = () => true) {
+  for (let number = 1; number <= MAX_RENAME_NUMBER; number += 1) {
+    const candidate = number === 1 ? name : `${name}_${number}`;
+    if (taken.has(nameKey(candidate)) || !usable(candidate)) continue;
+    taken.add(nameKey(candidate));
+    return candidate;
+  }
+  return null;
 }
 
 /** 正则作用于哪些阶段：两个“仅影响”选项均未勾选时会直接改写保存的正文。 */

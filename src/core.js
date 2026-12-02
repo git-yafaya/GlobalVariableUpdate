@@ -23,11 +23,10 @@ const FORBIDDEN_NAME_CHARS = /[.[\]]/;
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const STRUCTURE_COMMENT = /^\[GVU:([^:\]]+):结构\]$/;
 const COMPLETION_COMMENT = /^\[GVU:([^:\]]+):补全\]$/;
-// 块内不得再出现同 ID 的开始标签：模型在正文前面顺带提到 <gvu:ID> 时，从最后一个开始标签起匹配
-const BLOCK_PATTERN = /<gvu:([a-z][a-z0-9_]{0,31})>((?:(?!<gvu:\1>)[\s\S])*?)<\/gvu:\1>/g;
+const TAG_PATTERN = /<(\/?)gvu:([a-z][a-z0-9_]{0,31})>/g;
 const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/g;
 const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
-const ANY_BLOCK_TAG = /<\/?gvu:[a-z][a-z0-9_]{0,31}>/;
+const ANALYSIS_TAG = /<\/?analysis>/;
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
 
 /** 从条目注释中取出结构条目或补全条目的 ID；不是 GVU 条目时返回 null。 */
@@ -207,7 +206,8 @@ export function conformData(node, value, defaults) {
     return Object.fromEntries(
       Object.entries(value)
         .filter(([key]) => !checkName(key))
-        .map(([key, member]) => [key, conformData(node.item, member)]),
+        // 作者在默认数据中预置的成员沿用其默认值，其余成员取类型默认值
+        .map(([key, member]) => [key, conformData(node.item, member, isPlainObject(defaults) && Object.hasOwn(defaults, key) ? defaults[key] : undefined)]),
     );
   }
   return Object.fromEntries(
@@ -365,16 +365,44 @@ function stripCodeFence(text) {
 }
 
 /**
- * 提取正文中的全部 GVU 更新块。
- * @returns {{id: string, fingerprint: string, operations: any, error: string | null}[]}
+ * 提取正文中的全部 GVU 更新块。相邻的一对同 ID 开始、结束标签才构成更新块；
+ * 正文前面顺带提到的开始标签不成对，不影响其后真正的块。不成对的开始标签在前、结束标签在后时，
+ * 说明块被嵌套在另一层标签中，无法判断补丁属于哪个根，整块忽略。
+ * @returns {{id: string, fingerprint: string, start: number, end: number, operations: any, error: string | null}[]}
  */
 export function extractBlocks(text) {
-  return [...String(text ?? '').matchAll(BLOCK_PATTERN)].map(match => {
-    const block = { id: match[1], fingerprint: fingerprint(match[0]), operations: null, error: null };
-    // 块内出现任何 GVU 标签都说明嵌套或交叉，无法判断补丁属于哪个根
-    if (ANY_BLOCK_TAG.test(match[2])) return { ...block, error: '更新块嵌套或交叉，已忽略' };
+  const source = String(text ?? '');
+  const tags = [...source.matchAll(TAG_PATTERN)].map(match => ({
+    closing: match[1] === '/',
+    id: match[2],
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+  const pairs = [];
+  const paired = new Set();
+  for (let index = 0; index + 1 < tags.length; index += 1) {
+    const [open, close] = [tags[index], tags[index + 1]];
+    if (open.closing || !close.closing || open.id !== close.id) continue;
+    pairs.push([open, close]);
+    paired.add(index).add(index + 1);
+    index += 1;
+  }
+  const loose = tags.filter((_tag, index) => !paired.has(index));
+  return pairs.map(([open, close]) => {
+    const block = {
+      id: open.id,
+      fingerprint: fingerprint(source.slice(open.start, close.end)),
+      start: open.start,
+      end: close.end,
+      operations: null,
+      error: null,
+    };
+    const enclosed = loose.some(tag => !tag.closing && tag.end <= open.start) && loose.some(tag => tag.closing && tag.start >= close.end);
+    if (enclosed) return { ...block, error: '更新块嵌套或交叉，已忽略' };
     // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
-    const patches = [...match[2].replace(ANALYSIS_PATTERN, '').matchAll(PATCH_PATTERN)];
+    const body = source.slice(open.end, close.start).replace(ANALYSIS_PATTERN, '');
+    if (ANALYSIS_TAG.test(body)) return { ...block, error: '<analysis> 未闭合，已忽略' };
+    const patches = [...body.matchAll(PATCH_PATTERN)];
     if (patches.length === 0) return { ...block, error: '缺少 <GVUPatch>' };
     if (patches.length > 1) return { ...block, error: '有多个 <GVUPatch>，无法判断以哪个为准' };
     try {
@@ -425,32 +453,51 @@ function escapeSegment(segment) {
 }
 
 /**
- * 注入给模型的名称与数据须原样到达：SillyTavern 会对注入内容展开宏（{{…}} 及 <user> 等旧式标记），
- * 提示词模板扩展还可能执行 <% %>。改用 JSON 的 Unicode 转义，宏与模板都识别不到；模型照抄进补丁时，JSON 解析后仍是原字符。
+ * 注入给模型的文本须原样到达：SillyTavern 会对注入内容展开宏（{{…}}、<user> 等旧式标记，新版宏引擎还会把 \{ 还原为 {），
+ * 提示词模板扩展还可能执行 <% %>。花括号和紧跟字母、%、/、!、? 的 < 改用 JSON 的 Unicode 转义；
+ * 只用于 JSON 字符串内部或作者写的类型文本，模型照抄进补丁时，JSON 解析后仍是原字符。
  */
 export function literal(text) {
-  return text.replace(/</g, '\\u003c').replace(/\{\{/g, '\\u007b\\u007b');
+  return text
+    .replace(/[{}]/g, brace => (brace === '{' ? '\\u007b' : '\\u007d'))
+    .replace(/<(?=[A-Za-z%/!?])/g, '\\u003c');
 }
 
-/** 逐行列出结构：每个叶的路径与类型，动态枝以 * 表示。 */
-export function renderStructure(node, prefix = '') {
-  if (node.kind === 'leaf') return [`${prefix}: ${node.source}`];
-  if (node.kind === 'dynamic') return renderStructure(node.item, `${prefix}/*`);
-  return Object.entries(node.children).flatMap(([key, child]) => renderStructure(child, `${prefix}/${escapeSegment(key)}`));
+/** 空的动态枝在数据中写作 {}，不是叶的值。 */
+const EMPTY_DYNAMIC = Symbol('空的动态枝');
+
+/** 逐项列出结构：[路径, 类型]，动态枝以 * 表示。 */
+function structureEntries(node, prefix = '') {
+  if (node.kind === 'leaf') return [[prefix, node.source]];
+  if (node.kind === 'dynamic') return structureEntries(node.item, `${prefix}/*`);
+  return Object.entries(node.children).flatMap(([key, child]) => structureEntries(child, `${prefix}/${escapeSegment(key)}`));
 }
 
-/** 逐行列出数据：“路径: 值”。 */
-export function renderData(node, value, prefix = '') {
-  if (node.kind === 'leaf') return [`${prefix}: ${JSON.stringify(value)}`];
+/** 逐项列出数据：[路径, 叶的值]。 */
+function dataEntries(node, value, prefix = '') {
+  if (node.kind === 'leaf') return [[prefix, value]];
   if (node.kind === 'dynamic') {
     const entries = Object.entries(value ?? {});
-    if (entries.length === 0) return [`${prefix}: {}`];
-    return entries.flatMap(([key, member]) => renderData(node.item, member, `${prefix}/${escapeSegment(key)}`));
+    if (entries.length === 0) return [[prefix, EMPTY_DYNAMIC]];
+    return entries.flatMap(([key, member]) => dataEntries(node.item, member, `${prefix}/${escapeSegment(key)}`));
   }
-  return Object.entries(node.children).flatMap(([key, child]) =>
-    renderData(child, value?.[key], `${prefix}/${escapeSegment(key)}`),
-  );
+  return Object.entries(node.children).flatMap(([key, child]) => dataEntries(child, value?.[key], `${prefix}/${escapeSegment(key)}`));
 }
+
+const valueText = value => (value === EMPTY_DYNAMIC ? '{}' : JSON.stringify(value));
+
+/** 逐行列出结构，用于显示：“路径: 类型”。 */
+export function renderStructure(node) {
+  return structureEntries(node).map(([path, source]) => `${path}: ${source}`);
+}
+
+/** 逐行列出数据，用于显示：“路径: 值”。 */
+export function renderData(node, value) {
+  return dataEntries(node, value).map(([path, leaf]) => `${path}: ${valueText(leaf)}`);
+}
+
+/** 注入用的一行：路径写成 JSON 字符串，不同的键不会渲染成同一行。 */
+const promptLine = (path, text) => `${literal(JSON.stringify(path))}: ${text}`;
 
 const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 以下各 ID 的数据由 GVU 维护。正文写完后，对本轮数据有变化的每个 ID，在回复末尾各输出一个更新块；数据没有变化的 ID 不输出。格式：
@@ -459,7 +506,7 @@ const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 <GVUPatch>[{"op":"replace","path":"/枝/叶","value":31}]</GVUPatch>
 </gvu:ID>
 - 只有标注“需要分析”的 ID 输出 <analysis>，且必须写在 <GVUPatch> 之前；其余 ID 省略 <analysis>。
-- path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为任意名称。
+- path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为任意名称。结构和当前数据中的路径写成 JSON 字符串，照原样用作 path 的值。
 - 支持 add、replace、remove；向数组末尾追加使用 /路径/-；remove 只能用于 * 位置的成员和数组元素。
 - JSON 字符串中的 < 一律写作 \\u003c。
 - GVU 的更新不得写入 <UpdateVariable> 或 <JSONPatch>。`;
@@ -473,9 +520,9 @@ export function renderPrompt(items) {
     const lines = [
       `[GVU · ${decl.id}]${decl.analysis ? '（需要分析）' : ''}`,
       '结构：',
-      ...renderStructure(decl.schema).map(literal),
+      ...structureEntries(decl.schema).map(([path, source]) => promptLine(path, literal(source))),
       '当前数据：',
-      ...renderData(decl.schema, data).map(literal),
+      ...dataEntries(decl.schema, data).map(([path, leaf]) => promptLine(path, leaf === EMPTY_DYNAMIC ? '{}' : literal(valueText(leaf)))),
     ];
     if (completion) lines.push(`[GVU · ${decl.id} · 补全]`, completion.trim());
     return lines.join('\n');
@@ -495,7 +542,8 @@ function swipeVariables(message) {
 /** 该 swipe 的变量中已登记的 ID；只认登记键的自有属性。 */
 function registeredIdsOf(variables) {
   const registry = variables[REGISTRY_KEY];
-  return typeof registry === 'object' && registry !== null ? Object.keys(registry) : [];
+  // 只认合法 ID：损坏或外来的登记键（如 stat_data）不能借清除删掉其他数据
+  return typeof registry === 'object' && registry !== null ? Object.keys(registry).filter(id => checkId(id) === null) : [];
 }
 
 /**
@@ -515,7 +563,8 @@ export function countRegisteredIds(chat) {
  * 从每个楼层的全部 swipe 中删除指定 ID 的数据键及其登记；未登记的同名键属于其他扩展，不动。
  * @returns {number} 改动的 swipe 数
  */
-export function clearRegisteredIds(chat, ids) {
+export function clearRegisteredIds(chat, requested) {
+  const ids = requested.filter(id => checkId(id) === null);
   let changed = 0;
   for (const message of chat) {
     for (const variables of swipeVariables(message)) {

@@ -88,3 +88,17 @@ test('名称比较与 SillyTavern 一致：不区分大小写和重音', () => {
   assert.equal(fileNameProblem('普通名称'), null);
   assert.match(fileNameProblem('a:b'), /字符/);
 });
+
+test('补齐酒馆助手读取世界书所需的 key 和 keysecondary', () => {
+  const entry = validatePackage(demoPackage()).pkg.世界书[0].内容.entries[0];
+  assert.deepEqual([entry.key, entry.keysecondary], [[], []]);
+});
+
+test('名称归一与 SillyTavern 相同：日文浊点不归为同名；改名结果须可用作文件名', () => {
+  assert.notEqual(nameKey('カ'), nameKey('ガ'));
+  const long = 'a'.repeat(240);
+  const taken = new Set([nameKey(long)]);
+  assert.equal(claimFreeName(long, taken, candidate => !fileNameProblem(candidate)), `${long}_2`);
+  const full = new Set(Array.from({ length: 999 }, (_v, index) => nameKey(index === 0 ? 'x' : `x_${index + 1}`)));
+  assert.equal(claimFreeName('x', full), null);
+});

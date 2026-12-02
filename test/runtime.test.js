@@ -90,7 +90,8 @@ async function setup({ ids = ['aaa'], chat = [], regex = null } = {}) {
    * 按 SillyTavern 的顺序跑一次生成：开始 → 注入 → （插入用户楼）→ 写回复 → 收到 → 解除锁定并结束。
    * apply 返回新回复的楼层号。
    */
-  env.generate = async (type, apply, { receivedType = type, streaming = false } = {}) => {
+  env.generate = async (type, apply, { receivedType = type, streaming = false, setup: before } = {}) => {
+    before?.();
     env.dataset.generating = 'true';
     await env.emit('GENERATION_STARTED', type, {}, false);
     await env.emit('GENERATION_AFTER_COMMANDS', type, {}, false);
@@ -629,4 +630,98 @@ test('准备注入结束、宿主还没上锁时，编辑延后、清除被拒',
   await assert.rejects(env.runtime.clearStoredIds(['aaa'], env.runtime.currentChatKey()), /正在生成/);
   await env.emit('GENERATION_ENDED', 2);
   assert.equal(valueOf(env, 1), 8);
+});
+
+test('续写没有任何输出（请求失败）：只发结束事件时不多算被隐藏的旧动作', async () => {
+  const floor = swipedFloor([`开头${push('aaa', '签到')}`], [1]);
+  floor.variables[0].aaa.列表 = ['签到'];
+  const env = await setup({ chat: [user('你好'), floor], regex: hideBlocks });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_ENDED', 2);
+  delete env.dataset.generating;
+  assert.deepEqual(listOf(env, 1), ['签到']);
+});
+
+test('手动停止流式续写：结束、停止之后收到的最终正文仍按续写前的快照结算', async () => {
+  const floor = swipedFloor([`开头${push('aaa', 'H')}`], [1]);
+  floor.variables[0].aaa.列表 = ['H'];
+  const env = await setup({ chat: [user('你好'), floor], regex: hideBlocks });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  floor.message = '开头，写到一半';
+  await env.emit('GENERATION_ENDED', 2);
+  await env.emit('GENERATION_STOPPED', 2);
+  delete env.dataset.generating;
+  floor.message = `开头，写到一半${push('aaa', 'Y')}`;
+  await env.emit('MESSAGE_RECEIVED', 1, 'continue');
+  assert.deepEqual(listOf(env, 1), ['H', 'Y']);
+});
+
+test('删除候选后，正文不同、没有记录的候选不继承已删除候选的数据', async () => {
+  const deleted = settledFloor('甲', { x: 7, 列表: [] });
+  const floor = { role: 'assistant', message: '甲', swipes: ['甲', '乙'], swipe_id: 0, variables: [deleted.variables, {}] };
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
+  floor.swipes.splice(0, 1);
+  floor.message = floor.mes = '乙';
+  await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 2, swipeId: 0, newSwipeId: 0 });
+  assert.equal(valueOf(env, 2), 1);
+});
+
+test('生成期间改了候选的标点又切走：之后切回时仍沿用它自己的数据（含基线）', async () => {
+  const a = settledFloor('甲', { x: 7, 列表: [] });
+  Object.assign(a.variables.gvu.aaa, { 基线: { x: 7, 列表: [] }, 基线块: [] });
+  const floor = { role: 'assistant', message: '甲', swipes: ['甲', '乙'], swipe_id: 0, variables: [a.variables, settledFloor('乙', { x: 1, 列表: [] }).variables] };
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
+  env.dataset.generating = 'true';
+  floor.message = floor.swipes[0] = '甲。';
+  await env.emit('MESSAGE_UPDATED', 2);
+  floor.swipe_id = 1;
+  floor.message = floor.swipes[1];
+  await env.emit('MESSAGE_SWIPED', 2);
+  delete env.dataset.generating;
+  await env.emit('GENERATION_ENDED', 3);
+  floor.swipe_id = 0;
+  floor.message = floor.swipes[0];
+  await env.emit('MESSAGE_SWIPED', 2);
+  assert.equal(valueOf(env, 2), 7);
+});
+
+test('普通发送期间锚点楼被删：新回复仍结算', async () => {
+  const env = await setup({ chat: [user('你好'), ai('旧回复')] });
+  await env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    env.chat.splice(1, 1);
+    return env.chat.push(ai(set('aaa', 9))) - 1;
+  });
+  assert.equal(valueOf(env, 2), 9);
+});
+
+test('新建候选生成期间切回旧候选：收到回复时不把新结果写进旧候选', async () => {
+  // 旧候选的值含正文看不出的历史（与按正文重算的 8 不同）
+  const floor = swipedFloor([`甲${set('aaa', 8)}`], [5]);
+  const env = await setup({ chat: [user('你好'), floor] });
+  await env.generate('swipe', () => {
+    floor.swipes.push(`乙${set('aaa', 2)}`);
+    floor.swipe_id = 0;
+    floor.message = floor.swipes[0];
+    return 1;
+  }, { setup: () => { floor.swipe_id = 1; } });
+  assert.equal(valueOf(env, 1), 5);
+});
+
+test('换聊天后扫描世界书期间的编辑：扫描完成后补核对', async () => {
+  const env = await setup({ chat: [user('你好'), settledFloor(`甲${set('aaa', 3)}`, { x: 3, 列表: [] }), user('继续'), ai('末楼')] });
+  let release;
+  const original = globalThis.getWorldbook;
+  globalThis.getWorldbook = name => new Promise(resolve => (release = () => resolve(env.books[name])));
+  env.chatId = 'chat-2';
+  const changed = env.emit('CHAT_CHANGED');
+  env.chat[1].message = `甲${set('aaa', 9)}`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.equal(valueOf(env, 1), 3);
+  release();
+  await changed;
+  globalThis.getWorldbook = original;
+  assert.equal(valueOf(env, 1), 9);
 });

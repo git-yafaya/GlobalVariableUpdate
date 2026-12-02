@@ -283,9 +283,14 @@ async function bookOnServer(name) {
   return (await serverWorldNames()).includes(name) ? readBook(name) : null;
 }
 
-/** 服务器上是否有名称归一后相同、拼写不同的另一本书：大小写不敏感的文件系统上写入会覆盖它。 */
-async function hasNameClash(name) {
-  return (await serverWorldNames()).some(other => other !== name && nameKey(other) === nameKey(name));
+/**
+ * 写入前的现状：同一份名单中按实际文件名找目标（读取不存在的书会得到空书），
+ * 并看有没有名称归一后相同、拼写不同的另一本书：大小写不敏感的文件系统上写入会覆盖它。
+ */
+async function targetState(name) {
+  const names = await serverWorldNames();
+  const current = names.includes(name) ? await readBook(name) : null;
+  return { current, clash: !current && names.some(other => nameKey(other) === nameKey(name)) };
 }
 
 /**
@@ -296,8 +301,7 @@ async function writeBook(plan, book) {
   let current;
   let clash;
   try {
-    current = await bookOnServer(book.名称);
-    clash = !current && (await hasNameClash(book.名称));
+    ({ current, clash } = await targetState(book.名称));
   } catch (error) {
     // 此前未确认的项目可能已经写入，读不到现状时不能改判为未写入
     mark(book, book.状态 === '未确认' ? '未确认' : '未写入', `读取目标失败：${error.message}`);
@@ -916,7 +920,7 @@ function renderImport(view) {
             guarded('选择位置', async key => {
               // 读完目标再切换，读取期间不能导入；连续切换时只认最后一次
               const seq = ++previewSeq;
-              const startButton = view.foot.find('.gvu-btn.is-primary').prop('disabled', true);
+              view.foot.find('.gvu-btn.is-primary').prop('disabled', true);
               const bookChoices = new Map(bookItems.map(item => [item.原名, item.choice]));
               let adopted;
               try {
@@ -928,8 +932,8 @@ function renderImport(view) {
               }
               if (!adopted) return;
               for (const item of bookItems) if (item.rename && bookChoices.has(item.原名)) item.choice = bookChoices.get(item.原名);
-              renderItems();
-              startButton.prop('disabled', false);
+              // 按最新的可选位置整页重绘：读取期间换了角色时，界面如实显示所选位置已不可用
+              showReview(false, null);
             }),
             'is-cards',
           ),

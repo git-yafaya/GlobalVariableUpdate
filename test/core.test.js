@@ -226,6 +226,8 @@ test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示�
   const crossedThenNested = extractBlocks(`<gvu:aaa><gvu:bbb></gvu:aaa><gvu:ccc>${patch(5)}</gvu:ccc></gvu:bbb>`);
   assert.equal(crossedThenNested.every(block => block.error), true, '交叉进来的开始标签仍参与配对，其中的块不执行');
   const mentionsClose = extractBlocks(`<gvu:aaa><analysis>结束标签写作 </gvu:aaa>，示例 <gvu:bbb>${patch(1)}</gvu:bbb></analysis>${patch(6)}</gvu:aaa>`);
+  const afterBadAnalysis = extractBlocks(`<gvu:aaa><analysis>坏段</gvu:aaa><gvu:bbb><analysis>正常</analysis>${patch(7)}</gvu:bbb>`);
+  assert.deepEqual(afterBadAnalysis.map(block => [block.id, Boolean(block.error)]), [['aaa', true], ['bbb', false]], '后面块自己的分析段不算前面坏段的结束');
   assert.deepEqual(mentionsClose.map(block => [block.id, block.error, block.operations?.[0].value]), [['aaa', null, 6]], '完整分析段中提到的结束标签只是文字');
 });
 

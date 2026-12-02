@@ -1,7 +1,7 @@
 // GVU 包测试：打包结果可通过校验，不合格的包被整包拒绝，重名改名与作用阶段正确。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPackage, claimFreeName, nameKey, regexStage, validatePackage } from '../src/package.js';
+import { buildPackage, claimFreeName, fileNameProblem, nameKey, regexStage, validatePackage } from '../src/package.js';
 
 const STRUCTURE = JSON.stringify({ gvu: 1, id: 'demo', 结构: { a: 'int' } });
 
@@ -36,6 +36,15 @@ test('不合格的包被整包拒绝并列出原因', () => {
     [pkg => (pkg.世界书[0].名称 = 'a/b'), '文件名'],
     [pkg => (pkg.世界书[0].内容.entries[0].content = '{"gvu":1,"id":"Bad","结构":{}}'), '不合格'],
     [pkg => delete pkg.正则[0].placement, 'placement'],
+    [pkg => (pkg.正则[0].placement = [99]), 'placement'],
+    [pkg => (pkg.正则[0].markdownOnly = 'false'), '布尔值'],
+    [pkg => (pkg.正则[0].trimStrings = 'x'), 'trimStrings'],
+    [pkg => (pkg.世界书[0].内容.entries[1] = null), '不是对象'],
+    [pkg => (pkg.世界书[0].内容.entries[1] = { key: 'a' }), 'key'],
+    [pkg => (pkg.世界书[0].名称 = 'AUX'), '保留'],
+    [pkg => (pkg.世界书[0].名称 = '长'.repeat(84)), '过长'],
+    [pkg => (pkg.名称 = '__proto__'), '包名'],
+    [pkg => (pkg.世界书[0].内容.deep = JSON.parse('['.repeat(80) + ']'.repeat(80))), '嵌套'],
   ];
   for (const [mutate, expected] of cases) {
     const pkg = demoPackage();
@@ -63,4 +72,19 @@ test('正则作用阶段', () => {
   assert.equal(regexStage({ markdownOnly: true }), '仅显示');
   assert.equal(regexStage({ promptOnly: true }), '仅提示词');
   assert.equal(regexStage({}), '直接改写保存的正文');
+});
+
+test('校验通过后补齐正则缺少的字段，保留未知字段', () => {
+  const pkg = demoPackage();
+  pkg.正则[1].extra = { 保留: true };
+  const regex = validatePackage(pkg).pkg.正则[1];
+  assert.deepEqual(regex.trimStrings, []);
+  assert.equal(regex.markdownOnly, false);
+  assert.deepEqual(regex.extra, { 保留: true });
+});
+
+test('名称比较与 SillyTavern 一致：不区分大小写和重音', () => {
+  assert.equal(nameKey('Café'), nameKey('cafe'));
+  assert.equal(fileNameProblem('普通名称'), null);
+  assert.match(fileNameProblem('a:b'), /字符/);
 });

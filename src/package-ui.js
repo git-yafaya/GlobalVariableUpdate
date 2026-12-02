@@ -1,6 +1,6 @@
 // GVU 包的酒馆端：脚本按钮与面板（打包、导入、导入记录），以及写入、核实与导入记录。
 // guarded 定义在 runtime.js，构建时合并为同一文件
-import { buildPackage, claimFreeName, nameKey, regexStage, validatePackage } from './package.js';
+import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, nameKey, regexStage, validatePackage } from './package.js';
 import { PACKAGE_CSS } from './package-style.js';
 
 const BUTTON_NAME = 'GVU 包';
@@ -9,6 +9,15 @@ const PACKAGE_STYLE_ID = 'gvu-package-style';
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 const PANEL_CLOSE_MS = 200;
 const UNSAFE_FILE_CHARS = /[\\/:*?"<>|\u0000-\u001f]/g;
+const SAVE_CHECK_INTERVAL_MS = 500;
+const SAVE_CHECK_ATTEMPTS = 12;
+// /api/settings/get 中各 API 命名预设的内容与名称字段
+const PRESET_SETTING_KEYS = {
+  openai: ['openai_settings', 'openai_setting_names'],
+  textgenerationwebui: ['textgenerationwebui_presets', 'textgenerationwebui_preset_names'],
+  kobold: ['koboldai_settings', 'koboldai_setting_names'],
+  novel: ['novelai_settings', 'novelai_setting_names'],
+};
 
 const parentWindow = window.parent;
 const parentDocument = parentWindow.document;
@@ -28,9 +37,16 @@ function currentLocations() {
   const character = ctx.characterId === undefined ? null : ctx.characters[ctx.characterId];
   return {
     全局: { 类型: '全局' },
-    预设: presetManager && presetName ? { 类型: '预设', api: presetManager.apiId, 目标: presetName } : null,
+    预设: presetName && isNamedPreset(presetManager, presetName) ? { 类型: '预设', api: presetManager.apiId, 目标: presetName } : null,
     角色: character ? { 类型: '角色', avatar: character.avatar, 目标: character.name } : null,
   };
+}
+
+/** 当前设置可能只是界面上的选项（如 KoboldAI 的 GUI 设置），没有可保存的命名预设。 */
+function isNamedPreset(presetManager, name) {
+  const names = presetManager?.getPresetList()?.preset_names;
+  if (!names) return false;
+  return Array.isArray(names) ? names.includes(name) : Object.hasOwn(names, name);
 }
 
 function locationLabel(location) {
@@ -39,6 +55,7 @@ function locationLabel(location) {
   return `角色 · ${location.目标}`;
 }
 
+/** 读取目标位置当前的正则（内存）。角色列表中的卡片可能只是精简数据，写入前用 loadRegexes。 */
 function readRegexes(location) {
   const ctx = st();
   let scripts;
@@ -74,12 +91,45 @@ async function postJson(url, body) {
   return response.json();
 }
 
-/** 读回已保存的正则：角色从服务器读取；全局与预设读内存。 */
+/** 从服务器读取完整角色卡上的正则。 */
+async function fetchCharacterRegexes(avatar) {
+  const character = await postJson('/api/characters/get', { avatar_url: avatar });
+  if (!character?.data) throw new Error('读取完整角色卡失败');
+  const scripts = character.data.extensions?.regex_scripts;
+  return Array.isArray(scripts) ? scripts : [];
+}
+
+/** 用于生成计划和写入的正则列表：角色从服务器读取完整卡片，全局与预设取内存。 */
+async function loadRegexes(location) {
+  return location.类型 === '角色' ? fetchCharacterRegexes(location.avatar) : readRegexes(location);
+}
+
+/** 从服务器读回已保存的正则；读不到时抛出错误。 */
 async function readSavedRegexes(location) {
-  // shortcut: 全局和预设只核对内存（保存接口不返回结果），需要更严格时改为重新读取 /api/settings/get
-  if (location.类型 !== '角色') return readRegexes(location);
-  const character = await postJson('/api/characters/get', { avatar_url: location.avatar });
-  return character?.data?.extensions?.regex_scripts ?? [];
+  if (location.类型 === '角色') return fetchCharacterRegexes(location.avatar);
+  const saved = await postJson('/api/settings/get', {});
+  if (location.类型 === '全局') return JSON.parse(saved.settings)?.extension_settings?.regex ?? [];
+  const keys = PRESET_SETTING_KEYS[location.api];
+  if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
+  const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
+  if (index < 0) throw new Error(`服务器上没有预设「${location.目标}」`);
+  const preset = saved[keys[0]][index];
+  const scripts = (typeof preset === 'string' ? JSON.parse(preset) : preset)?.extensions?.regex_scripts;
+  return Array.isArray(scripts) ? scripts : [];
+}
+
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** 等到服务器上的正则与预期一致；全局设置是延时保存的，需要多读几次。 */
+async function waitForSavedRegexes(location, expected) {
+  let saved = [];
+  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
+    saved = await readSavedRegexes(location);
+    if (sameJson(saved, expected)) break;
+    await sleep(SAVE_CHECK_INTERVAL_MS);
+  }
+  return saved;
 }
 
 function isLocationAllowed(location) {
@@ -92,14 +142,15 @@ function isLocationAllowed(location) {
 // ── 导入记录（脚本变量） ──
 
 function readIndex() {
-  return getVariables({ type: 'script' })?.[INDEX_KEY] ?? {};
+  const records = getVariables({ type: 'script' })?.[INDEX_KEY];
+  return records && typeof records === 'object' ? records : {};
 }
 
 function updateRecord(packageName, mutate) {
   updateVariablesWith(
     variables => {
       const records = { ...(variables[INDEX_KEY] ?? {}) };
-      records[packageName] = mutate(structuredClone(records[packageName] ?? {}));
+      records[packageName] = mutate(structuredClone(Object.hasOwn(records, packageName) ? records[packageName] : {}));
       variables[INDEX_KEY] = records;
       return variables;
     },
@@ -118,8 +169,8 @@ function planBooks(pkg) {
   });
 }
 
-function planRegexes(pkg, location) {
-  const target = location ? readRegexes(location) : [];
+/** @param {object[]} target 目标位置当前的正则，来自 loadRegexes */
+function planRegexes(pkg, target) {
   const taken = new Set([...target.map(script => nameKey(script.scriptName ?? '')), ...pkg.正则.map(regex => nameKey(regex.scriptName))]);
   return pkg.正则.map(regex => {
     const matches = target.filter(script => script.scriptName === regex.scriptName).map(script => ({ script, position: target.indexOf(script) + 1 }));
@@ -143,6 +194,7 @@ function finalRegexName(item) {
 function toPlan(bookItems, regexItems) {
   const ctx = st();
   return {
+    notices: new Set(),
     books: bookItems.map(item => ({ 原名: item.原名, 内容: item.内容, 覆盖: isOverwrite(item), 名称: finalBookName(item), 状态: '未写入' })),
     regexes: regexItems.map(item => ({
       原名: item.原名,
@@ -155,26 +207,56 @@ function toPlan(bookItems, regexItems) {
   };
 }
 
-async function writeBook(pkg, book) {
+/**
+ * 同步 SillyTavern 的世界书缓存。它没有公开刷新接口；在主页面中加载同一个模块，得到的是页面正在使用的缓存实例。
+ * 只更新已缓存的书，否则编辑器之后会用旧内容把导入覆盖回去。
+ */
+async function syncWorldbookCache(name, data) {
+  const moduleUrl = new URL('scripts/world-info.js', parentDocument.baseURI).href;
+  const worldInfo = await new parentWindow.Function('url', 'return import(url)')(moduleUrl);
+  if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(data));
+}
+
+/** 记录导入结果；记录失败不影响已写入的内容，只在结果中提示。 */
+function recordSafely(plan, packageName, mutate) {
   try {
-    await st().saveWorldInfo(book.名称, structuredClone(book.内容), true);
+    updateRecord(packageName, mutate);
+  } catch (error) {
+    plan.notices.add(`导入记录未能更新：${error.message}`);
+  }
+}
+
+/**
+ * 写入一本世界书。不用 saveWorldInfo(…, true)：它会取消 SillyTavern 所有世界书共用的延时保存，丢掉别的书尚未落盘的编辑。
+ */
+async function writeBook(pkg, plan, book) {
+  try {
+    await postJson('/api/worldinfo/edit', { name: book.名称, data: book.内容 });
   } catch (error) {
     Object.assign(book, { 状态: '未写入', 错误: error.message });
     return;
   }
   try {
     const saved = await postJson('/api/worldinfo/get', { name: book.名称 });
-    book.状态 = JSON.stringify(saved) === JSON.stringify(book.内容) ? '已写入' : '未确认';
+    book.状态 = sameJson(saved, book.内容) ? '已写入' : '未确认';
   } catch (error) {
     Object.assign(book, { 状态: '未确认', 错误: error.message });
   }
-  if (book.状态 !== '已写入') return;
-  const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
-  updateRecord(pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+  try {
+    await syncWorldbookCache(book.名称, book.内容);
+  } catch (error) {
+    plan.notices.add(`世界书「${book.名称}」已写入，但页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
+  }
 }
 
-async function writeRegexGroup(pkg, items, location) {
-  const scripts = structuredClone(readRegexes(location));
+async function writeRegexGroup(pkg, plan, items, location) {
+  let scripts;
+  try {
+    scripts = structuredClone(await loadRegexes(location));
+  } catch (error) {
+    for (const item of items) Object.assign(item, { 状态: '未写入', 错误: error.message });
+    return;
+  }
   for (const item of items) {
     const script = { ...structuredClone(item.regex), id: item.id, scriptName: item.名称 };
     const index = scripts.findIndex(existing => existing.id === item.id);
@@ -189,25 +271,44 @@ async function writeRegexGroup(pkg, items, location) {
   }
   let saved;
   try {
-    saved = await readSavedRegexes(location);
+    saved = await waitForSavedRegexes(location, scripts);
   } catch (error) {
     for (const item of items) Object.assign(item, { 状态: '未确认', 错误: error.message });
     return;
   }
+  // 整组比较：其他正则被改动或顺序变化时，所有项目都标为未确认
+  const othersIntact = sameJson(saved, scripts);
   for (const item of items) {
-    item.状态 = saved.some(script => script.id === item.id && script.scriptName === item.名称) ? '已写入' : '未确认';
-    if (item.状态 !== '已写入') continue;
-    updateRecord(pkg.名称, record => ({ ...record, 正则: { ...record.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
+    const expected = scripts.find(script => script.id === item.id);
+    const confirmed = othersIntact && saved.some(script => sameJson(script, expected));
+    Object.assign(item, { 状态: confirmed ? '已写入' : '未确认', 错误: confirmed || othersIntact ? null : '目标位置的正则与预期不一致' });
+    if (!confirmed) continue;
+    recordSafely(plan, pkg.名称, record => ({ ...record, 正则: { ...record.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
   }
 }
 
 /** 写入计划中尚未确认的项目；可重复调用以重试。 */
 async function writePending(pkg, plan, location) {
   const books = plan.books.filter(item => item.状态 !== '已写入');
-  for (const book of books) await writeBook(pkg, book);
-  if (books.length > 0) await st().updateWorldInfoList();
+  for (const book of books) await writeBook(pkg, plan, book);
+  if (books.length > 0) {
+    try {
+      await st().updateWorldInfoList();
+      // 写入失败时读取不存在的书也会得到空世界书，需再核对它已出现在列表中
+      const names = new Set(st().getWorldInfoNames());
+      for (const book of books.filter(item => item.状态 === '已写入' && !names.has(item.名称))) {
+        Object.assign(book, { 状态: '未确认', 错误: '未出现在世界书列表中' });
+      }
+    } catch (error) {
+      plan.notices.add(`世界书列表未能刷新：${error.message}`);
+    }
+    for (const book of books.filter(item => item.状态 === '已写入')) {
+      const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
+      recordSafely(plan, pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+    }
+  }
   const regexes = plan.regexes.filter(item => item.状态 !== '已写入');
-  if (regexes.length > 0) await writeRegexGroup(pkg, regexes, location);
+  if (regexes.length > 0) await writeRegexGroup(pkg, plan, regexes, location);
 }
 
 // ── 视图基础 ──
@@ -372,19 +473,27 @@ function downloadJson(fileName, value) {
 
 // ── 打包 ──
 
-function packingSources() {
-  return Object.values(currentLocations())
-    .filter(Boolean)
-    .map(location => ({ location, scripts: readRegexes(location) }))
-    .filter(source => source.scripts.length > 0);
+async function packingSources() {
+  const sources = [];
+  for (const location of Object.values(currentLocations()).filter(Boolean)) {
+    try {
+      const scripts = await loadRegexes(location);
+      if (scripts.length > 0) sources.push({ location, scripts });
+    } catch (error) {
+      packageNotifier?.warning(`读取${locationLabel(location)}的正则失败：${error.message}`, 'GVU');
+    }
+  }
+  return sources;
 }
 
-function renderPack(view) {
+async function renderPack(view) {
   const ctx = st();
   const books = new Set();
   const regexes = new Map();
   const pairing = new Map();
-  const sources = packingSources();
+  const generation = view.generation;
+  const sources = await packingSources();
+  if (view.generation !== generation) return;
 
   const meta = {
     名称: h('input', { class: 'gvu-input is-title', placeholder: '包名', 'aria-label': '包名' }),
@@ -514,6 +623,7 @@ function pickFile() {
 }
 
 function renderImport(view) {
+  let writing = false;
   let pkg = null;
   let location = null;
   let bookItems = [];
@@ -560,9 +670,20 @@ function renderImport(view) {
   }
 
   async function load(file) {
+    if (file.size > MAX_PACKAGE_BYTES) {
+      showPicker(true, [`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB，不是正常大小的 GVU 包`]);
+      return;
+    }
+    let text;
+    try {
+      text = await file.text();
+    } catch (error) {
+      showPicker(true, [`读取文件失败：${error.message}`]);
+      return;
+    }
     let raw;
     try {
-      raw = JSON.parse(await file.text());
+      raw = JSON.parse(text);
     } catch (error) {
       showPicker(true, [`文件不是合法的 JSON：${error.message}`]);
       return;
@@ -576,8 +697,8 @@ function renderImport(view) {
     const locations = currentLocations();
     location = pkg.正则.length > 0 ? locations.全局 : null;
     bookItems = planBooks(pkg);
-    regexItems = planRegexes(pkg, location);
-    showReview(true);
+    regexItems = planRegexes(pkg, location ? await loadRegexes(location) : []);
+    showReview(true, null);
   }
 
   function packageHeader(extra) {
@@ -589,7 +710,8 @@ function renderImport(view) {
     );
   }
 
-  function showReview(animate) {
+  /** @param {string | null} notice 重新生成计划的原因，显示在顶部 */
+  function showReview(animate, notice) {
     const itemsArea = h('div');
     const allowedArea = h('div');
     const locations = currentLocations();
@@ -606,6 +728,7 @@ function renderImport(view) {
       view,
       animate,
       packageHeader(button('重新选择', { kind: 'is-ghost is-small', iconName: 'arrow-rotate-left', onclick: () => showPicker(true, null) })),
+      notice && h('div', { style: 'margin-bottom: 20px' }, callout('is-warn', 'triangle-exclamation', notice)),
       pkg.正则.length > 0 &&
         section(
           '正则放在',
@@ -616,12 +739,12 @@ function renderImport(view) {
               sub: value ? (value.类型 === '全局' ? '所有聊天' : value.目标) : '当前没有',
               disabled: !value,
             })),
-            '全局',
-            key => {
+            Object.keys(locations).find(key => locations[key] === location) ?? '全局',
+            guarded('选择位置', async key => {
               location = locations[key];
-              regexItems = planRegexes(pkg, location);
+              regexItems = planRegexes(pkg, await loadRegexes(location));
               renderItems();
-            },
+            }),
             'is-cards',
           ),
           allowedArea,
@@ -652,11 +775,13 @@ function renderImport(view) {
     );
   }
 
+  /** 原文在第一次展开时才格式化，避免大包在确认页卡顿。 */
   function rawToggle(value) {
-    const raw = h('pre', { class: 'gvu-raw', hidden: true }, JSON.stringify(value, null, 2));
+    const raw = h('pre', { class: 'gvu-raw', hidden: true });
     const toggle = button(['原文', icon('chevron-down').addClass('gvu-chevron')], { kind: 'is-ghost is-small' });
     toggle.attr('aria-expanded', 'false').on('click', () => {
       const open = raw.prop('hidden');
+      if (open && raw.text() === '') raw.text(JSON.stringify(value, null, 2));
       raw.prop('hidden', !open);
       toggle.attr('aria-expanded', String(open));
     });
@@ -749,7 +874,40 @@ function renderImport(view) {
     return h('div', { class: 'gvu-items' }, bookRows, regexRows);
   }
 
+  /** 写入前重新读取目标：确认后若有同名项目出现或被覆盖的目标消失，重新生成计划并请用户再次确认。 */
+  async function targetsChanged() {
+    await st().updateWorldInfoList();
+    const names = new Set(st().getWorldInfoNames().map(nameKey));
+    const target = location ? await loadRegexes(location) : [];
+    const bookChanged = bookItems.some(item =>
+      isOverwrite(item) ? !names.has(nameKey(item.existing)) : names.has(nameKey(finalBookName(item))),
+    );
+    const regexChanged = regexItems.some(item =>
+      isOverwrite(item)
+        ? !target.some(script => script.id === item.matches[item.matchIndex].script.id)
+        : target.some(script => script.scriptName === finalRegexName(item)),
+    );
+    return bookChanged || regexChanged;
+  }
+
   async function write(start) {
+    if (writing) return;
+    writing = true;
+    try {
+      await writeConfirmed(start);
+    } finally {
+      writing = false;
+    }
+  }
+
+  async function writeConfirmed(start) {
+    start.prop('disabled', true);
+    if (await targetsChanged()) {
+      bookItems = planBooks(pkg);
+      regexItems = planRegexes(pkg, location ? await loadRegexes(location) : []);
+      showReview(true, '确认后目标位置发生了变化（可能在其他窗口中导入或修改了同名项目），已按最新情况重新生成，请再次确认。');
+      return;
+    }
     const plan = toPlan(bookItems, regexItems);
     updateRecord(pkg.名称, () => ({ 版本: pkg.版本, 作者: pkg.作者, 时间: new Date().toISOString(), 位置: location, 世界书: {}, 正则: {} }));
     start.prop('disabled', true).empty().append(icon('spinner').addClass('fa-spin'), '正在写入');
@@ -787,6 +945,7 @@ function renderImport(view) {
           ),
         ),
       ),
+      plan.notices.size > 0 && section('', callout('is-warn', 'triangle-exclamation', h('ul', {}, [...plan.notices].map(notice => h('li', {}, notice))))),
       location &&
         plan.regexes.length > 0 &&
         !isLocationAllowed(location) &&
@@ -816,20 +975,34 @@ function formatTime(iso) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-function renderRecords(view) {
+/** 每条记录目标位置当前的正则 ID；读取失败时为 null，此时不判断是否已删除。 */
+async function existingRegexIds(location) {
+  if (!location) return new Set();
+  try {
+    return new Set((await loadRegexes(location)).map(script => script.id));
+  } catch (error) {
+    console.warn('[GVU] 读取导入记录的正则位置失败', error);
+    return null;
+  }
+}
+
+async function renderRecords(view) {
   const bookNames = new Set(st().getWorldInfoNames());
   const records = Object.entries(readIndex()).sort(([, a], [, b]) => String(b.时间).localeCompare(String(a.时间)));
   if (records.length === 0) {
     view.body.append(h('div', { class: 'gvu-empty', style: 'padding: 72px 12px' }, icon('box-open'), '尚未导入 GVU 包'));
     return;
   }
+  const generation = view.generation;
+  const regexIdsByRecord = await Promise.all(records.map(([, record]) => existingRegexIds(record.位置)));
+  if (view.generation !== generation) return;
   view.body.append(
-    records.map(([name, record]) => {
-      const regexIds = new Set(record.位置 ? readRegexes(record.位置).map(script => script.id) : []);
+    records.map(([name, record], recordIndex) => {
+      const regexIds = regexIdsByRecord[recordIndex];
       const regexChip = original => {
         const regex = record.正则?.[original];
         if (!regex) return h('span', { class: 'gvu-chip is-static is-gone', title: '未写入' }, original);
-        const exists = regexIds.has(regex.id);
+        const exists = regexIds === null || regexIds.has(regex.id);
         return h('span', { class: `gvu-chip is-static ${exists ? '' : 'is-gone'}`, title: exists ? null : '已不存在' }, regex.名称);
       };
       const books = Object.values(record.世界书 ?? {});
@@ -888,6 +1061,8 @@ function openPanel() {
   const foot = h('div', { class: 'gvu-foot' });
   const view = { body, foot, close };
   const show = tab => {
+    // 异步渲染的页面据此判断用户是否已切到别的页
+    view.generation = (view.generation ?? 0) + 1;
     openDropdown?.close();
     body.empty().scrollTop(0);
     foot.empty();

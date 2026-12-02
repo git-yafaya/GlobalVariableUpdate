@@ -2,14 +2,44 @@
 import { matchEntryComment, parseStructureEntry } from './core.js';
 
 export const PACKAGE_VERSION = 1;
-// SillyTavern 以世界书名称作文件名并清理这些字符，含有它们的名称导入后会与包内名称不一致
-const FORBIDDEN_FILE_NAME = /[\\/:*?"<>|\u0000-\u001f]|^\.+$|[. ]$/;
+/** 包文件大小上限，超过时不读取 */
+export const MAX_PACKAGE_BYTES = 20 * 1024 * 1024;
+const MAX_ENTRIES_PER_BOOK = 20_000;
+const MAX_JSON_DEPTH = 64;
+// SillyTavern 用 sanitize-filename 处理“名称.json”：清理这些字符、Windows 保留名，并截断到 255 字节
+const ILLEGAL_FILE_CHARS = /[\/?<>\\:*|"\u0000-\u001f\u0080-\u009f]/;
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+const FILE_NAME_BYTES = 255;
+// 为重名时追加的 _2、_3…… 预留字节
+const RENAME_SUFFIX_BYTES = 4;
+// SillyTavern regex_placement 的有效取值（0 已废弃，4 为旧版）
+const VALID_PLACEMENTS = new Set([1, 2, 3, 5, 6]);
+const REGEX_BOOLEAN_FIELDS = ['disabled', 'markdownOnly', 'promptOnly', 'runOnEdit'];
+const RESERVED_PACKAGE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isNonEmptyString = value => typeof value === 'string' && value.trim() !== '';
 
-/** 名称比较不区分大小写：macOS 等文件系统上只差大小写的世界书文件会互相覆盖。 */
-export const nameKey = name => name.toLowerCase();
+/** 名称比较与 SillyTavern 一致，不区分大小写和重音；macOS 等文件系统上只差大小写的文件也会互相覆盖。 */
+export const nameKey = name => name.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+
+const utf8Bytes = text => new TextEncoder().encode(text).length;
+
+/** 世界书名称作为文件名是否会被 SillyTavern 改动；不会时返回 null。 */
+export function fileNameProblem(name) {
+  if (ILLEGAL_FILE_CHARS.test(name)) return '含有不能用作文件名的字符';
+  if (/^\.+$/.test(name) || /[. ]$/.test(name)) return '不能以点或空格结尾';
+  if (WINDOWS_RESERVED.test(name)) return '是 Windows 保留的文件名';
+  if (utf8Bytes(`${name}.json`) + RENAME_SUFFIX_BYTES > FILE_NAME_BYTES) return '过长';
+  return null;
+}
+
+/** JSON 嵌套深度是否超过上限。 */
+function tooDeep(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return true;
+  if (typeof value !== 'object' || value === null) return false;
+  return Object.values(value).some(child => tooDeep(child, depth + 1));
+}
 
 /**
  * 组装 GVU 包。世界书和正则均为完整的原生对象，不做格式转换。
@@ -34,22 +64,53 @@ function validateRegex(regex, label) {
   if (!isNonEmptyString(regex.scriptName)) errors.push(`${label}缺少名称 scriptName`);
   if (typeof regex.findRegex !== 'string' || regex.findRegex === '') errors.push(`${label}缺少查找正则 findRegex`);
   if (typeof regex.replaceString !== 'string') errors.push(`${label}的替换内容 replaceString 不是字符串`);
-  if (!Array.isArray(regex.placement) || !regex.placement.every(Number.isInteger)) {
-    errors.push(`${label}的作用范围 placement 不是整数数组`);
+  if (!Array.isArray(regex.placement) || !regex.placement.every(value => VALID_PLACEMENTS.has(value))) {
+    errors.push(`${label}的作用范围 placement 含有无效的取值`);
+  }
+  for (const field of REGEX_BOOLEAN_FIELDS) {
+    if (regex[field] !== undefined && typeof regex[field] !== 'boolean') errors.push(`${label}的 ${field} 不是布尔值`);
+  }
+  if (regex.trimStrings !== undefined && !(Array.isArray(regex.trimStrings) && regex.trimStrings.every(item => typeof item === 'string'))) {
+    errors.push(`${label}的 trimStrings 不是字符串数组`);
+  }
+  if (regex.substituteRegex !== undefined && ![0, 1, 2].includes(regex.substituteRegex)) errors.push(`${label}的 substituteRegex 取值无效`);
+  for (const field of ['minDepth', 'maxDepth']) {
+    const value = regex[field];
+    if (value !== undefined && value !== null && value !== '' && !Number.isInteger(value)) errors.push(`${label}的 ${field} 不是整数`);
   }
   return errors;
+}
+
+/** 世界书条目的基本形状；SillyTavern 依赖这些字段的类型。 */
+function entryProblem(entry) {
+  if (!isObject(entry)) return '不是对象';
+  if (entry.content !== undefined && typeof entry.content !== 'string') return '的 content 不是字符串';
+  if (entry.comment !== undefined && typeof entry.comment !== 'string') return '的 comment 不是字符串';
+  for (const field of ['key', 'keysecondary']) {
+    if (entry[field] !== undefined && !(Array.isArray(entry[field]) && entry[field].every(item => typeof item === 'string'))) {
+      return `的 ${field} 不是字符串数组`;
+    }
+  }
+  return null;
 }
 
 function validateWorldbook(book, label, regexNames) {
   if (!isObject(book)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
-  else if (FORBIDDEN_FILE_NAME.test(book.名称)) errors.push(`${label}的名称「${book.名称}」含有不能用作文件名的字符`);
+  else if (fileNameProblem(book.名称)) errors.push(`${label}的名称「${book.名称}」${fileNameProblem(book.名称)}`);
   if (!isObject(book.内容) || !isObject(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
-    for (const entry of Object.values(book.内容.entries)) {
-      const matched = matchEntryComment(entry?.comment ?? '');
+    const entries = Object.values(book.内容.entries);
+    if (entries.length > MAX_ENTRIES_PER_BOOK) errors.push(`${label}的条目超过 ${MAX_ENTRIES_PER_BOOK} 条`);
+    for (const [index, entry] of entries.entries()) {
+      const problem = entryProblem(entry);
+      if (problem) {
+        errors.push(`${label}的第 ${index + 1} 个条目${problem}`);
+        continue;
+      }
+      const matched = matchEntryComment(entry.comment ?? '');
       if (matched?.kind !== 'structure') continue;
       const result = parseStructureEntry(entry.content ?? '', matched.id);
       if (!result.ok) errors.push(`${label}的 ${entry.comment} 不合格：${result.error}`);
@@ -71,9 +132,11 @@ function validateWorldbook(book, label, regexNames) {
  */
 export function validatePackage(raw) {
   if (!isObject(raw)) return { ok: false, errors: ['文件内容不是 GVU 包'] };
+  if (tooDeep(raw)) return { ok: false, errors: [`包内数据嵌套超过 ${MAX_JSON_DEPTH} 层`] };
   if (raw.gvu包 !== PACKAGE_VERSION) return { ok: false, errors: [`包格式版本应为 ${PACKAGE_VERSION}，实际为 ${JSON.stringify(raw.gvu包)}`] };
   const errors = [];
   if (!isNonEmptyString(raw.名称)) errors.push('包缺少名称');
+  else if (RESERVED_PACKAGE_NAMES.has(raw.名称)) errors.push(`包名不能是“${raw.名称}”`);
   for (const field of ['版本', '作者']) {
     if (raw[field] !== undefined && typeof raw[field] !== 'string') errors.push(`包的${field}不是字符串`);
   }
@@ -99,7 +162,12 @@ export function validatePackage(raw) {
     bookNames.add(nameKey(book.名称));
   });
 
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, pkg: raw };
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, pkg: { ...raw, 正则: raw.正则.map(withRegexDefaults) } };
+}
+
+/** 补齐旧版导出可能缺少的字段，其余字段（含未知的扩展字段）原样保留。 */
+function withRegexDefaults(regex) {
+  return { trimStrings: [], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: false, minDepth: null, maxDepth: null, ...regex };
 }
 
 /**

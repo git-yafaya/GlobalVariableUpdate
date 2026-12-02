@@ -366,6 +366,8 @@ function stripCodeFence(text) {
 
 const NESTED_ERROR = '更新块嵌套或交叉，已忽略';
 const OPEN_ANALYSIS_ERROR = '<analysis> 未闭合，已忽略';
+const IN_OPEN_ANALYSIS_ERROR = '位于未闭合的 <analysis> 中，已忽略';
+const BLOCK_TAG = /<\/?gvu:[a-z][a-z0-9_]{0,31}>/;
 
 /** 块及其内部的全部块，按出现顺序。 */
 const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block.nested)]);
@@ -384,6 +386,8 @@ function readBlock(source, block) {
   // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
   const body = source.slice(block.bodyStart, block.bodyEnd).replace(ANALYSIS_PATTERN, '');
   if (ANALYSIS_TAG.test(body)) return { ...result, error: OPEN_ANALYSIS_ERROR };
+  // 分析段之外还有别的块标签（如交叉留下的落单结束标签），无法判断补丁属于哪个根
+  if (BLOCK_TAG.test(body)) return { ...result, error: NESTED_ERROR };
   const patches = [...body.matchAll(PATCH_PATTERN)];
   if (patches.length === 0) return { ...result, error: '缺少 <GVUPatch>' };
   if (patches.length > 1) return { ...result, error: '有多个 <GVUPatch>，无法判断以哪个为准' };
@@ -415,19 +419,33 @@ export function extractBlocks(text) {
       continue;
     }
     const floor = token.id === null ? 0 : stack.findLastIndex(element => element.id === null) + 1;
-    const index = stack.findLastIndex((element, position) => position >= floor && element.id === token.id);
+    let index = stack.findLastIndex((element, position) => position >= floor && element.id === token.id);
+    let cut = false;
+    if (index < 0 && token.id !== null) {
+      // 分析段中没有对应的开始标签：分析段直接属于同 ID 的块时，这是该块的结束标签，分析段没写完
+      const owner = stack.slice(0, floor).findLastIndex(element => element.id !== null);
+      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null)) {
+        index = owner;
+        cut = true;
+      }
+    }
     if (index < 0) continue;
     const [opened, ...unclosed] = stack.splice(index);
     const inner = [opened, ...unclosed].flatMap(element => element.inner);
     if (token.id === null) continue;
     const block = { id: token.id, start: opened.start, end: token.end, bodyStart: opened.end, bodyEnd: token.start, error: null, nested: inner };
-    if (unclosed.length > 0 || inner.length > 0) for (const member of withNested([block])) member.error = NESTED_ERROR;
+    if (cut) {
+      block.error = OPEN_ANALYSIS_ERROR;
+      for (const member of withNested(inner)) member.error ??= IN_OPEN_ANALYSIS_ERROR;
+    } else if (unclosed.length > 0 || inner.length > 0) {
+      for (const member of withNested([block])) member.error = NESTED_ERROR;
+    }
     adopt([block]);
   }
   while (stack.length > 0) {
     const element = stack.pop();
     if (element.id === null) {
-      for (const member of withNested(element.inner)) member.error ??= `位于未闭合的 <analysis> 中，已忽略`;
+      for (const member of withNested(element.inner)) member.error ??= IN_OPEN_ANALYSIS_ERROR;
       const owner = stack.at(-1);
       // 块写到分析段就断了：报出这个块，方便作者发现
       if (owner?.id) {

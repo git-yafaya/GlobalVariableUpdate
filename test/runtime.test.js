@@ -464,3 +464,112 @@ test('清除后保存失败再切到别的聊天：不误报已保存；回到�
   assert.equal(await env.runtime.retryClearSave(key), true);
   assert.equal(env.chat[1].variables[0].zzz, undefined);
 });
+
+test('三个候选中删去最前一个：当前候选找回自己的记录，被挤出的候选记录寄存起来，切过去仍能找回', async () => {
+  const texts = [`甲${set('aaa', 1)}`, `乙${set('aaa', 2)}`, `丙${set('aaa', 3)}`];
+  const floor = swipedFloor(texts, [5, 8, 9], 2);
+  const env = await setup({ chat: [user('你好'), floor] });
+  floor.swipes.splice(0, 1);
+  floor.swipe_id = 1;
+  await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 1, swipeId: 0, newSwipeId: 1 });
+  assert.equal(valueOf(env, 1), 9);
+  floor.swipe_id = 0;
+  floor.message = floor.swipes[0];
+  await env.emit('MESSAGE_SWIPED', 1);
+  assert.equal(valueOf(env, 1), 8);
+});
+
+test('流式续写出错、没有任何事件改动正文：结束时按快照结算，下一次续写不丢续写前的数据', async () => {
+  const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor], regex: hideBlocks });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  floor.message = '开头，写到一半';
+  await env.emit('GENERATION_ENDED', 3);
+  delete env.dataset.generating;
+  assert.equal(valueOf(env, 2), 7);
+  await env.generate('continue', () => {
+    floor.message = '开头，写到一半，接着写完。';
+    return 2;
+  });
+  assert.equal(valueOf(env, 2), 7);
+});
+
+test('续写期间删去前面的候选：快照随序号前移，仍在续写前的数据上结算', async () => {
+  const floor = swipedFloor([`甲${set('aaa', 1)}`, `乙${set('aaa', 2)}`], [3, 8], 1);
+  const env = await setup({ chat: [user('你好'), floor] });
+  await env.generate('continue', async () => {
+    floor.swipes.splice(0, 1);
+    floor.variables.splice(0, 0);
+    floor.swipe_id = 0;
+    await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 1, swipeId: 0, newSwipeId: 0 });
+    floor.message = `乙${set('aaa', 2)}接着写。`;
+    return 1;
+  });
+  assert.equal(valueOf(env, 1), 8);
+});
+
+test('扩展插入的消息不消耗本轮；重新生成时命令占了原楼号，新回复顺延一楼仍结算', async () => {
+  const env = await setup({ chat: [user('你好')] });
+  await env.generate('normal', async () => {
+    env.chat.push(ai(set('aaa', 2)));
+    await env.emit('MESSAGE_RECEIVED', 1, 'extension');
+    return env.chat.push(ai(set('aaa', 5))) - 1;
+  });
+  assert.equal(valueOf(env, 2), 5);
+  await env.generate('regenerate', async () => {
+    env.chat[2] = ai('命令插入的消息');
+    await env.emit('MESSAGE_RECEIVED', 2, 'command');
+    return env.chat.push(ai(set('aaa', 6))) - 1;
+  });
+  assert.equal(valueOf(env, 3), 6);
+});
+
+test('清除成功后切换候选，不会按旧声明把 ID 算回来', async () => {
+  const floor = swipedFloor([`甲${set('aaa', 3)}`, `乙${set('aaa', 4)}`], [3, 4]);
+  const env = await setup({ chat: [user('你好'), floor] });
+  env.books = { 书: [] };
+  assert.deepEqual(await env.runtime.clearStoredIds(['aaa'], env.runtime.currentChatKey()), { changed: 2, saved: true });
+  floor.swipe_id = 1;
+  floor.message = floor.swipes[1];
+  await env.emit('MESSAGE_SWIPED', 1);
+  assert.equal(variablesOf(env.chat[1]).aaa, undefined);
+});
+
+test('删去部分基线块时，仍在正文中的基线块不再执行', async () => {
+  const hideH = text => text.replace(/<gvu:aaa>[^]*?"H"[^]*?<\/gvu:aaa>/, '');
+  const env = await setup({ chat: [user('你好'), settledFloor(`${push('aaa', 'H')}${push('aaa', 'A')}${push('aaa', 'B')}`, { x: 1, 列表: ['H', 'A', 'B'] })], regex: hideH });
+  await env.generate('continue', () => {
+    env.chat[1].message = `${push('aaa', 'A')}${push('aaa', 'B')}接着写。`;
+    return 1;
+  });
+  assert.deepEqual(listOf(env, 1), ['H', 'A', 'B']);
+  env.chat[1].message = `${push('aaa', 'B')}接着写。`;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.deepEqual(listOf(env, 1), ['H', 'A', 'B']);
+});
+
+test('旧版登记没有出错标记：去掉非法外层后按正文重算', async () => {
+  const inner = set('aaa', 9);
+  const floor = settledFloor(`<gvu:aaa>${inner}</gvu:aaa>`, { x: 1, 列表: [] });
+  floor.variables.gvu.aaa.已结算 = [extractBlocks(inner)[0].fingerprint];
+  const env = await setup({ chat: [user('你好'), floor] });
+  env.chat[1].message = inner;
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.equal(valueOf(env, 1), 9);
+});
+
+test('本轮因同名键跳过的 ID，之后对该楼续写也不结算', async () => {
+  const foreign = { role: 'assistant', message: '回复', variables: { aaa: { 其他扩展: true } } };
+  const env = await setup({ chat: [user('你好'), foreign] });
+  await env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    return env.chat.push(ai(set('aaa', 9))) - 1;
+  });
+  await env.generate('continue', () => {
+    env.chat[3].message = `${set('aaa', 9)}接着写。`;
+    return 3;
+  });
+  assert.equal(variablesOf(env.chat[3]).aaa, undefined);
+  assert.doesNotMatch(env.injected ?? '', /GVU · aaa/);
+});

@@ -210,6 +210,11 @@ test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示�
   const cut = extractBlocks(`<gvu:aaa><analysis>例如 <gvu:aaa>${patch(6)}</gvu:aaa>`);
   assert.equal(cut.every(block => block.error), true, '外层块和分析段都未闭合时，其中的示例块不执行');
   assert.equal(extractBlocks(`提到 <gvu:aaa> 标签。<gvu:aaa>${patch(7)}</gvu:aaa>`)[0].operations[0].value, 7);
+  const chained = extractBlocks(`<gvu:aaa><gvu:bbb></gvu:aaa><gvu:ccc>${patch(8)}</gvu:bbb></gvu:ccc>`);
+  assert.equal(chained.every(block => block.error), true, '链式交叉中留下的落单结束标签也算交叉');
+  const afterCut = extractBlocks(`<gvu:aaa><analysis>文字</gvu:aaa><gvu:ccc>${patch(9)}</gvu:ccc>`);
+  assert.match(afterCut[0].error, /未闭合/);
+  assert.equal(afterCut[1].operations[0].value, 9, '分析段未闭合的块结束后，其后的独立块照常执行');
   const sameId = extractBlocks(`<gvu:aaa>${patch(1)}<gvu:aaa>${patch(2)}</gvu:aaa>${patch(3)}</gvu:aaa>`);
   assert.equal(sameId.every(block => block.error), true, '同 ID 嵌套时内层也不执行');
   assert.match(extractBlocks(`<gvu:aaa><analysis>示例 ${patch(4)}</gvu:aaa>`)[0].error, /未闭合/);

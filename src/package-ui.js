@@ -278,9 +278,9 @@ function recordSafely(plan, packageName, mutate) {
   }
 }
 
+/** 按实际文件名核对：名称归一后相同的另一本书（如 Café 与 Cafe）不算存在，读取不存在的书会得到空书。 */
 async function bookOnServer(name) {
-  const listed = (await serverWorldNames()).some(existing => nameKey(existing) === nameKey(name));
-  return listed ? readBook(name) : null;
+  return (await serverWorldNames()).includes(name) ? readBook(name) : null;
 }
 
 /**
@@ -387,12 +387,13 @@ async function writeRegexGroup(pkg, plan, items, location) {
   if (writing.length === 0) return;
   let writeError = null;
   try {
-    await writeRegexes(location, scripts);
+    // 交给宿主的是副本：全局正则数组会被页面原地修改，核对用的期望值不能随之变化
+    await writeRegexes(location, structuredClone(scripts));
   } catch (error) {
     // 回执丢失时服务器可能已经写入，交给下面的读回判断
     writeError = error;
   }
-  plan.regexWritten = scripts;
+  plan.regexWritten = structuredClone(scripts);
   let saved;
   try {
     saved = await waitForSavedRegexes(location, scripts);
@@ -400,14 +401,11 @@ async function writeRegexGroup(pkg, plan, items, location) {
     for (const [item] of writing) mark(item, '未确认', error.message);
     return;
   }
-  if (writeError && sameJson(saved, before)) {
-    for (const [item] of writing) mark(item, '未写入', writeError.message);
-    return;
-  }
   // 整组比较：其他正则被改动或顺序变化时，所有项目都标为未确认
   const othersIntact = sameJson(saved, scripts);
   for (const [item, expected] of writing) {
     if (othersIntact && saved.some(script => sameJson(script, expected))) confirmRegex(pkg, plan, item);
+    else if (writeError && sameJson(saved, before)) mark(item, '未写入', writeError.message);
     else mark(item, '未确认', '目标位置的正则与预期不一致');
   }
 }
@@ -799,31 +797,34 @@ function renderImport(view) {
     );
   }
 
+  /** 读取并校验包文件；从选择文件起就分配序号，先选的大文件读完时不会盖过后选的包。 */
   async function load(file) {
+    const seq = ++previewSeq;
+    const fail = errors => seq === previewSeq && showPicker(true, errors);
     if (file.size > MAX_PACKAGE_BYTES) {
-      showPicker(true, [`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB，不是正常大小的 GVU 包`]);
+      fail([`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB，不是正常大小的 GVU 包`]);
       return;
     }
     let text;
     try {
       text = await file.text();
     } catch (error) {
-      showPicker(true, [`读取文件失败：${error.message}`]);
+      fail([`读取文件失败：${error.message}`]);
       return;
     }
     let raw;
     try {
       raw = JSON.parse(text);
     } catch (error) {
-      showPicker(true, [`文件不是合法的 JSON：${error.message}`]);
+      fail([`文件不是合法的 JSON：${error.message}`]);
       return;
     }
     const validation = validatePackage(raw);
     if (!validation.ok) {
-      showPicker(true, validation.errors);
+      fail(validation.errors);
       return;
     }
-    if (await preview(validation.pkg, validation.pkg.正则.length > 0 ? currentLocations().全局 : null)) showReview(true, null);
+    if (await preview(validation.pkg, validation.pkg.正则.length > 0 ? currentLocations().全局 : null, seq)) showReview(true, null);
   }
 
   /**
@@ -831,18 +832,14 @@ function renderImport(view) {
    * 界面上不会出现标题是一个包、内容是另一个包的组合。期间又发起了新的预览时作废。
    * @returns {Promise<boolean>} 是否已采用
    */
-  async function preview(nextPkg, nextLocation) {
-    const seq = ++previewSeq;
+  async function preview(nextPkg, nextLocation, seq = ++previewSeq) {
     const nextBooks = planBooks(nextPkg, await serverWorldNames());
     // 覆盖时以预览时的内容为准：之后在别处改过的书不会被当作获准覆盖的原版
     for (const item of nextBooks.filter(book => book.existing)) item.基线 = await readBook(item.existing);
     const baseline = nextLocation ? await loadRegexes(nextLocation) : [];
+    const nextRegexes = planRegexes(nextPkg, baseline);
     if (seq !== previewSeq) return false;
-    pkg = nextPkg;
-    location = nextLocation;
-    bookItems = nextBooks;
-    regexBaseline = baseline;
-    regexItems = planRegexes(nextPkg, baseline);
+    [pkg, location, bookItems, regexBaseline, regexItems] = [nextPkg, nextLocation, nextBooks, baseline, nextRegexes];
     return true;
   }
 
@@ -887,14 +884,15 @@ function renderImport(view) {
             Object.keys(locations).find(key => locations[key] && sameJson(locations[key], location)) ?? '全局',
             guarded('选择位置', async key => {
               // 读完目标再切换，读取期间不能导入；连续切换时只认最后一次
+              const seq = ++previewSeq;
               const startButton = view.foot.find('.gvu-btn.is-primary').prop('disabled', true);
               const bookChoices = new Map(bookItems.map(item => [item.原名, item.choice]));
               let adopted;
               try {
-                adopted = await preview(pkg, locations[key]);
+                adopted = await preview(pkg, locations[key], seq);
               } catch (error) {
-                // 回到上一份完整的预览，选中的位置也随之复原
-                showReview(false, null);
+                // 回到上一份完整的预览，选中的位置也随之复原；已有更新的操作时不动界面
+                if (seq === previewSeq) showReview(false, null);
                 throw error;
               }
               if (!adopted) return;
@@ -1046,12 +1044,14 @@ function renderImport(view) {
     previewSeq += 1;
     view.body.find('button, input').prop('disabled', true);
     start.prop('disabled', true);
-    const [plan, frozenPkg, frozenLocation] = [toPlan(bookItems, regexItems, regexBaseline), pkg, location];
+    const [frozenPkg, frozenLocation] = [pkg, location];
+    let plan = null;
     try {
+      plan = toPlan(bookItems, regexItems, regexBaseline);
       await writeConfirmed(start, plan, frozenPkg, frozenLocation);
     } catch (error) {
       // 恢复可操作的界面：尚未开始写入时回到预览，否则显示结果以便重试
-      if (plan.started) showResult(plan, frozenPkg, frozenLocation);
+      if (plan?.started) showResult(plan, frozenPkg, frozenLocation);
       else showReview(false, null);
       throw error;
     } finally {
@@ -1148,7 +1148,11 @@ async function existingRegexIds(location) {
 }
 
 async function renderRecords(view) {
-  const bookNames = new Set(st().getWorldInfoNames());
+  // 页面名单刷新失败时不会报错，以服务器为准；读不到时不判断世界书是否还在
+  const bookNames = await serverWorldNames().then(
+    names => new Set(names),
+    () => null,
+  );
   const records = Object.entries(readIndex()).sort(([, a], [, b]) => String(b.时间).localeCompare(String(a.时间)));
   if (records.length === 0) {
     view.body.append(h('div', { class: 'gvu-empty', style: 'padding: 72px 12px' }, icon('box-open'), '尚未导入 GVU 包'));
@@ -1180,7 +1184,7 @@ async function renderRecords(view) {
           h('span', { class: 'gvu-record-time' }, formatTime(record.时间)),
         ),
         books.map(book => {
-          const exists = bookNames.has(book.名称);
+          const exists = bookNames === null || bookNames.has(book.名称);
           return h(
             'div',
             { class: 'gvu-record-line' },

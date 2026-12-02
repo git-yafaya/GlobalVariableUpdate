@@ -10,7 +10,7 @@ function nativeWorldbook(content = STRUCTURE) {
 }
 
 function nativeRegex(name, extra = {}) {
-  return { id: 'x', scriptName: name, findRegex: '/<gvu:demo>[\\s\\S]*?<\\/gvu:demo>/g', replaceString: '', placement: [2], ...extra };
+  return { id: 'x', scriptName: name, findRegex: '/<gvu:demo>(?:(?!<gvu:demo>)[\\s\\S])*?<\\/gvu:demo>/g', replaceString: '', placement: [2], ...extra };
 }
 
 function demoPackage() {

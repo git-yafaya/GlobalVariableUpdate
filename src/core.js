@@ -424,6 +424,14 @@ function escapeSegment(segment) {
   return segment.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
+/**
+ * 注入给模型的名称与数据须原样到达：SillyTavern 会对注入内容展开宏（{{…}} 及 <user> 等旧式标记），
+ * 提示词模板扩展还可能执行 <% %>。改用 JSON 的 Unicode 转义，宏与模板都识别不到；模型照抄进补丁时，JSON 解析后仍是原字符。
+ */
+export function literal(text) {
+  return text.replace(/</g, '\\u003c').replace(/\{\{/g, '\\u007b\\u007b');
+}
+
 /** 逐行列出结构：每个叶的路径与类型，动态枝以 * 表示。 */
 export function renderStructure(node, prefix = '') {
   if (node.kind === 'leaf') return [`${prefix}: ${node.source}`];
@@ -465,9 +473,9 @@ export function renderPrompt(items) {
     const lines = [
       `[GVU · ${decl.id}]${decl.analysis ? '（需要分析）' : ''}`,
       '结构：',
-      ...renderStructure(decl.schema),
+      ...renderStructure(decl.schema).map(literal),
       '当前数据：',
-      ...renderData(decl.schema, data),
+      ...renderData(decl.schema, data).map(literal),
     ];
     if (completion) lines.push(`[GVU · ${decl.id} · 补全]`, completion.trim());
     return lines.join('\n');

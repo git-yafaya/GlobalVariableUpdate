@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyPatch,
+  literal,
   conformData,
   extractBlocks,
   matchEntryComment,
@@ -214,4 +215,14 @@ test('内容相同的块再次出现时照常结算', () => {
   assert.deepEqual(second.data.动态枝B.甲.叶3, ['签到', '签到']);
   const again = settleBlocks(decl, second.data, extractBlocks(`${block}\n${block}`), second.prints);
   assert.equal(again.applied, 0, '同一正文重复处理不再追加');
+});
+
+test('注入的名称与数据不含宏和模板标记，JSON 解析后还原', () => {
+  const decl = demoDecl();
+  const data = { ...decl.defaultData, 枝A: { 叶1: 50, 叶2: '<user>{{char}}' } };
+  const prompt = renderPrompt([{ decl, data, completion: null }]);
+  const dataPart = prompt.slice(prompt.indexOf('当前数据：'));
+  assert.doesNotMatch(dataPart, /<|\{\{/);
+  assert.equal(JSON.parse(literal(JSON.stringify('<% x %>{{setvar::a::1}}'))), '<% x %>{{setvar::a::1}}');
+  assert.deepEqual(renderData(decl.schema, data)[1], '/枝A/叶2: "<user>{{char}}"', '回复下方的显示不转义');
 });

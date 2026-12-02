@@ -725,3 +725,74 @@ test('换聊天后扫描世界书期间的编辑：扫描完成后补核对', as
   globalThis.getWorldbook = original;
   assert.equal(valueOf(env, 1), 9);
 });
+
+test('取消编辑（正文没变）不算编辑：删除候选后，另一个候选不因此继承已删除候选的数据', async () => {
+  const a = settledFloor('甲', { x: 7, 列表: [] });
+  Object.assign(a.variables.gvu.aaa, { 基线: { x: 7, 列表: [] }, 基线块: [] });
+  const floor = { role: 'assistant', message: '乙', mes: '乙', swipes: ['甲', '乙'], swipe_id: 1, variables: [a.variables, {}] };
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
+  await env.emit('MESSAGE_UPDATED', 2);
+  floor.swipe_id = 0;
+  floor.message = floor.mes = '甲';
+  await env.emit('MESSAGE_SWIPED', 2);
+  assert.equal(valueOf(env, 2), 7);
+  floor.swipes.splice(0, 1);
+  floor.message = floor.mes = '乙';
+  await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 2, swipeId: 0, newSwipeId: 0 });
+  assert.equal(valueOf(env, 2), 1);
+});
+
+test('续写没有输出后用户删了块：之后另一次生成的结束事件不再用旧快照写回', async () => {
+  const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_ENDED', 3);
+  delete env.dataset.generating;
+  floor.message = '开头';
+  await env.emit('MESSAGE_UPDATED', 2);
+  assert.equal(valueOf(env, 2), 1);
+  await env.emit('GENERATION_ENDED', 3);
+  assert.equal(valueOf(env, 2), 1);
+});
+
+test('非流式续写期间用户删了块、随后请求失败：按编辑核对，之后的结束事件也不写回旧值', async () => {
+  const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
+  const env = await setup({ chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  floor.message = '开头';
+  await env.emit('MESSAGE_UPDATED', 2);
+  delete env.dataset.generating;
+  await env.emit('GENERATION_ENDED', 3);
+  assert.equal(valueOf(env, 2), 1);
+  await env.emit('GENERATION_ENDED', 3);
+  assert.equal(valueOf(env, 2), 1);
+});
+
+test('并行 quiet 生成在主生成准备注入期间结束：不作废主生成', async () => {
+  const env = await setup({ chat: [user('你好')] });
+  let release;
+  const original = globalThis.getWorldbook;
+  globalThis.getWorldbook = name => new Promise(resolve => (release = () => resolve(env.books[name])));
+  env.dataset.generating = 'true';
+  const preparing = env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  await env.emit('GENERATION_ENDED', 1);
+  release();
+  await preparing;
+  globalThis.getWorldbook = original;
+  const messageId = env.chat.push(ai(set('aaa', 9))) - 1;
+  await env.emit('MESSAGE_RECEIVED', messageId, 'normal');
+  assert.equal(valueOf(env, 1), 9);
+});
+
+test('迟到的历史楼收件不被当成本轮回复', async () => {
+  const env = await setup({ chat: [user('你好'), ai(set('aaa', 4))] });
+  await env.generate('normal', async () => {
+    env.chat.push(user('继续'));
+    env.chat.splice(1, 1);
+    await env.emit('MESSAGE_RECEIVED', 0, 'normal');
+    return env.chat.push(ai(set('aaa', 9))) - 1;
+  });
+  assert.equal(valueOf(env, 2), 9);
+});

@@ -778,6 +778,9 @@ function renderImport(view) {
   let regexBaseline = [];
   /** 预览的序号：选包、切换位置和重新确认都生成新的预览，只采用最后发起的一次 */
   let previewSeq = 0;
+  // 异步结果回来时用户可能已切到别的页
+  const generation = view.generation;
+  const isLatest = seq => seq === previewSeq && view.generation === generation;
 
   showPicker(false, null);
 
@@ -822,7 +825,7 @@ function renderImport(view) {
   /** 读取并校验包文件；从选择文件起就分配序号，先选的大文件读完时不会盖过后选的包。 */
   async function load(file) {
     const seq = ++previewSeq;
-    const fail = errors => seq === previewSeq && showPicker(true, errors);
+    const fail = errors => isLatest(seq) && showPicker(true, errors);
     if (file.size > MAX_PACKAGE_BYTES) {
       fail([`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB，不是正常大小的 GVU 包`]);
       return;
@@ -860,7 +863,7 @@ function renderImport(view) {
     for (const item of nextBooks.filter(book => book.existing)) item.基线 = await readBook(item.existing);
     const baseline = nextLocation ? await loadRegexes(nextLocation) : [];
     const nextRegexes = planRegexes(nextPkg, baseline);
-    if (seq !== previewSeq) return false;
+    if (!isLatest(seq)) return false;
     [pkg, location, bookItems, regexBaseline, regexItems] = [nextPkg, nextLocation, nextBooks, baseline, nextRegexes];
     return true;
   }
@@ -921,16 +924,18 @@ function renderImport(view) {
               // 读完目标再切换，读取期间不能导入；连续切换时只认最后一次
               const seq = ++previewSeq;
               view.foot.find('.gvu-btn.is-primary').prop('disabled', true);
-              const bookChoices = new Map(bookItems.map(item => [item.原名, item.choice]));
+              // 读取期间用户仍可改世界书的覆盖或改名，读完后按那时的选择保留
+              const shownItems = bookItems;
               let adopted;
               try {
                 adopted = await preview(pkg, locations[key], seq);
               } catch (error) {
                 // 回到上一份完整的预览，选中的位置也随之复原；已有更新的操作时不动界面
-                if (seq === previewSeq) showReview(false, null);
+                if (isLatest(seq)) showReview(false, null);
                 throw error;
               }
               if (!adopted) return;
+              const bookChoices = new Map(shownItems.map(item => [item.原名, item.choice]));
               for (const item of bookItems) if (item.rename && bookChoices.has(item.原名)) item.choice = bookChoices.get(item.原名);
               // 按最新的可选位置整页重绘：读取期间换了角色时，界面如实显示所选位置已不可用
               showReview(false, null);
@@ -1095,6 +1100,11 @@ function renderImport(view) {
   }
 
   async function writeConfirmed(start, plan, frozenPkg, frozenLocation) {
+    // 预览后换了角色等：所选位置已不可用，回到预览，界面会提示重新选择
+    if (frozenLocation && !Object.values(currentLocations()).some(value => value && sameJson(value, frozenLocation))) {
+      showReview(false, null);
+      return;
+    }
     if (await targetsChanged(plan, frozenLocation, plan.regexBaseline)) {
       const locations = currentLocations();
       const stillAvailable = !frozenLocation || Object.values(locations).some(value => value && sameJson(value, frozenLocation));

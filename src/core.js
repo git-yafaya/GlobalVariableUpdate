@@ -27,7 +27,6 @@ const TOKEN_PATTERN = /<(\/?)(?:gvu:([a-z][a-z0-9_]{0,31})|analysis)>/g;
 const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/g;
 const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
 const ANALYSIS_TAG = /<\/?analysis>/;
-const ANALYSIS_TAGS = /<(\/?)analysis>/g;
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
 
 /** 从条目注释中取出结构条目或补全条目的 ID；不是 GVU 条目时返回 null。 */
@@ -370,18 +369,6 @@ const OPEN_ANALYSIS_ERROR = '<analysis> 未闭合，已忽略';
 const IN_OPEN_ANALYSIS_ERROR = '位于未闭合的 <analysis> 中，已忽略';
 const BLOCK_TAG = /<\/?gvu:[a-z][a-z0-9_]{0,31}>/;
 
-/** 从 from 起，之后的分析标签能否闭合当前未闭合的 open 个分析段：后来新开的分析段先与自己的结束标签配对。 */
-function analysesCloseLater(source, from, open) {
-  let remaining = open;
-  let opened = 0;
-  for (const match of source.slice(from).matchAll(ANALYSIS_TAGS)) {
-    if (match[1] !== '/') opened += 1;
-    else if (opened > 0) opened -= 1;
-    else if (--remaining === 0) return true;
-  }
-  return false;
-}
-
 /** 块及其内部的全部块，按出现顺序。 */
 const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block.nested)]);
 
@@ -416,7 +403,7 @@ function readBlock(source, block) {
  * - 块内还有别的块标签（嵌套或交叉）时，无法判断补丁属于哪个根，涉及的块全部忽略；
  *   交叉进来的开始标签仍留着配对，之后闭合时它和其中的块同样忽略；
  * - 结束标签不跨出未闭合的分析段，分析段中完整的块只是举例，不结算；
- *   分析段之后还有足够的 </analysis> 时，段中提到的结束标签只是文字；
+ *   之后还有同 ID 的结束标签时，分析段中提到的结束标签只是文字（无法判断归属的示例块一律不执行）；
  * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块。
  * @returns {{id: string, fingerprint: string, start: number, end: number, operations: any, error: string | null}[]}
  */
@@ -437,9 +424,9 @@ export function extractBlocks(text) {
     let index = stack.findLastIndex((element, position) => position >= floor && element.id === token.id);
     let cut = false;
     if (index < 0 && token.id !== null) {
-      // 分析段中没有对应的开始标签：分析段直接属于同 ID 的块、且之后没有足够的 </analysis> 时，这是该块的结束标签，分析段没写完
+      // 分析段中没有对应的开始标签：分析段直接属于同 ID 的块、且之后再没有这个结束标签时，这是该块的结束标签，分析段没写完
       const owner = stack.slice(0, floor).findLastIndex(element => element.id !== null);
-      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null) && !analysesCloseLater(source, token.end, floor - owner - 1)) {
+      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null) && !source.includes(`</gvu:${token.id}>`, token.end)) {
         index = owner;
         cut = true;
       }

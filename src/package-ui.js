@@ -432,6 +432,8 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
   for (const [item, expected] of writing) {
     if (othersIntact && saved.some(script => sameJson(script, expected))) confirmRegex(pkg, plan, item);
     else if (writeError && sameJson(saved, before)) mark(item, '未写入', writeError.message);
+    // SillyTavern 保存角色字段遇到错误响应时不抛错，全局设置又是延时保存：服务器上没有变化时可能尚未保存或保存失败
+    else if (sameJson(saved, before)) mark(item, '未确认', '服务器上的正则还没有变化，保存可能失败或尚未完成，请稍后重试');
     else mark(item, '未确认', '目标位置的正则与预期不一致');
   }
 }
@@ -808,16 +810,13 @@ function renderImport(view) {
           guarded('选择文件', choose)();
         }
       })
-      // SillyTavern 在 body 上监听拖放，把拖入的文件当作角色卡导入：不能让事件冒泡上去
       .on('dragover', event => {
         event.preventDefault();
-        event.stopPropagation();
         drop.addClass('is-over');
       })
       .on('dragleave drop', () => drop.removeClass('is-over'))
       .on('drop', event => {
         event.preventDefault();
-        event.stopPropagation();
         const file = event.originalEvent.dataTransfer?.files?.[0];
         if (file) guarded('读取文件', load)(file);
       });
@@ -1510,6 +1509,11 @@ function openPanel() {
   const overlay = h('div', { class: 'gvu-overlay' }, panel);
   overlay.on('mousedown', event => {
     if (event.target === overlay[0]) close();
+  });
+  // SillyTavern 在 body 上监听拖放，把拖入的文件当作角色卡导入：面板打开时拖到任何位置都不能传上去
+  overlay.on('dragover drop', event => {
+    event.preventDefault();
+    event.stopPropagation();
   });
   const onKey = event => {
     if (event.key !== 'Escape') return;

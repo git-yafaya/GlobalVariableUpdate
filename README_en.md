@@ -23,7 +23,7 @@ The build output is `dist/gvu.js`. Paste its entire content into a new Tavern He
 
 ## Writing worldbooks
 
-See the [author protocol](作者协议.md) (Chinese). Design and runtime details are in the [design draft](设计草稿.md) (Chinese).
+See the [author protocol](docs/作者协议.md) (Chinese). Design and runtime details are in the [design draft](docs/设计草稿.md) (Chinese).
 
 ## License
 

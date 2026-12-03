@@ -83,9 +83,12 @@ async function writeRegexes(location, scripts) {
     await presetManager.writePresetExtensionField({ name: location.目标, path: 'regex_scripts', value: scripts });
     return;
   }
-  const index = ctx.characters.findIndex(character => character.avatar === location.avatar);
+  // 用主页面的 SillyTavern：酒馆助手的同名函数先改内存再保存，且内存中已是该值时直接返回，
+  // 上次保存失败后内存已是新值，重试便不会写到服务器；主页面的版本每次都只合并这一个字段（2026-12-03 实测）
+  const host = parentWindow.SillyTavern.getContext();
+  const index = host.characters.findIndex(character => character.avatar === location.avatar);
   if (index < 0) throw new Error(`找不到角色“${location.目标}”`);
-  await ctx.writeExtensionField(index, 'regex_scripts', scripts);
+  await host.writeExtensionField(index, 'regex_scripts', scripts);
 }
 
 async function postJson(url, body) {
@@ -805,13 +808,16 @@ function renderImport(view) {
           guarded('选择文件', choose)();
         }
       })
+      // SillyTavern 在 body 上监听拖放，把拖入的文件当作角色卡导入：不能让事件冒泡上去
       .on('dragover', event => {
         event.preventDefault();
+        event.stopPropagation();
         drop.addClass('is-over');
       })
       .on('dragleave drop', () => drop.removeClass('is-over'))
       .on('drop', event => {
         event.preventDefault();
+        event.stopPropagation();
         const file = event.originalEvent.dataTransfer?.files?.[0];
         if (file) guarded('读取文件', load)(file);
       });

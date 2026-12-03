@@ -474,7 +474,7 @@ function ensureFloorConsistent(messageId) {
     if (!isAssistantFloor(messageId) || state.decls.size === 0 || state.declsChat !== currentChatKey()) return false;
     const variables = readFloorVariables(messageId);
     const due = new Map(
-      [...state.decls].filter(([id]) => !isForeignAt(messageId, id) && findParentRecord(id, messageId)),
+      [...state.decls].filter(([id]) => !isForeignAt(messageId, id) && (findParentRecord(id, messageId) || hasBlocksThrough(id, messageId))),
     );
     if (due.size === 0) return false;
     const before = Object.fromEntries([...due.keys()].map(id => [id, JSON.stringify(variables[id])]));
@@ -482,6 +482,15 @@ function ensureFloorConsistent(messageId) {
     const after = readFloorVariables(messageId);
     return [...due.keys()].some(id => JSON.stringify(after[id]) !== before[id]);
   });
+}
+
+/** 本楼及之前的 AI 楼层正文中有该 ID 的更新块：之前楼层的数据被清除后，重算这些楼层时按正文重建（设计草稿第十一节）；挂载之前的楼层没有它的块，不补算。 */
+function hasBlocksThrough(id, floor) {
+  for (let index = floor; index >= 0; index -= 1) {
+    const message = isAssistantFloor(index);
+    if (message && extractBlocks(message.message).some(block => block.id === id)) return true;
+  }
+  return false;
 }
 
 /** 历史楼层被改后，后续楼层的数据仍基于旧值；第一版只提示，不自动重算后续楼层。 */

@@ -772,6 +772,36 @@ test('清除旧楼层：只留最近两个有数据的楼层，之后需要旧�
   assert.equal(valueOf(env, 1), 3);
 });
 
+test('清除旧楼层后切换旧楼层的候选：按正文从初始变量重建', async () => {
+  const old = swipedFloor([`甲${set('aaa', 3)}`, `乙${set('aaa', 4)}`], [3, 4]);
+  const env = await setup({
+    chat: [
+      user('一'),
+      old,
+      user('二'),
+      slotted(settledFloor(`丙${push('aaa', 'b')}`, { x: 3, 列表: ['b'] })),
+      user('三'),
+      slotted(settledFloor('丁', { x: 3, 列表: ['b'] })),
+    ],
+  });
+  await env.runtime.clearOldFloors();
+  assert.equal(variablesOf(old).aaa, undefined);
+  old.swipe_id = 1;
+  old.message = old.swipes[1];
+  await env.emit('MESSAGE_SWIPED', 1);
+  assert.equal(valueOf(env, 1), 4);
+});
+
+test('挂载之前的楼层没有该 ID 的块：切换候选时不补算', async () => {
+  const before = swipedFloor(['甲', '乙'], [0, 0]);
+  before.variables = [{}, {}];
+  const env = await setup({ chat: [before, user('一'), slotted(settledFloor(`丙${set('aaa', 3)}`, { x: 3, 列表: [] }))] });
+  before.swipe_id = 1;
+  before.message = before.swipes[1];
+  await env.emit('MESSAGE_SWIPED', 0);
+  assert.equal(variablesOf(before).aaa, undefined);
+});
+
 test('重新读取初始变量：初始化还没有数据的 ID，已有的不动', async () => {
   const env = await setup({ ids: [], chat: [ai('开场白')] });
   env.books = { 书: entriesOf('aaa') };

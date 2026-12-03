@@ -290,7 +290,8 @@ function initializeMissing(decls, floor) {
 /** 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>）。 */
 function placeStatusPlaceholders(messageId) {
   const message = isAssistantFloor(messageId);
-  if (!message) return;
+  // 新建 swipe 时切换事件早于生成，此时正文为空：不往空候选里补占位符
+  if (!message || stripStatusPlaceholders(message.message).trim() === '') return;
   const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
   setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' }).catch(error =>

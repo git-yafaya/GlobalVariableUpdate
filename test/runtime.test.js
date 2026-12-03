@@ -842,3 +842,14 @@ test('作者配了对模型隐藏占位符的正则：续写写回的正文不�
   assert.equal(valueOf(env, 1), 7);
   assert.deepEqual(listOf(env, 1), ['续']);
 });
+
+test('新建 swipe 的切换事件早于生成：空候选按上一版重算，但不补占位符', async () => {
+  const floor = swipedFloor([`甲${set('aaa', 8)}`], [8]);
+  const env = await setup({ chat: [origin(), floor] });
+  floor.swipes.push('');
+  floor.swipe_id = 1;
+  floor.message = '';
+  await env.emit('MESSAGE_SWIPED', 1);
+  assert.equal(floor.message, '');
+  assert.equal(valueOf(env, 1), 1);
+});

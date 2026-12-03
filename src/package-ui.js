@@ -1491,3 +1491,16 @@ function openPanel() {
 
 replaceScriptButtons([{ name: BUTTON_NAME, visible: true }]);
 eventOn(getButtonEvent(BUTTON_NAME), guarded('GVU 包', openPanel));
+
+// 魔法棒菜单入口：脚本按钮栏可能被其他脚本隐藏，这里再放一个
+const WAND_ITEM_ID = 'gvu-wand-item';
+$(`#${WAND_ITEM_ID}`, parentDocument).remove();
+$('#extensionsMenu', parentDocument).append(
+  h(
+    'div',
+    { id: WAND_ITEM_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0', role: 'listitem', onclick: guarded('GVU 包', openPanel) },
+    h('div', { class: 'fa-fw fa-solid fa-globe extensionsMenuExtensionButton' }),
+    h('span', {}, BUTTON_NAME),
+  ),
+);
+$(window).on('pagehide', () => $(`#${WAND_ITEM_ID}`, parentDocument).remove());

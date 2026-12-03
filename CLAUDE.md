@@ -1,8 +1,8 @@
 # GlobalVarUpdate（GVU）· 接手说明
 
-GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助手脚本，让全局世界书（非角色卡世界书）维护自己的楼层变量，与角色卡内的 MVU 互不冲突。整体对标 MVU（MagVarUpdate）。独立项目，2026-12-02 从角色卡项目 `png` 迁出，和它没有依赖关系。
+GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助手脚本，让全局世界书（非角色卡世界书）维护自己的楼层变量，与角色卡内的 MVU 互不冲突。整体对标 MVU（MagVarUpdate）。
 
-接手只需读本文件；细节按需查 `docs/`。
+接手只需读本文件；细节按需查 `docs/`。本地有 `CLAUDE.local.md` 时一并读（本机环境和用户许可，不提交）。
 
 ## 文档
 
@@ -29,9 +29,7 @@ npm run build
 node dev-server.mjs   # 在 127.0.0.1:8765 提供 dist/，供酒馆开发脚本加载
 ```
 
-- 本地酒馆：`本地 SillyTavern 目录`，端口 8000。`.claude/launch.json` 里有 `sillytavern` 和 `gvu-dist` 两项。
-- 酒馆助手中的全局脚本“GVU（开发）”内容为 ``await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);``。改完代码后先 build，再关闭并重新启用该脚本，即可加载新版本。
-- 用户允许随意调用本地酒馆（有备份）；需要真实生成正文时先问用户。
+- 开发调试：在酒馆助手中建一个全局脚本，内容为 ``await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);``。改完代码后先 build，再关闭并重新启用该脚本，即可加载新版本。
 
 ## 当前格式（对标 MVU，用户 2026-12-03 确定）
 
@@ -59,4 +57,4 @@ node dev-server.mjs   # 在 127.0.0.1:8765 提供 dist/，供酒馆开发脚本�
 - 公开仓库、推送、CDN 发布都要用户点头。
 - `docs/` 下的两份文档面向他人：按书面标准写，不用口语，用全角标点。
 - 说明文字（README、协议、草稿等）的标题和首次提及写全称 GlobalVarUpdate（简称 GVU），之后可用简称。英文全称照 MVU 的 MagVarUpdate 拼法，不用旧名 Global-worldbook Variable Update（用户 2026-12-03）。
-- 不往 png 项目的 `交谈和记录/` 写 GVU 的事（用户 2026-12-02）。
+- 本机路径、用户许可、私人项目等个人信息写在 `CLAUDE.local.md`，不写进会提交的文件。

@@ -7,3 +7,7 @@ dist/
 
 # 进度记录只留本地
 记录.md
+
+# 本机专用，不提交
+CLAUDE.local.md
+.claude/launch.json

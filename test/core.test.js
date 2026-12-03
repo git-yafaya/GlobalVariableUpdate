@@ -8,11 +8,14 @@ import {
   literal,
   conformData,
   extractBlocks,
+  fingerprint,
   matchEntryComment,
   parseStructureEntry,
   renderData,
   renderPrompt,
   settleBlocks,
+  stripStatusPlaceholders,
+  withStatusPlaceholders,
 } from '../src/core.js';
 
 // 作者协议“结构条目”一节的标准示例
@@ -294,4 +297,14 @@ test('清除指定 ID：覆盖全部楼层和全部 swipe，只删已登记的�
   assert.deepEqual(chat[1].variables[0], { aaa: '其他扩展的同名键' });
   assert.deepEqual(chat[2].variables[1].gvu, { bbb: {} });
   assert.deepEqual([...countRegisteredIds(chat)], [['bbb', 2]]);
+});
+
+test('状态栏占位符补在回复末尾，续写后挪回末尾，不计入正文指纹', () => {
+  const placed = withStatusPlaceholders('正文', ['aaa', 'bbb']);
+  assert.equal(placed, '正文\n\n<GlobalStatusPlaceHolderImpl_aaa/>\n<GlobalStatusPlaceHolderImpl_bbb/>');
+  assert.equal(withStatusPlaceholders(placed, ['aaa', 'bbb']), placed, '已放好时不变');
+  assert.equal(withStatusPlaceholders(`${placed}接着写`, ['aaa']), '正文接着写\n\n<GlobalStatusPlaceHolderImpl_aaa/>', '续写落在中间的占位符挪回末尾');
+  assert.equal(withStatusPlaceholders(placed, []), '正文', '没有数据的楼层不留占位符');
+  assert.equal(fingerprint(placed), fingerprint('正文'));
+  assert.equal(stripStatusPlaceholders('正文\n\n<StatusPlaceHolderImpl/>'), '正文\n\n<StatusPlaceHolderImpl/>', 'MVU 的占位符不动');
 });

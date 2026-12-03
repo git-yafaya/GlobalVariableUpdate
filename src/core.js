@@ -358,8 +358,23 @@ export function applyPatch(schema, data, operations) {
   return { data: current, applied, rejected };
 }
 
-/** 53 位字符串散列，用作更新块和正文的指纹。 */
-export function fingerprint(text) {
+// 状态栏占位符：对标 MVU 的 <StatusPlaceHolderImpl/>，每个 ID 一个，作者用正则把自己的那个换成状态栏
+const STATUS_PLACEHOLDER = /\n*<GlobalStatusPlaceHolderImpl_[a-z][a-z0-9_]{0,31}\/>/g;
+
+export const statusPlaceholder = id => `<GlobalStatusPlaceHolderImpl_${id}/>`;
+
+/** 去掉基座补在回复中的状态栏占位符（连同补它时加的换行），它们不属于正文。 */
+export const stripStatusPlaceholders = text => text.replace(STATUS_PLACEHOLDER, '');
+
+/** 回复末尾按顺序放好各 ID 的占位符；已有的先去掉，续写后会落在中间，借此挪回末尾。 */
+export function withStatusPlaceholders(text, ids) {
+  const body = stripStatusPlaceholders(text);
+  return ids.length === 0 ? body : `${body}\n\n${ids.map(statusPlaceholder).join('\n')}`;
+}
+
+/** 53 位字符串散列，用作更新块和正文的指纹。占位符不计入，补上或挪动它不算改了正文。 */
+export function fingerprint(raw) {
+  const text = stripStatusPlaceholders(raw);
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let index = 0; index < text.length; index += 1) {
@@ -649,7 +664,7 @@ function swipeVariables(message) {
 }
 
 /** 该 swipe 的变量中已登记的 ID；只认登记键的自有属性。 */
-function registeredIdsOf(variables) {
+export function registeredIdsOf(variables) {
   const registry = variables[REGISTRY_KEY];
   // 只认合法 ID：损坏或外来的登记键（如 stat_data）不能借清除删掉其他数据
   return typeof registry === 'object' && registry !== null ? Object.keys(registry).filter(id => checkId(id) === null) : [];

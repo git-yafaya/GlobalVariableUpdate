@@ -10,6 +10,9 @@ import {
   fingerprint,
   matchEntryComment,
   parseStructureEntry,
+  registeredIdsOf,
+  stripStatusPlaceholders,
+  withStatusPlaceholders,
   renderData,
   renderPrompt,
   settleBlocks,
@@ -371,7 +374,34 @@ function initializeMissing(decls, floor) {
     { type: 'message', message_id: floor },
   );
   state.floorCache?.delete(floor);
+  // 生成前的初始化不改正文：续写会读取该楼正文，等收到回复结算时再补
+  if (text !== undefined && !isGenerating()) placeStatusPlaceholders(floor);
   return updates.map(update => update.id);
+}
+
+/** 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>）。 */
+function placeStatusPlaceholders(messageId) {
+  const message = isAssistantFloor(messageId);
+  if (!message) return;
+  const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
+  if (next === message.message) return;
+  setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' }).catch(error =>
+    console.error(`[GVU] 第 ${messageId} 楼补充状态栏占位符失败`, error),
+  );
+}
+
+/** 发送前从提示词中去掉状态栏占位符，与 MVU 清理自己的占位符相同；对话补全改消息数组，文本补全改整段提示词。 */
+function stripPlaceholdersFromChat({ chat }) {
+  for (const message of chat ?? []) {
+    if (typeof message.content === 'string') message.content = stripStatusPlaceholders(message.content);
+    else if (Array.isArray(message.content)) {
+      for (const part of message.content) if (typeof part?.text === 'string') part.text = stripStatusPlaceholders(part.text);
+    }
+  }
+}
+
+function stripPlaceholdersFromText(data) {
+  if (typeof data?.prompt === 'string') data.prompt = stripStatusPlaceholders(data.prompt);
 }
 
 function isAssistantFloor(messageId) {
@@ -685,6 +715,7 @@ function settleFloor(messageId, mode, decls, { boundary = null, snapshot = new M
     { type: 'message', message_id: messageId },
   );
   state.floorCache?.delete(messageId);
+  placeStatusPlaceholders(messageId);
   return complete;
 }
 
@@ -1160,6 +1191,8 @@ function onSwipeDeleted({ messageId, swipeId }) {
 }
 
 eventOn(tavern_events.GENERATION_AFTER_COMMANDS, guarded('生成前注入', onGenerationAfterCommands));
+eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY, stripPlaceholdersFromChat);
+eventOn(tavern_events.GENERATE_AFTER_COMBINE_PROMPTS, stripPlaceholdersFromText);
 eventOn(tavern_events.GENERATION_ENDED, guarded('生成结束', onGenerationFinished));
 eventOn(tavern_events.GENERATION_STOPPED, guarded('生成停止', onGenerationStopped));
 eventOn(tavern_events.MESSAGE_RECEIVED, guarded('结算更新块', onMessageReceived));

@@ -85,6 +85,10 @@ async function setup({ ids = ['aaa'], chat = [], regex = null } = {}) {
       else message.variables = next;
     },
     getChatMessages: id => [{ role: env.chat[id].role, message: env.chat[id].message }],
+    // 酒馆助手改写当前回复的正文；占位符补在末尾
+    setChatMessages: async updates => {
+      for (const { message_id, message } of updates) env.chat[message_id].message = message;
+    },
     injectPrompts: prompts => (env.injected = prompts[0].content),
     uninjectPrompts: () => (env.injected = null),
     retrieveDisplayedMessage: () => ({ length: 0 }),
@@ -923,4 +927,35 @@ test('重新读取初始变量：初始化还没有数据的 ID，已有的不�
   const second = await env.runtime.reloadInitialData();
   assert.deepEqual(second.initialized, ['bbb']);
   assert.equal(variablesOf(env.chat[2]).aaa, undefined, '已有数据的 ID 不另写');
+});
+
+test('状态栏占位符：结算后补在回复末尾，续写后挪回末尾，发送前从提示词中去掉', async () => {
+  const placeholder = '\n\n<GlobalStatusPlaceHolderImpl_aaa/>';
+  const env = await setup({ chat: [user('你好'), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  await env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    return env.chat.push(ai(`正文${set('aaa', 8)}`)) - 1;
+  });
+  assert.equal(env.chat[3].message, `正文${set('aaa', 8)}${placeholder}`);
+  await env.generate('continue', () => {
+    env.chat[3].message += `续写${push('aaa', '续')}`;
+    return 3;
+  });
+  assert.equal(env.chat[3].message, `正文${set('aaa', 8)}续写${push('aaa', '续')}${placeholder}`);
+  assert.equal(valueOf(env, 3), 8);
+  assert.deepEqual(listOf(env, 3), ['续'], '占位符不影响续写的结算');
+  await env.emit('MESSAGE_UPDATED', 3);
+  assert.deepEqual(listOf(env, 3), ['续'], '补占位符不算编辑');
+  const chat = [{ role: 'assistant', content: env.chat[3].message }];
+  await env.emit('CHAT_COMPLETION_PROMPT_READY', { chat, dryRun: false });
+  assert.doesNotMatch(chat[0].content, /PlaceHolder/);
+  const combined = { prompt: env.chat[3].message };
+  await env.emit('GENERATE_AFTER_COMBINE_PROMPTS', combined);
+  assert.doesNotMatch(combined.prompt, /PlaceHolder/);
+});
+
+test('打开聊天时初始化开场白楼层，同时补上状态栏占位符', async () => {
+  const env = await setup({ chat: [ai('开场白')] });
+  assert.equal(valueOf(env, 0), 1);
+  assert.equal(env.chat[0].message, '开场白\n\n<GlobalStatusPlaceHolderImpl_aaa/>');
 });

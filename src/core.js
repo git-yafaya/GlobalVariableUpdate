@@ -29,7 +29,7 @@ const TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|anal
 const PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/g;
 const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
 const ANALYSIS_TAG = /<\/?analysis>/;
-const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
+const SUPPORTED_OPS = new Set(['add', 'replace', 'remove', 'move']);
 
 /** 从条目注释中取出结构、初始变量或补全条目的种类和 ID；不是 GVU 条目时返回 null。 */
 export function matchEntryComment(comment) {
@@ -296,7 +296,24 @@ function resolvePath(schema, segments) {
   return { node, parentKind, arrayLeaf };
 }
 
-function checkOperation(schema, operation) {
+const isRemovable = target => target.parentKind === 'dynamic' || target.parentKind === 'array';
+
+/** 校验一条写入值的指令（add、replace，或 move 的落点）。 */
+function checkWrite(target, op, path, value) {
+  if (target.node.kind === 'element') {
+    if (typeof value !== 'string') return { error: '数组元素应为字符串' };
+    return { steps: [{ op, path, value }], arrayLeaf: target.arrayLeaf };
+  }
+  const normalized = normalizeValue(target.node, value, path);
+  if (!normalized.ok) return { error: normalized.error };
+  return { steps: [{ op, path, value: normalized.value }] };
+}
+
+/**
+ * 校验一条指令，返回要依次执行的步骤。move 拆成“删除原处 + 按目标结构添加”，
+ * 挪过去的值按落点的结构重新校验，与 add 的规则一致。
+ */
+function checkOperation(schema, operation, data) {
   if (!isPlainObject(operation)) return { error: '指令应为对象' };
   if (!SUPPORTED_OPS.has(operation.op)) return { error: `不支持的操作“${operation.op}”` };
   if (typeof operation.path !== 'string' || !operation.path.startsWith('/')) return { error: '路径应以 / 开头' };
@@ -304,17 +321,25 @@ function checkOperation(schema, operation) {
   const target = resolvePath(schema, segments);
   if (target.error) return { error: target.error };
   if (operation.op === 'remove') {
-    if (target.parentKind !== 'dynamic' && target.parentKind !== 'array') return { error: '固定枝和固定叶不能删除' };
-    return { operation: { op: 'remove', path: operation.path }, segments };
+    if (!isRemovable(target)) return { error: '固定枝和固定叶不能删除' };
+    return { steps: [{ op: 'remove', path: operation.path }], segments, operation: { op: 'remove', path: operation.path } };
+  }
+  if (operation.op === 'move') {
+    if (typeof operation.from !== 'string' || !operation.from.startsWith('/')) return { error: 'from 应以 / 开头' };
+    const fromSegments = decodePointer(operation.from);
+    const source = resolvePath(schema, fromSegments);
+    if (source.error) return { error: `from：${source.error}` };
+    if (!isRemovable(source)) return { error: '只能移动动态枝的成员和数组元素' };
+    const value = valueAt(data, fromSegments);
+    if (value === undefined) return { error: 'from 处没有数据' };
+    const write = checkWrite(target, 'add', operation.path, value);
+    if (write.error) return write;
+    return { ...write, steps: [{ op: 'remove', path: operation.from }, ...write.steps], segments, operation: { op: 'move', from: operation.from, path: operation.path } };
   }
   if (!('value' in operation)) return { error: '缺少 value' };
-  if (target.node.kind === 'element') {
-    if (typeof operation.value !== 'string') return { error: '数组元素应为字符串' };
-    return { operation: { op: operation.op, path: operation.path, value: operation.value }, segments, arrayLeaf: target.arrayLeaf };
-  }
-  const normalized = normalizeValue(target.node, operation.value, operation.path);
-  if (!normalized.ok) return { error: normalized.error };
-  return { operation: { op: operation.op, path: operation.path, value: normalized.value }, segments };
+  const write = checkWrite(target, operation.op, operation.path, operation.value);
+  if (write.error) return write;
+  return { ...write, segments, operation: write.steps[0] };
 }
 
 function valueAt(data, segments) {
@@ -333,14 +358,14 @@ export function applyPatch(schema, data, operations) {
   const applied = [];
   const rejected = [];
   for (const operation of operations) {
-    const checked = checkOperation(schema, operation);
+    const checked = checkOperation(schema, operation, current);
     if (checked.error) {
       rejected.push({ operation, reason: checked.error });
       continue;
     }
     let next;
     try {
-      next = jsonpatch.applyOperation(current, checked.operation, true, false).newDocument;
+      next = checked.steps.reduce((document, step) => jsonpatch.applyOperation(document, step, true, false).newDocument, current);
     } catch (error) {
       rejected.push({ operation, reason: error.message });
       continue;
@@ -631,7 +656,7 @@ const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 - 标签中的 ID 替换为实际 ID，开始和结束标签都要写。
 - 条例要求分析时，在块内 <GVUJSONPatch> 之前写 <analysis>…</analysis>，其中不要写出任何标签。
 - path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为实际名称（不能包含 . [ ]，也不能为空或 __proto__、constructor、prototype）。路径须沿用下方 JSON 字符串的转义写法。
-- 支持 add、replace、remove；向数组末尾追加使用 /路径/-；remove 只能用于 * 位置的成员和数组元素。
+- 支持 add、replace、remove、move；向数组末尾追加使用 /路径/-；remove 和 move 的 from 只能是 * 位置的成员或数组元素。move 写作 {"op":"move","from":"/原路径","path":"/新路径"}，可用于给成员改名。
 - JSON 字符串中的 < 一律写作 \\u003c。
 - GVU 的更新不得写入 <UpdateVariable> 或 <JSONPatch>。`;
 

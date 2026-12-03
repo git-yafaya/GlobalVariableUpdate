@@ -146,6 +146,26 @@ test('新建动态成员时补齐缺少的叶，删除成员与数组元素', ()
   assert.deepEqual(data.动态枝B, {});
 });
 
+test('move：改名动态枝成员、调整数组顺序，不合法时撤销且不留半截', () => {
+  const decl = demoDecl();
+  let result = applyPatch(decl.schema, decl.defaultData, [
+    { op: 'add', path: '/动态枝B/甲', value: { 叶3: ['a', 'b'], 叶4: '乙' } },
+    { op: 'move', from: '/动态枝B/甲', path: '/动态枝B/乙' },
+    { op: 'move', from: '/动态枝B/乙/叶3/0', path: '/动态枝B/乙/叶3/-' },
+  ]);
+  assert.equal(result.rejected.length, 0, JSON.stringify(result.rejected));
+  assert.deepEqual(result.data.动态枝B, { 乙: { 叶3: ['b', 'a'], 叶4: '乙' } });
+  result = applyPatch(decl.schema, result.data, [
+    { op: 'move', from: '/动态枝B/不存在', path: '/动态枝B/丙' },
+    { op: 'move', from: '/动态枝B/乙', path: '/枝A/叶2' },
+    { op: 'move', from: '/动态枝B/乙', path: '/动态枝B/乙/叶3/-' },
+    { op: 'move', from: '/枝A/叶1', path: '/动态枝B/丁' },
+    { op: 'move', path: '/动态枝B/丙' },
+  ]);
+  assert.equal(result.rejected.length, 5);
+  assert.deepEqual(result.data.动态枝B, { 乙: { 叶3: ['b', 'a'], 叶4: '乙' } }, '撤销的 move 不能只删掉原处');
+});
+
 test('数组超过最大项数时撤销追加', () => {
   const result = parseStructureEntry(JSON.stringify({ 列表: 'str[] ≤2' }), 'a1');
   const { schema, defaultData } = result.decl;

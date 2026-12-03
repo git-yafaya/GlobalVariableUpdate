@@ -1258,41 +1258,65 @@ async function renderRecords(view) {
  * 对标 MVU 的修复按钮：重新处理最新一楼、从某楼起重演、重新读取初始变量、清除旧楼层的数据。
  * 结果用提示告知；清除旧楼层在底栏确认。
  */
+// ── 维护操作：面板“数据”页和脚本按钮共用 ──
+
+const CLEAR_OLD_WARNING = '只保留最近两个有数据的楼层，更早楼层的 GVU 数据将被删除，需要时按正文重建';
+
+function notifyReplay({ floors, kept }) {
+  if (floors === 0) packageNotifier?.info('所选范围内没有 AI 回复', 'GVU');
+  else packageNotifier?.success(`已重算 ${floors} 个楼层`, 'GVU');
+  if (kept.length > 0) packageNotifier?.warning(`第 ${kept.join('、')} 楼续写前的块已被隐藏，保留原数据`, 'GVU');
+}
+
+const reprocessLatest = async () => notifyReplay(await replayFloors(lastMessageId()));
+const replayFrom = async start => notifyReplay(await replayFloors(start));
+
+async function reloadInit() {
+  const { loaded, initialized, problems } = await reloadInitialData();
+  if (loaded.length === 0 && problems.length === 0) packageNotifier?.info('当前聊天没有挂载 GVU 世界书', 'GVU');
+  else if (initialized.length > 0) packageNotifier?.success(`已初始化 ${initialized.join('、')}`, 'GVU');
+  else if (problems.length === 0) packageNotifier?.info(`${loaded.join('、')} 均已有数据`, 'GVU');
+}
+
+async function clearOld() {
+  const { changed, keptFrom } = await clearOldFloors();
+  if (keptFrom === null) packageNotifier?.info('有数据的楼层不足两个，无需清除', 'GVU');
+  else packageNotifier?.success(`已清除第 ${keptFrom} 楼之前 ${changed} 条回复的 GVU 数据`, 'GVU');
+}
+
+/** 维护操作的错误（如生成中、楼层越界）直接提示原因。 */
+const maintenance = (name, task) =>
+  guarded(name, async (...args) => {
+    try {
+      await task(...args);
+    } catch (error) {
+      packageNotifier?.error(error.message, 'GVU');
+    }
+  });
+
+/** 楼层输入框为空时从第 0 楼开始。 */
+const floorOf = text => (String(text ?? '').trim() === '' ? 0 : Number(text));
+
 function maintenanceSection(view, generation, showActions) {
   const run = (name, task) =>
-    guarded(name, async event => {
+    maintenance(name, async event => {
       const trigger = event.currentTarget;
       trigger.disabled = true;
       try {
         await task();
-      } catch (error) {
-        packageNotifier?.error(error.message, 'GVU');
       } finally {
         if (view.generation === generation) view.reload();
       }
     });
   const start = h('input', { class: 'gvu-input', type: 'number', min: '0', step: '1', placeholder: '起始楼层', 'aria-label': '起始楼层' });
-  const replayNotice = ({ floors, kept }) => {
-    if (floors === 0) packageNotifier?.info('所选范围内没有 AI 回复', 'GVU');
-    else packageNotifier?.success(`已重算 ${floors} 个楼层`, 'GVU');
-    if (kept.length > 0) packageNotifier?.warning(`第 ${kept.join('、')} 楼续写前的块已被隐藏，保留原数据`, 'GVU');
-  };
   const tool = (name, ...controls) => h('div', { class: 'gvu-tool' }, h('span', { class: 'gvu-tool-name' }, name), ...controls);
   const confirmClear = () => {
-    const go = button('确认清除', {
-      kind: 'is-danger',
-      onclick: run('清除旧楼层变量', async () => {
-        const { changed, keptFrom } = await clearOldFloors();
-        if (keptFrom === null) packageNotifier?.info('有数据的楼层不足两个，无需清除', 'GVU');
-        else packageNotifier?.success(`已清除第 ${keptFrom} 楼之前 ${changed} 条回复的 GVU 数据`, 'GVU');
-      }),
-    });
     view.foot
       .empty()
       .append(
-        h('span', { class: 'gvu-foot-info is-warn' }, '只保留最近两个有数据的楼层，更早楼层的 GVU 数据将被删除，需要时按正文重建'),
+        h('span', { class: 'gvu-foot-info is-warn' }, CLEAR_OLD_WARNING),
         button('取消', { kind: 'is-ghost', onclick: showActions }),
-        go,
+        button('确认清除', { kind: 'is-danger', onclick: run('清除旧楼层变量', clearOld) }),
       );
   };
   return section(
@@ -1300,32 +1324,13 @@ function maintenanceSection(view, generation, showActions) {
     h(
       'div',
       { class: 'gvu-tools' },
-      tool(
-        '重新处理变量',
-        button('处理', { kind: 'is-small', iconName: 'rotate-right', onclick: run('重新处理变量', async () => replayNotice(await replayFloors(lastMessageId()))) }),
-      ),
+      tool('重新处理变量', button('处理', { kind: 'is-small', iconName: 'rotate-right', onclick: run('重新处理变量', reprocessLatest) })),
       tool(
         '重演楼层',
         start,
-        button('重演', {
-          kind: 'is-small',
-          iconName: 'clock-rotate-left',
-          onclick: run('重演楼层', async () => replayNotice(await replayFloors(start.val() === '' ? 0 : Number(start.val())))),
-        }),
+        button('重演', { kind: 'is-small', iconName: 'clock-rotate-left', onclick: run('重演楼层', () => replayFrom(floorOf(start.val()))) }),
       ),
-      tool(
-        '重新读取初始变量',
-        button('读取', {
-          kind: 'is-small',
-          iconName: 'file-import',
-          onclick: run('重新读取初始变量', async () => {
-            const { loaded, initialized, problems } = await reloadInitialData();
-            if (loaded.length === 0 && problems.length === 0) packageNotifier?.info('当前聊天没有挂载 GVU 世界书', 'GVU');
-            else if (initialized.length > 0) packageNotifier?.success(`已初始化 ${initialized.join('、')}`, 'GVU');
-            else if (problems.length === 0) packageNotifier?.info(`${loaded.join('、')} 均已有数据`, 'GVU');
-          }),
-        }),
-      ),
+      tool('重新读取初始变量', button('读取', { kind: 'is-small', iconName: 'file-import', onclick: run('重新读取初始变量', reloadInit) })),
       tool('清除旧楼层变量', button('清除', { kind: 'is-small', iconName: 'broom', onclick: confirmClear })),
     ),
   );
@@ -1489,8 +1494,26 @@ function openPanel() {
   }
 }
 
-replaceScriptButtons([{ name: BUTTON_NAME, visible: true }]);
+// 维护按钮对标 MVU；名称带前缀，与 MVU 的同名按钮区分。只补缺失的按钮，保留用户在脚本设置中改过的显示开关
+const MAINTENANCE_BUTTONS = {
+  'GVU 重新处理变量': reprocessLatest,
+  'GVU 重演楼层': async () => {
+    const { callGenericPopup, POPUP_TYPE } = SillyTavern;
+    const text = await callGenericPopup('从第几楼开始重演？留空从第 0 楼开始', POPUP_TYPE.INPUT, '');
+    // 取消时返回 false 或 null
+    if (typeof text !== 'string') return;
+    await replayFrom(floorOf(text));
+  },
+  'GVU 重新读取初始变量': reloadInit,
+  'GVU 清除旧楼层变量': async () => {
+    const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = SillyTavern;
+    if ((await callGenericPopup(`${CLEAR_OLD_WARNING}。确定清除吗？`, POPUP_TYPE.CONFIRM)) !== POPUP_RESULT.AFFIRMATIVE) return;
+    await clearOld();
+  },
+};
+appendInexistentScriptButtons([BUTTON_NAME, ...Object.keys(MAINTENANCE_BUTTONS)].map(name => ({ name, visible: true })));
 eventOn(getButtonEvent(BUTTON_NAME), guarded('GVU 包', openPanel));
+for (const [name, task] of Object.entries(MAINTENANCE_BUTTONS)) eventOn(getButtonEvent(name), maintenance(name, task));
 
 // 魔法棒菜单入口：脚本按钮栏可能被其他脚本隐藏，这里再放一个
 const WAND_ITEM_ID = 'gvu-wand-item';

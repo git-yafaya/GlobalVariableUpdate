@@ -218,14 +218,16 @@ export function conformData(node, value, defaults) {
 }
 
 /**
- * 解析结构条目的 JSON。
+ * 解析结构条目：内容就是数据树的结构，ID 取自条目标题。
  * @param {string} text 条目内容
- * @param {string} commentId 条目注释中的 ID
+ * @param {string} id 条目标题中的 ID
  * @param {string | null} [initText] 同 ID 的 [GInitVar_ID] 条目内容，没有时数据从类型空值开始
  * @param {(text: string) => any} [readInit] 把初始变量文本读成数据；运行时与 MVU 一样先展开宏再按 YAML 解析
- * @returns {{ok: true, decl: {id: string, analysis: boolean, schema: object, defaultData: object}} | {ok: false, error: string}}
+ * @returns {{ok: true, decl: {id: string, schema: object, defaultData: object}} | {ok: false, error: string}}
  */
-export function parseStructureEntry(text, commentId, initText = null, readInit = JSON.parse) {
+export function parseStructureEntry(text, id, initText = null, readInit = JSON.parse) {
+  const idProblem = checkId(id);
+  if (idProblem) return { ok: false, error: idProblem };
   let raw;
   try {
     raw = JSON.parse(text);
@@ -233,21 +235,19 @@ export function parseStructureEntry(text, commentId, initText = null, readInit =
     return { ok: false, error: `结构条目不是合法的 JSON：${error.message}` };
   }
   if (!isPlainObject(raw)) return { ok: false, error: '结构条目应为 JSON 对象' };
-  if (raw.gvu !== PROTOCOL_VERSION) return { ok: false, error: `不支持的协议版本 ${raw.gvu}，当前支持 ${PROTOCOL_VERSION}` };
-  const idProblem = checkId(raw.id);
-  if (idProblem) return { ok: false, error: idProblem };
-  if (raw.id !== commentId) return { ok: false, error: `JSON 中的 id“${raw.id}”与条目注释中的“${commentId}”不一致` };
-  if (Object.hasOwn(raw, '默认')) return { ok: false, error: `初始值请写在 [GInitVar_${raw.id}] 条目中，结构条目不再使用“默认”` };
+  // 早期开发版的写法：外层包着 gvu、id、分析，结构放在“结构”中
+  if (Object.hasOwn(raw, 'gvu') && Object.hasOwn(raw, '结构')) {
+    return { ok: false, error: '结构条目只写结构本身：去掉外层的 gvu、id、分析，把“结构”中的内容直接作为条目内容' };
+  }
   let schema;
   try {
-    schema = parseNode(raw['结构'], '');
+    schema = parseNode(raw, '');
   } catch (error) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
-  if (schema.kind === 'leaf') return { ok: false, error: '根必须是枝或动态枝' };
   const initial = parseInitVar(schema, initText, readInit);
-  if (!initial.ok) return { ok: false, error: `[GInitVar_${raw.id}] 有误：${initial.error}` };
-  return { ok: true, decl: { id: raw.id, analysis: raw['分析'] === true, schema, defaultData: initial.value } };
+  if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
+  return { ok: true, decl: { id, schema, defaultData: initial.value } };
 }
 
 /** 初始变量条目：与 MVU 的 [InitVar] 相同，是一段纯数据（可包在代码块中），按结构校验，缺少的叶取类型空值。 */
@@ -609,15 +609,12 @@ const promptLine = (path, text) => `${literal(JSON.stringify(path))}: ${text}`;
 const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 以下各 ID 的数据由 GVU 维护。正文写完后，对本轮数据有变化的每个 ID，在回复末尾各输出一个更新块；数据没有变化的 ID 不输出。格式：
 <GlobalUpdateVariable_ID>
-<analysis>
-本轮哪些路径需要更新及原因
-</analysis>
 <GVUJSONPatch>
 [{"op":"replace","path":"/枝/叶","value":31}]
 </GVUJSONPatch>
 </GlobalUpdateVariable_ID>
 - 标签中的 ID 替换为实际 ID，开始和结束标签都要写。
-- 只有标注“需要分析”的 ID 输出 <analysis>，且必须写在 <GVUJSONPatch> 之前；其余 ID 省略 <analysis>。<analysis> 中不要写出任何标签。
+- 条例要求分析时，在块内 <GVUJSONPatch> 之前写 <analysis>…</analysis>，其中不要写出任何标签。
 - path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为任意名称。结构和当前数据中的路径写成 JSON 字符串，照原样用作 path 的值。
 - 支持 add、replace、remove；向数组末尾追加使用 /路径/-；remove 只能用于 * 位置的成员和数组元素。
 - JSON 字符串中的 < 一律写作 \\u003c。
@@ -630,7 +627,7 @@ const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 export function renderPrompt(items) {
   const sections = items.map(({ decl, data, completion }) => {
     const lines = [
-      `[GVU · ${decl.id}]${decl.analysis ? '（需要分析）' : ''}`,
+      `[GVU · ${decl.id}]`,
       '结构：',
       ...structureEntries(decl.schema).map(([path, leaf]) => promptLine(path, promptType(leaf))),
       '当前数据：',

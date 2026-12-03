@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPackage, claimFreeName, fileNameProblem, nameKey, regexStage, validatePackage } from '../src/package.js';
 
-const STRUCTURE = JSON.stringify({ gvu: 1, id: 'demo', 结构: { a: 'int' } });
+const STRUCTURE = JSON.stringify({ a: 'int' });
 
 function nativeWorldbook(content = STRUCTURE) {
   return { entries: { 0: { uid: 0, comment: '[GSchema_demo] 结构', content, disable: true } }, originalData: { name: '保留' } };
@@ -34,7 +34,7 @@ test('不合格的包被整包拒绝并列出原因', () => {
     [pkg => (pkg.世界书[0].正则 = ['不存在']), '不在包内'],
     [pkg => (pkg.世界书[0].内容 = { 条目: {} }), '缺少 entries'],
     [pkg => (pkg.世界书[0].名称 = 'a/b'), '文件名'],
-    [pkg => (pkg.世界书[0].内容.entries[0].content = '{"gvu":1,"id":"Bad","结构":{}}'), '不合格'],
+    [pkg => (pkg.世界书[0].内容.entries[0].content = '{"a":"float"}'), '不合格'],
     [pkg => delete pkg.正则[0].placement, 'placement'],
     [pkg => (pkg.正则[0].placement = [99]), 'placement'],
     [pkg => (pkg.正则[0].markdownOnly = 'false'), '布尔值'],

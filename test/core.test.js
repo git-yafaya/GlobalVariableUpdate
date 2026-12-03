@@ -17,13 +17,8 @@ import {
 
 // 作者协议“结构条目”一节的标准示例
 const DEMO = JSON.stringify({
-  gvu: 1,
-  id: 'yafaya_demo',
-  分析: true,
-  结构: {
-    枝A: { 叶1: 'int 0..100', 叶2: 'str ≤8' },
-    动态枝B: { '*': { 叶3: 'str[] ≤10', 叶4: 'enum 甲|乙|丙' } },
-  },
+  枝A: { 叶1: 'int 0..100', 叶2: 'str ≤8' },
+  动态枝B: { '*': { 叶3: 'str[] ≤10', 叶4: 'enum 甲|乙|丙' } },
 });
 const DEMO_INIT = JSON.stringify({ 枝A: { 叶1: 50 } });
 
@@ -44,21 +39,19 @@ test('识别结构、初始变量和补全条目的注释', () => {
 
 test('解析标准示例并生成默认数据', () => {
   const decl = demoDecl();
-  assert.equal(decl.analysis, true);
   assert.deepEqual(decl.defaultData, { 枝A: { 叶1: 50, 叶2: '' }, 动态枝B: {} });
 });
 
 test('拒绝不合格的结构条目', () => {
   const cases = [
-    [{ gvu: 1, id: 'Bad', 结构: { a: 'int' } }, 'Bad', '英文小写'],
-    [{ gvu: 1, id: 'stat_data', 结构: { a: 'int' } }, 'stat_data', '保留名'],
-    [{ gvu: 1, id: 'constructor', 结构: { a: 'int' } }, 'constructor', '保留名'],
-    [{ gvu: 1, id: 'a1', 结构: { a: 'int' } }, 'a2', '不一致'],
-    [{ gvu: 2, id: 'a1', 结构: { a: 'int' } }, 'a1', '协议版本'],
-    [{ gvu: 1, id: 'a1', 结构: { 'x.y': 'int' } }, 'a1', '不能包含'],
-    [{ gvu: 1, id: 'a1', 结构: { a: 'float' } }, 'a1', '无法识别'],
-    [{ gvu: 1, id: 'a1', 结构: { a: 'int 5..1' } }, 'a1', '下限大于上限'],
-    [{ gvu: 1, id: 'a1', 结构: { a: 'int' }, 默认: { a: 1 } }, 'a1', 'GInitVar_a1'],
+    [{ a: 'int' }, 'Bad', '英文小写'],
+    [{ a: 'int' }, 'stat_data', '保留名'],
+    [{ a: 'int' }, 'constructor', '保留名'],
+    [{ 'x.y': 'int' }, 'a1', '不能包含'],
+    [{ a: 'float' }, 'a1', '无法识别'],
+    [{ a: 'int 5..1' }, 'a1', '下限大于上限'],
+    [{}, 'a1', '不能为空'],
+    [{ gvu: 1, id: 'a1', 结构: { a: 'int' } }, 'a1', '只写结构本身'],
   ];
   for (const [raw, commentId, expected] of cases) {
     const result = parseStructureEntry(JSON.stringify(raw), commentId);
@@ -69,7 +62,7 @@ test('拒绝不合格的结构条目', () => {
 });
 
 test('初始变量按结构校验，可包在代码块中，缺失时取类型空值', () => {
-  const schema = JSON.stringify({ gvu: 1, id: 'a1', 结构: { a: 'int 0..10', s: 'str' } });
+  const schema = JSON.stringify({ a: 'int 0..10', s: 'str' });
   const bad = [
     ['{"a": 11}', '应在 0..10'],
     ['{"b": 1}', '不在结构中'],
@@ -92,11 +85,7 @@ test('初始变量按结构校验，可包在代码块中，缺失时取类型�
 
 test('范围不含 0 的数值默认取下限，动态枝预置成员补齐缺少的叶', () => {
   const result = parseStructureEntry(
-    JSON.stringify({
-      gvu: 1,
-      id: 'a1',
-      结构: { 心情: 'int 1..5', 角色: { '*': { 好感: 'int', 标签: 'str[]' } } },
-    }),
+    JSON.stringify({ 心情: 'int 1..5', 角色: { '*': { 好感: 'int', 标签: 'str[]' } } }),
     'a1',
     JSON.stringify({ 角色: { 小明: { 好感: 3 } } }),
   );
@@ -152,7 +141,7 @@ test('新建动态成员时补齐缺少的叶，删除成员与数组元素', ()
 });
 
 test('数组超过最大项数时撤销追加', () => {
-  const result = parseStructureEntry(JSON.stringify({ gvu: 1, id: 'a1', 结构: { 列表: 'str[] ≤2' } }), 'a1');
+  const result = parseStructureEntry(JSON.stringify({ 列表: 'str[] ≤2' }), 'a1');
   const { schema, defaultData } = result.decl;
   const patched = applyPatch(schema, defaultData, [
     { op: 'add', path: '/列表/-', value: '1' },
@@ -206,7 +195,7 @@ test('同一更新块只结算一次', () => {
 
 test('接续历史数据时按新结构整理', () => {
   const decl = demoDecl();
-  const preset = parseStructureEntry(JSON.stringify({ gvu: 1, id: 'pp', 结构: { 人: { '*': { x: 'int' } } } }), 'pp', JSON.stringify({ 人: { Ada: { x: 50 } } })).decl;
+  const preset = parseStructureEntry(JSON.stringify({ 人: { '*': { x: 'int' } } }), 'pp', JSON.stringify({ 人: { Ada: { x: 50 } } })).decl;
   assert.deepEqual(conformData(preset.schema, { 人: { Ada: { x: 'bad' }, Bob: { x: 'bad' } } }, preset.defaultData), { 人: { Ada: { x: 50 }, Bob: { x: 0 } } }, '动态枝预置成员取作者默认值');
   const conformed = conformData(decl.schema, { 枝A: { 叶1: 'x', 叶2: 'ok', 旧叶: 1 }, 动态枝B: { 甲: { 叶4: '丁' } } }, decl.defaultData);
   assert.deepEqual(conformed, { 枝A: { 叶1: 50, 叶2: 'ok' }, 动态枝B: { 甲: { 叶3: [], 叶4: '甲' } } }, '不合法的叶取作者默认值');
@@ -216,7 +205,8 @@ test('接续历史数据时按新结构整理', () => {
 test('提示词列出结构、当前数据和补全提示', () => {
   const decl = demoDecl();
   const prompt = renderPrompt([{ decl, data: decl.defaultData, completion: '根据剧情补全。' }]);
-  assert.match(prompt, /\[GVU · yafaya_demo\]（需要分析）/);
+  assert.match(prompt, /\[GVU · yafaya_demo\]\n/);
+  assert.doesNotMatch(prompt, /需要分析/);
   assert.match(prompt, /"\/动态枝B\/\*\/叶4": enum "甲"\|"乙"\|"丙"/);
   assert.match(prompt, /"\/枝A\/叶1": 50/);
   assert.match(prompt, /"\/动态枝B": \{\}/);
@@ -284,7 +274,7 @@ test('注入的名称与数据不含宏和模板标记，JSON 解析后还原', 
   assert.equal(JSON.parse(literal(JSON.stringify('\\{x}'))), '\\{x}');
   assert.doesNotMatch(literal(JSON.stringify('\\{x}')), /\\[{}]/);
   assert.equal(literal('str <= 8'), 'str <= 8', '不构成标记的 < 保持可读');
-  const keyed = parseStructureEntry(JSON.stringify({ gvu: 1, id: 'kk', 结构: { '*': 'int' } }), 'kk').decl;
+  const keyed = parseStructureEntry(JSON.stringify({ '*': 'int' }), 'kk').decl;
   const lines = renderPrompt([{ decl: keyed, data: { '<user>': 1, '\\u003cuser>': 2 }, completion: null }]).split('\n');
   const paths = lines.filter(line => /: [12]$/.test(line)).map(line => JSON.parse(line.slice(0, line.lastIndexOf(':'))));
   assert.deepEqual(paths, ['/<user>', '/\\u003cuser>'], '两个不同的键渲染为不同的路径');

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractBlocks, fingerprint } from '../src/core.js';
 
-const STRUCTURE = id => JSON.stringify({ gvu: 1, id, 结构: { x: 'int', 列表: 'str[]' } });
+const STRUCTURE = id => JSON.stringify({ x: 'int', 列表: 'str[]' });
 const INIT = JSON.stringify({ x: 1 });
 const entriesOf = id => [
   { name: `[GSchema_${id}] 结构`, content: STRUCTURE(id) },

@@ -19,7 +19,7 @@ npm test
 npm run build
 ```
 
-The build output is `dist/gvu.js`. Paste its entire content into a new Tavern Helper script and enable it. Then open the panel from "GVU" in the magic wand menu (with the script's button switch on, a "GVU" button also appears above the input box). The panel is for packing, importing, viewing import records, and clearing the data of unbound worldbooks from the current chat.
+The build output is `dist/gvu.js`. Paste its entire content into a new Tavern Helper script and enable it. Then open the panel from "GVU 面板" (GVU panel) in the magic wand menu (with the script's button switch on, a "GVU 面板" button also appears above the input box). The panel is for packing, importing, viewing import records, and clearing the data of unbound worldbooks from the current chat.
 
 ## Writing worldbooks
 

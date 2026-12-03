@@ -3,7 +3,7 @@
 import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKey, regexStage, validatePackage } from './package.js';
 import { PACKAGE_CSS } from './package-style.js';
 
-const BUTTON_NAME = 'GVU';
+const BUTTON_NAME = 'GVU 面板';
 const PANEL_TITLE = 'GlobalVarUpdate';
 const INDEX_KEY = '导入记录';
 const PACKAGE_STYLE_ID = 'gvu-package-style';

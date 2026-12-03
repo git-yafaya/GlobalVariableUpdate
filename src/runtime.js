@@ -120,7 +120,7 @@ function activeWorldbookNames({ strict = false } = {}) {
     if (character.primary) names.push(character.primary);
     names.push(...character.additional);
   } catch (error) {
-    if (strict && !tavernContext().groupId) throw new Error(`无法读取角色挂载的世界书：${error.message}`);
+    if (strict && !tavernContext().groupId) throw new Error(`无法读取角色绑定的世界书：${error.message}`);
     // 群聊或未选择角色时没有角色世界书
     console.debug('[GVU] 无法读取角色世界书', error);
   }
@@ -973,7 +973,7 @@ export async function listStoredIds() {
     if (check.failed.length > 0) blocked = `读取世界书“${check.failed.join('、')}”失败，无法确认哪些 ID 已取消挂载`;
   } catch (error) {
     check = { mentioned: new Set() };
-    blocked = `无法读取挂载的世界书：${error.message}`;
+    blocked = `无法读取绑定的世界书：${error.message}`;
   }
   if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
   const ids = [...countRegisteredIds(tavernContext().chat)].map(([id, floors]) => ({ id, floors, active: check.mentioned.has(id) }));

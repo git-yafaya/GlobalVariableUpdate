@@ -1288,8 +1288,8 @@ async function reloadInit() {
 
 async function clearOld() {
   const { changed, keptFrom } = await clearOldFloors();
-  if (keptFrom === null) packageNotifier?.info('有数据的楼层不足两个，无需清除', 'GVU');
-  else packageNotifier?.success(`已清除第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, 'GVU');
+  if (keptFrom === null) packageNotifier?.info('有数据的楼层不足两个，无需清理', 'GVU');
+  else packageNotifier?.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, 'GVU');
 }
 
 /** 维护操作的错误（如生成中、楼层越界）直接提示原因。 */
@@ -1540,7 +1540,7 @@ const MAINTENANCE_BUTTONS = {
   'GVU 重新读取初始变量': reloadInit,
   'GVU 清除旧楼层变量': async () => {
     const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = SillyTavern;
-    if ((await callGenericPopup(`${CLEAR_OLD_WARNING}。确定清除吗？`, POPUP_TYPE.CONFIRM)) !== POPUP_RESULT.AFFIRMATIVE) return;
+    if ((await callGenericPopup(`${CLEAR_OLD_WARNING}。确定清理吗？`, POPUP_TYPE.CONFIRM)) !== POPUP_RESULT.AFFIRMATIVE) return;
     await clearOld();
   },
 };

@@ -15,7 +15,7 @@ function nativeRegex(name, extra = {}) {
 
 function demoPackage() {
   return buildPackage(
-    { 名称: '示例', 版本: '1.0.0', 作者: 'yafaya' },
+    { 名称: '示例', 版本: '1.0.0', 作者: '示例作者' },
     [{ name: '示例世界书', data: nativeWorldbook(), regexNames: ['隐藏'] }],
     [nativeRegex('隐藏', { markdownOnly: true, promptOnly: true }), nativeRegex('美化')],
   );

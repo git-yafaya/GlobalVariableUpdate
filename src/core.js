@@ -21,7 +21,7 @@ export const RESERVED_IDS = new Set([
 const ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 const FORBIDDEN_NAME_CHARS = /[.[\]]/;
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
-// 条目注释以标记开头，其后可写标题，如“[GInitVar_yafaya_demo] 初始变量”
+// 条目注释以标记开头，其后可写标题，如“[GInitVar_ID] 初始变量”
 const ENTRY_COMMENT = /^\[(GSchema|GInitVar|GFillVar)_([^\]]+)\]/;
 const ENTRY_KINDS = { GSchema: 'structure', GInitVar: 'init', GFillVar: 'completion' };
 const BLOCK_NAME = 'GlobalUpdateVariable_';

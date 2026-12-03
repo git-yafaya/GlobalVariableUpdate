@@ -23,15 +23,15 @@ const DEMO = JSON.stringify({
 const DEMO_INIT = JSON.stringify({ 枝A: { 叶1: 50 } });
 
 function demoDecl() {
-  const result = parseStructureEntry(DEMO, 'yafaya_demo', DEMO_INIT);
+  const result = parseStructureEntry(DEMO, 'demo_book', DEMO_INIT);
   assert.equal(result.ok, true, result.error);
   return result.decl;
 }
 
 test('识别结构、初始变量和补全条目的注释', () => {
-  assert.deepEqual(matchEntryComment(' [GSchema_yafaya_demo] 结构 '), { kind: 'structure', id: 'yafaya_demo' });
-  assert.deepEqual(matchEntryComment('[GInitVar_yafaya_demo] 初始变量'), { kind: 'init', id: 'yafaya_demo' });
-  assert.deepEqual(matchEntryComment('[GFillVar_yafaya_demo]'), { kind: 'completion', id: 'yafaya_demo' });
+  assert.deepEqual(matchEntryComment(' [GSchema_demo_book] 结构 '), { kind: 'structure', id: 'demo_book' });
+  assert.deepEqual(matchEntryComment('[GInitVar_demo_book] 初始变量'), { kind: 'init', id: 'demo_book' });
+  assert.deepEqual(matchEntryComment('[GFillVar_demo_book]'), { kind: 'completion', id: 'demo_book' });
   assert.equal(matchEntryComment('普通条目'), null);
   assert.equal(matchEntryComment('[InitVar] 初始变量'), null, 'MVU 的初始变量条目不是 GVU 条目');
   assert.equal(matchEntryComment('说明 [GSchema_a1]'), null, '标记须在注释开头');
@@ -181,14 +181,14 @@ test('正文前面顺带提到开始标签时，只取真正的块', () => {
 
 test('同一更新块只结算一次', () => {
   const decl = demoDecl();
-  const text = '<GlobalUpdateVariable_yafaya_demo><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲","value":{}},{"op":"add","path":"/动态枝B/甲/叶3/-","value":"a"}]</GVUJSONPatch></GlobalUpdateVariable_yafaya_demo>';
+  const text = '<GlobalUpdateVariable_demo_book><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲","value":{}},{"op":"add","path":"/动态枝B/甲/叶3/-","value":"a"}]</GVUJSONPatch></GlobalUpdateVariable_demo_book>';
   const blocks = extractBlocks(text);
   const first = settleBlocks(decl, decl.defaultData, blocks, []);
   assert.equal(first.applied, 2);
   const again = settleBlocks(decl, first.data, blocks, first.prints);
   assert.equal(again.applied, 0);
   assert.deepEqual(again.data.动态枝B.甲.叶3, ['a']);
-  const continued = extractBlocks(`${text}\n<GlobalUpdateVariable_yafaya_demo><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"b"}]</GVUJSONPatch></GlobalUpdateVariable_yafaya_demo>`);
+  const continued = extractBlocks(`${text}\n<GlobalUpdateVariable_demo_book><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"b"}]</GVUJSONPatch></GlobalUpdateVariable_demo_book>`);
   const next = settleBlocks(decl, first.data, continued, first.prints);
   assert.deepEqual(next.data.动态枝B.甲.叶3, ['a', 'b']);
 });
@@ -205,7 +205,7 @@ test('接续历史数据时按新结构整理', () => {
 test('提示词列出结构、当前数据和补全提示', () => {
   const decl = demoDecl();
   const prompt = renderPrompt([{ decl, data: decl.defaultData, completion: '根据剧情补全。' }]);
-  assert.match(prompt, /\[GVU · yafaya_demo\]\n/);
+  assert.match(prompt, /\[GVU · demo_book\]\n/);
   assert.doesNotMatch(prompt, /需要分析/);
   assert.match(prompt, /"\/动态枝B\/\*\/叶4": enum "甲"\|"乙"\|"丙"/);
   assert.match(prompt, /"\/枝A\/叶1": 50/);
@@ -253,7 +253,7 @@ test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示�
 
 test('内容相同的块再次出现时照常结算', () => {
   const decl = demoDecl();
-  const block = '<GlobalUpdateVariable_yafaya_demo><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"签到"}]</GVUJSONPatch></GlobalUpdateVariable_yafaya_demo>';
+  const block = '<GlobalUpdateVariable_demo_book><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"签到"}]</GVUJSONPatch></GlobalUpdateVariable_demo_book>';
   const base = applyPatch(decl.schema, decl.defaultData, [{ op: 'add', path: '/动态枝B/甲', value: {} }]).data;
   const first = settleBlocks(decl, base, extractBlocks(block), []);
   const second = settleBlocks(decl, first.data, extractBlocks(`${block}\n${block}`), first.prints);

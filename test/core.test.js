@@ -15,7 +15,7 @@ import {
   settleBlocks,
 } from '../src/core.js';
 
-// 作者协议第四节的标准示例
+// 作者协议“结构条目”一节的标准示例
 const DEMO = JSON.stringify({
   gvu: 1,
   id: 'yafaya_demo',

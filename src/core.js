@@ -397,9 +397,12 @@ export function withStatusPlaceholders(text, ids) {
   return ids.length === 0 ? body : `${body}\n\n${ids.map(statusPlaceholder).join('\n')}`;
 }
 
-/** 53 位字符串散列，用作更新块和正文的指纹。占位符不计入，补上或挪动它不算改了正文。 */
+// 角色卡 MVU 的状态栏占位符：续写后它在 GVU 结算之后才补到末尾，且不发编辑事件，计入指纹会让记录失效
+const MVU_STATUS_PLACEHOLDER = /\s*<StatusPlaceHolderImpl\/>/g;
+
+/** 53 位字符串散列，用作更新块和正文的指纹。GVU 与 MVU 的占位符及末尾空白不计入，补上或挪动它们不算改了正文。 */
 export function fingerprint(raw) {
-  const text = stripStatusPlaceholders(raw);
+  const text = stripStatusPlaceholders(raw).replace(MVU_STATUS_PLACEHOLDER, '').trimEnd();
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let index = 0; index < text.length; index += 1) {

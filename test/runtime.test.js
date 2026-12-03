@@ -203,6 +203,18 @@ test('续写前缀开头的空白被宿主修剪：仍能定位新写部分，�
   assert.deepEqual(warnings.filter(text => text.includes('无法确定新写部分')), []);
 });
 
+test('续写后 MVU 才在末尾补上自己的占位符（不发编辑事件）：再次续写仍在本楼数据上结算', async () => {
+  const env = await setup({
+    chat: [user('你好'), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), user('继续'), settledFloor(`后${push('aaa', 'b')}`, { x: 1, 列表: ['a', 'b'] })],
+  });
+  env.chat[3].message += '\n\n<StatusPlaceHolderImpl/>';
+  await env.generate('continue', () => {
+    env.chat[3].message = `${env.chat[3].message.replace('\n\n<StatusPlaceHolderImpl/>', '')}接着写。`;
+    return 3;
+  });
+  assert.deepEqual(listOf(env, 3), ['a', 'b'], '没有从上一楼重算');
+});
+
 test('并行的 quiet 生成不清掉正在进行的续写', async () => {
   const env = await setup({ chat: [user('你好'), settledFloor(`开头${set('aaa', 7)}`, { x: 7, 列表: [] })] });
   env.dataset.generating = 'true';

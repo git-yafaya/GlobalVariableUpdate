@@ -21,20 +21,21 @@ export const RESERVED_IDS = new Set([
 const ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 const FORBIDDEN_NAME_CHARS = /[.[\]]/;
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
-// 条目注释以标记开头，其后可写标题，如“[GInitVar_ID] 初始变量”
-const ENTRY_COMMENT = /^\[(GSchema|GInitVar)_([^\]]+)\]/;
-const ENTRY_KINDS = { GSchema: 'structure', GInitVar: 'init' };
-const BLOCK_NAME = 'GlobalUpdateVariable_';
-const TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/g;
-const PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/g;
-const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
-const ANALYSIS_TAG = /<\/?analysis>/;
-const SUPPORTED_OPS = new Set(['add', 'replace', 'remove', 'move']);
+// 与 MVU 识别 [InitVar] 相同：标记可写在条目标题的任意位置，不区分大小写，如“[GInitVar_ID] 初始变量”
+const ENTRY_COMMENT = /\[(GSchema|GInitVar)_([^\]]+)\]/i;
+const ENTRY_KINDS = { gschema: 'structure', ginitvar: 'init' };
+// 标签与 MVU 一样不区分大小写；ID 一律按小写处理
+const TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/gi;
+const PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/gi;
+const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/gi;
+const ANALYSIS_TAG = /<\/?analysis>/i;
+// insert 和 delta 是 MVU 在 JSON Patch 之外支持的操作
+const SUPPORTED_OPS = new Set(['add', 'replace', 'remove', 'move', 'insert', 'delta']);
 
 /** 从条目注释中取出结构或初始变量条目的种类和 ID；不是 GVU 条目时返回 null。 */
 export function matchEntryComment(comment) {
-  const matched = String(comment ?? '').trim().match(ENTRY_COMMENT);
-  return matched ? { kind: ENTRY_KINDS[matched[1]], id: matched[2] } : null;
+  const matched = String(comment ?? '').match(ENTRY_COMMENT);
+  return matched ? { kind: ENTRY_KINDS[matched[1].toLowerCase()], id: matched[2] } : null;
 }
 
 /** 检查 ID 是否合法；合法时返回 null，否则返回原因。 */
@@ -131,6 +132,26 @@ export function defaultValue(node) {
   return Object.fromEntries(Object.entries(node.children).map(([key, child]) => [key, defaultValue(child)]));
 }
 
+/**
+ * 与 MVU 实战写法相同的宽容处理：数字字符串转为数值，越界的数值取最近的边界，"true"/"false" 转为布尔值，
+ * 数值和布尔值转为枚举选项的文字。无法转换时原样返回，交给 leafProblem 报错。
+ */
+function coerceLeaf(leaf, value) {
+  switch (leaf.type) {
+    case 'int':
+    case 'num': {
+      const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+      if (!Number.isFinite(number)) return value;
+      return leaf.min === undefined ? number : Math.min(Math.max(number, leaf.min), leaf.max);
+    }
+    case 'bool':
+      return value === 'true' ? true : value === 'false' ? false : value;
+    case 'enum':
+      return typeof value === 'number' || typeof value === 'boolean' ? String(value) : value;
+  }
+  return value;
+}
+
 function leafProblem(leaf, value) {
   const inRange = number => leaf.min === undefined || (number >= leaf.min && number <= leaf.max);
   switch (leaf.type) {
@@ -160,8 +181,9 @@ function leafProblem(leaf, value) {
  */
 export function normalizeValue(node, value, path = '') {
   if (node.kind === 'leaf') {
-    const problem = leafProblem(node, value);
-    return problem ? { ok: false, error: `${path || '/'}：${problem}` } : { ok: true, value: structuredClone(value) };
+    const coerced = coerceLeaf(node, value);
+    const problem = leafProblem(node, coerced);
+    return problem ? { ok: false, error: `${path || '/'}：${problem}` } : { ok: true, value: structuredClone(coerced) };
   }
   if (!isPlainObject(value)) return { ok: false, error: `${path || '/'}：应为对象` };
   const result = {};
@@ -176,10 +198,10 @@ export function normalizeValue(node, value, path = '') {
     return { ok: true, value: result };
   }
   for (const key of Object.keys(value)) {
-    if (!(key in node.children)) return { ok: false, error: `${path}/${key}：不在结构中` };
+    if (!Object.hasOwn(node.children, key)) return { ok: false, error: `${path}/${key}：不在结构中` };
   }
   for (const [key, child] of Object.entries(node.children)) {
-    if (!(key in value)) {
+    if (!Object.hasOwn(value, key)) {
       result[key] = defaultValue(child);
       continue;
     }
@@ -198,7 +220,10 @@ export function normalizeValue(node, value, path = '') {
  */
 export function conformData(node, value, defaults) {
   const fallback = () => (defaults === undefined ? defaultValue(node) : structuredClone(defaults));
-  if (node.kind === 'leaf') return leafProblem(node, value) ? fallback() : structuredClone(value);
+  if (node.kind === 'leaf') {
+    const coerced = coerceLeaf(node, value);
+    return leafProblem(node, coerced) ? fallback() : structuredClone(coerced);
+  }
   if (!isPlainObject(value)) return fallback();
   if (node.kind === 'dynamic') {
     return Object.fromEntries(
@@ -221,7 +246,7 @@ export function conformData(node, value, defaults) {
  * 解析结构条目：内容就是数据树的结构，ID 取自条目标题。
  * @param {string} text 条目内容
  * @param {string} id 条目标题中的 ID
- * @param {string | null} [initText] 同 ID 的 [GInitVar_ID] 条目内容，没有时数据从类型空值开始
+ * @param {string | string[] | null} [initText] 同 ID 的 [GInitVar_ID] 条目内容，有多条时按顺序合并（与 MVU 合并多条 [InitVar] 相同）；没有时数据从类型空值开始
  * @param {(text: string) => any} [readInit] 把初始变量文本读成数据；运行时与 MVU 一样先展开宏再按 YAML 解析
  * @returns {{ok: true, decl: {id: string, schema: object, defaultData: object}} | {ok: false, error: string}}
  */
@@ -230,7 +255,7 @@ export function parseStructureEntry(text, id, initText = null, readInit = JSON.p
   if (idProblem) return { ok: false, error: idProblem };
   let raw;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(stripCodeFence(String(text)));
   } catch (error) {
     return { ok: false, error: `结构条目不是合法的 JSON：${error.message}` };
   }
@@ -245,22 +270,44 @@ export function parseStructureEntry(text, id, initText = null, readInit = JSON.p
   } catch (error) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
-  const initial = parseInitVar(schema, initText, readInit);
+  let initial;
+  try {
+    initial = parseInitVar(schema, initText, readInit);
+  } catch (error) {
+    // 嵌套极深的结构在补齐默认值时可能超出调用栈，按条目错误报告，不连累其他世界书
+    return { ok: false, error: `结构有误：${error.message}` };
+  }
   if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
   return { ok: true, decl: { id, schema, defaultData: initial.value } };
 }
 
-/** 初始变量条目：与 MVU 的 [InitVar] 相同，是一段纯数据（可包在代码块中），按结构校验，缺少的叶取类型空值。 */
-function parseInitVar(schema, text, readInit) {
-  if (text === null || text === undefined || String(text).trim() === '') return normalizeValue(schema, {});
-  let raw;
-  try {
-    raw = readInit(stripCodeFence(String(text)));
-  } catch (error) {
-    return { ok: false, error: `无法解析：${error.message}` };
+/** 深合并两份初始变量：对象逐键合并，其余（含数组）由后者取代。 */
+function mergeData(base, extra) {
+  if (!isPlainObject(base) || !isPlainObject(extra)) return extra;
+  const keys = new Set([...Object.keys(base), ...Object.keys(extra)]);
+  return Object.fromEntries(
+    [...keys].map(key => {
+      if (!Object.hasOwn(extra, key)) return [key, base[key]];
+      return [key, Object.hasOwn(base, key) ? mergeData(base[key], extra[key]) : extra[key]];
+    }),
+  );
+}
+
+/** 初始变量条目：与 MVU 的 [InitVar] 相同，是一段纯数据（可包在代码块中），多条按顺序合并，按结构校验，缺少的叶取类型空值。 */
+function parseInitVar(schema, texts, readInit) {
+  let merged = {};
+  for (const text of [texts ?? []].flat()) {
+    if (String(text).trim() === '') continue;
+    let raw;
+    try {
+      raw = readInit(stripCodeFence(String(text)));
+    } catch (error) {
+      return { ok: false, error: `无法解析：${error.message}` };
+    }
+    if (!isPlainObject(raw)) return { ok: false, error: '应为对象' };
+    merged = mergeData(merged, raw);
   }
-  if (!isPlainObject(raw)) return { ok: false, error: '应为对象' };
-  return normalizeValue(schema, raw);
+  return normalizeValue(schema, merged);
 }
 
 function decodePointer(path) {
@@ -322,6 +369,7 @@ function checkOperation(schema, operation, data) {
   if (target.error) return { error: target.error };
   if (operation.op === 'remove') {
     if (!isRemovable(target)) return { error: '固定枝和固定叶不能删除' };
+    if (valueAt(data, segments) === undefined) return { error: '要删除的数据不存在' };
     return { steps: [{ op: 'remove', path: operation.path }], segments, operation: { op: 'remove', path: operation.path } };
   }
   if (operation.op === 'move') {
@@ -332,18 +380,47 @@ function checkOperation(schema, operation, data) {
     if (!isRemovable(source)) return { error: '只能移动动态枝的成员和数组元素' };
     const value = valueAt(data, fromSegments);
     if (value === undefined) return { error: 'from 处没有数据' };
+    const indexProblem = arrayIndexProblem(target, segments, data);
+    if (indexProblem) return { error: indexProblem };
     const write = checkWrite(target, 'add', operation.path, value);
     if (write.error) return write;
     return { ...write, steps: [{ op: 'remove', path: operation.from }, ...write.steps], segments, operation: { op: 'move', from: operation.from, path: operation.path } };
   }
-  if (!('value' in operation)) return { error: '缺少 value' };
-  const write = checkWrite(target, operation.op, operation.path, operation.value);
+  if (!Object.hasOwn(operation, 'value')) return { error: '缺少 value' };
+  // MVU 中 insert 是 add 的别名，delta 是给数值加上 value；换算成标准操作后照常校验
+  let { op, value } = operation;
+  if (op === 'insert') op = 'add';
+  if (op === 'delta') {
+    const current = valueAt(data, segments);
+    const amount = coerceLeaf({ type: 'num' }, value);
+    if (target.node.kind !== 'leaf' || !['int', 'num'].includes(target.node.type)) return { error: 'delta 只能用于数值' };
+    if (typeof current !== 'number') return { error: '要累加的数据不存在' };
+    if (typeof amount !== 'number') return { error: 'delta 的 value 应为数值' };
+    [op, value] = ['replace', current + amount];
+  }
+  if (op === 'replace' && valueAt(data, segments) === undefined) return { error: '要替换的数据不存在' };
+  if (op === 'add') {
+    const indexProblem = arrayIndexProblem(target, segments, data);
+    if (indexProblem) return { error: indexProblem };
+  }
+  const write = checkWrite(target, op, operation.path, value);
   if (write.error) return write;
   return { ...write, segments, operation: write.steps[0] };
 }
 
+/** 数组下标不能越过末尾：fast-json-patch 会把超大的下标截断成负数，插到错误的位置。 */
+function arrayIndexProblem(target, segments, data) {
+  if (target.parentKind !== 'array' || segments.at(-1) === '-') return null;
+  const array = valueAt(data, segments.slice(0, -1));
+  return Number(segments.at(-1)) > (array?.length ?? 0) ? '数组下标超出范围' : null;
+}
+
+/** 按路径取数据，只认自有属性：toString 等继承的名字不算已有数据。 */
 function valueAt(data, segments) {
-  return segments.reduce((current, segment) => current?.[segment], data);
+  return segments.reduce(
+    (current, segment) => (current !== null && typeof current === 'object' && Object.hasOwn(current, segment) ? current[segment] : undefined),
+    data,
+  );
 }
 
 /**
@@ -406,9 +483,9 @@ function stripCodeFence(text) {
 const NESTED_ERROR = '更新块嵌套或交叉，已忽略';
 const OPEN_ANALYSIS_ERROR = '<analysis> 未闭合，已忽略';
 const IN_OPEN_ANALYSIS_ERROR = '位于未闭合的 <analysis> 中，已忽略';
-const BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/;
+const BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/i;
 
-const ANALYSIS_TAGS = /<(\/?)analysis>/g;
+const ANALYSIS_TAGS = /<(\/?)analysis>/gi;
 
 /** from 之后第一个没有与之后新开的分析段配对的 </analysis> 的位置；没有时为 -1。 */
 function analysisCloseAfter(source, from) {
@@ -425,7 +502,7 @@ function analysisCloseAfter(source, from) {
 const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block.nested)]);
 
 /** 读取一个已配对的块：解析分析段之外唯一的 <GVUJSONPatch>。 */
-function readBlock(source, block) {
+function readBlock(source, block, readPatch) {
   const result = {
     id: block.id,
     start: block.start,
@@ -443,9 +520,9 @@ function readBlock(source, block) {
   if (patches.length === 0) return { ...result, error: '缺少 <GVUJSONPatch>' };
   if (patches.length > 1) return { ...result, error: '有多个 <GVUJSONPatch>，无法判断以哪个为准' };
   try {
-    return { ...result, operations: JSON.parse(stripCodeFence(patches[0][1])) };
+    return { ...result, operations: readPatch(stripCodeFence(patches[0][1])) };
   } catch (error) {
-    return { ...result, error: `GVUJSONPatch 不是合法的 JSON：${error.message}` };
+    return { ...result, error: `GVUJSONPatch 无法解析：${error.message}` };
   }
 }
 
@@ -455,10 +532,12 @@ function readBlock(source, block) {
  *   交叉进来的开始标签仍留着配对，之后闭合时它和其中的块同样忽略；
  * - 结束标签不跨出未闭合的分析段，分析段中完整的块只是举例，不结算；
  *   之后还有同 ID 的结束标签时，分析段中提到的结束标签只是文字（无法判断归属的示例块一律不执行）；
- * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块。
+ * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块；其后未闭合的分析标签与它隔着文字时同样只是提及
+ *   （如规划段写“输出 <…_ID>，先写 <analysis>”），紧跟在它后面时才视为块写到分析段就断了。
+ * @param {(text: string) => any} [readPatch] 解析补丁文本；运行时与 MVU 一样在 JSON 失败后改用 YAML
  * @returns {{id: string, start: number, end: number, operations: any, error: string | null}[]}
  */
-export function extractBlocks(text) {
+export function extractBlocks(text, readPatch = JSON.parse) {
   const source = String(text ?? '');
   /** 未闭合的标签；id 为 null 的是分析段。inner 是其中已配对的块 */
   const stack = [];
@@ -467,7 +546,7 @@ export function extractBlocks(text) {
   // 截断未闭合分析段后，这个位置之前开始的块归属不明
   let ambiguousUntil = -1;
   for (const match of source.matchAll(TOKEN_PATTERN)) {
-    const token = { closing: match[1] === '/', id: match[2] ?? null, start: match.index, end: match.index + match[0].length, inner: [] };
+    const token = { closing: match[1] === '/', id: match[2]?.toLowerCase() ?? null, start: match.index, end: match.index + match[0].length, inner: [] };
     if (!token.closing) {
       // 块外顺带提到的分析标签不影响解析
       if (token.id !== null || stack.some(element => element.id !== null)) stack.push(token);
@@ -479,7 +558,7 @@ export function extractBlocks(text) {
     if (index < 0 && token.id !== null) {
       // 分析段中没有对应的开始标签：分析段直接属于同 ID 的块、且之后再没有这个结束标签时，这是该块的结束标签，分析段没写完
       const owner = stack.slice(0, floor).findLastIndex(element => element.id !== null);
-      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null) && !source.includes(`</${BLOCK_NAME}${token.id}>`, token.end)) {
+      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null) && !new RegExp(`</GlobalUpdateVariable_${token.id}>`, 'i').test(source.slice(token.end))) {
         index = owner;
         cut = true;
       }
@@ -519,9 +598,10 @@ export function extractBlocks(text) {
   }
   while (stack.length > 0) {
     const element = stack.pop();
-    if (element.id === null) {
+    const owner = stack.at(-1);
+    const mentioned = element.id === null && Boolean(owner?.id) && source.slice(owner.end, element.start).trim() !== '';
+    if (element.id === null && !mentioned) {
       for (const member of withNested(element.inner)) member.error ??= IN_OPEN_ANALYSIS_ERROR;
-      const owner = stack.at(-1);
       // 块写到分析段就断了：报出这个块，方便作者发现
       if (owner?.id) {
         const cut = { id: owner.id, start: owner.start, end: source.length, error: OPEN_ANALYSIS_ERROR, nested: [] };
@@ -533,7 +613,7 @@ export function extractBlocks(text) {
   }
   return withNested(topLevel)
     .sort((a, b) => a.start - b.start)
-    .map(block => readBlock(source, block));
+    .map(block => readBlock(source, block, readPatch));
 }
 
 /**

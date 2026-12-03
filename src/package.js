@@ -100,7 +100,7 @@ function entryProblem(entry) {
   return null;
 }
 
-function validateWorldbook(book, label, regexNames) {
+function validateWorldbook(book, label, regexNames, schemaIds) {
   if (!isObject(book)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
@@ -121,6 +121,9 @@ function validateWorldbook(book, label, regexNames) {
       // 初始变量可能含宏，展开后才能解析，挂载后由运行时校验
       const result = parseStructureEntry(entry.content ?? '', matched.id);
       if (!result.ok) errors.push(`${label}的 ${entry.comment} 不合格：${result.error}`);
+      // 同一 ID 挂载后只会加载一份，在导入时就拒绝
+      if (schemaIds.has(matched.id)) errors.push(`${label}的 ${entry.comment} 与包内其他结构条目的 ID 重复`);
+      schemaIds.add(matched.id);
     }
   }
   if (!Array.isArray(book.正则) || !book.正则.every(name => typeof name === 'string')) {
@@ -163,8 +166,9 @@ export function validatePackage(raw) {
   });
 
   const bookNames = new Set();
+  const schemaIds = new Set();
   raw.世界书.forEach((book, index) => {
-    errors.push(...validateWorldbook(book, `第 ${index + 1} 本世界书`, regexNames));
+    errors.push(...validateWorldbook(book, `第 ${index + 1} 本世界书`, regexNames, schemaIds));
     if (!isNonEmptyString(book?.名称)) return;
     if (bookNames.has(nameKey(book.名称))) errors.push(`世界书名称“${book.名称}”重复`);
     bookNames.add(nameKey(book.名称));

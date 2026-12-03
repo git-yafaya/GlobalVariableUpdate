@@ -214,9 +214,10 @@ export const PACKAGE_CSS = `
   position: absolute; right: 0; top: calc(100% + 4px); z-index: 2; min-width: 240px; max-width: 360px; padding: 4px;
   border: 1px solid var(--gvu-line); border-radius: 10px; background: rgb(from var(--SmartThemeBlurTintColor, #1c1c1e) r g b / 0.98);
   backdrop-filter: blur(24px); box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.45);
-  opacity: 0; transform: translateY(-4px); pointer-events: none; transition: opacity 0.15s, transform 0.15s var(--gvu-ease);
+  opacity: 0; transform: translateY(-4px); pointer-events: none; visibility: hidden;
+  transition: opacity 0.15s, transform 0.15s var(--gvu-ease), visibility 0s 0.15s;
 }
-.gvu-dd.is-open .gvu-dd-list { opacity: 1; transform: none; pointer-events: auto; }
+.gvu-dd.is-open .gvu-dd-list { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition-delay: 0s; }
 .gvu-dd-option { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: none; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gvu-dd-option:hover { background: var(--gvu-soft); }
 .gvu-dd-option[aria-selected="true"] { background: var(--gvu-tint); }

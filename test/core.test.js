@@ -34,7 +34,7 @@ test('识别结构和初始变量条目的注释', () => {
   assert.equal(matchEntryComment('[GFillVar_demo_book]'), null, '补全条目已取消');
   assert.equal(matchEntryComment('普通条目'), null);
   assert.equal(matchEntryComment('[InitVar] 初始变量'), null, 'MVU 的初始变量条目不是 GVU 条目');
-  assert.equal(matchEntryComment('说明 [GSchema_a1]'), null, '标记须在注释开头');
+  assert.deepEqual(matchEntryComment('说明 [gschema_a1]'), { kind: 'structure', id: 'a1' }, '与 MVU 相同：标记可在标题任意位置，不区分大小写');
 });
 
 test('解析标准示例并生成默认数据', () => {
@@ -67,7 +67,7 @@ test('拒绝不合格的结构条目', () => {
 test('初始变量按结构校验，可包在代码块中，缺失时取类型空值', () => {
   const schema = JSON.stringify({ a: 'int 0..10', s: 'str' });
   const bad = [
-    ['{"a": 11}', '应在 0..10'],
+    ['{"a": "x"}', '应为整数'],
     ['{"b": 1}', '不在结构中'],
     ['{', '无法解析'],
     ['[1]', '应为对象'],
@@ -80,7 +80,11 @@ test('初始变量按结构校验，可包在代码块中，缺失时取类型�
   }
   assert.deepEqual(parseStructureEntry(schema, 'a1', '```json\n{"a": 3}\n```').decl.defaultData, { a: 3, s: '' });
   assert.deepEqual(parseStructureEntry(schema, 'a1').decl.defaultData, { a: 0, s: '' });
-  assert.deepEqual(parseStructureEntry(schema, 'a1', '  ').decl.defaultData, { a: 0, s: '' });  const seen = [];
+  assert.deepEqual(parseStructureEntry(schema, 'a1', '  ').decl.defaultData, { a: 0, s: '' });
+  assert.deepEqual(parseStructureEntry(schema, 'a1', '{"a": 11}').decl.defaultData, { a: 10, s: '' }, '越界的初始值取最近的边界');
+  assert.deepEqual(parseStructureEntry(schema, 'a1', ['{"a": 3, "s": "x"}', '{"a": 4}']).decl.defaultData, { a: 4, s: 'x' }, '多条初始变量按顺序合并');
+  assert.equal(parseStructureEntry(`\`\`\`json\n${schema}\n\`\`\``, 'a1').ok, true, '结构条目也可包在代码块中');
+  const seen = [];
   const reader = text => (seen.push(text), { a: 4 });
   assert.deepEqual(parseStructureEntry(schema, 'a1', '```yaml\na: 4\n```', reader).decl.defaultData, { a: 4, s: '' }, '可换用 YAML 等读取方式');
   assert.deepEqual(seen, ['a: 4'], '读取前去掉代码块');
@@ -112,7 +116,7 @@ test('执行作者协议的示例指令', () => {
 test('撤销不合法的指令，其余照常执行', () => {
   const decl = demoDecl();
   const result = applyPatch(decl.schema, decl.defaultData, [
-    { op: 'replace', path: '/枝A/叶1', value: 101 },
+    { op: 'replace', path: '/枝A/叶1', value: '五十' },
     { op: 'replace', path: '/枝A/叶2', value: '超过八个字的字符串呢' },
     { op: 'remove', path: '/枝A/叶1' },
     { op: 'replace', path: '/不存在', value: 1 },
@@ -127,6 +131,40 @@ test('撤销不合法的指令，其余照常执行', () => {
   assert.equal(result.rejected.length, 9);
   assert.equal(result.data.枝A.叶2, '合法');
   assert.equal(result.data.枝A.叶1, 50);
+});
+
+test('与 MVU 相同的宽容：数字字符串转为数值，越界取边界，支持 insert 与 delta', () => {
+  const { schema, defaultData } = parseStructureEntry(
+    JSON.stringify({ n: 'int 0..100', f: 'bool', e: 'enum 1|2|3', m: { '*': { x: 'int' } } }),
+    'a1',
+    '{"e": 2}',
+  ).decl;
+  assert.equal(defaultData.e, '2', '数值转为枚举选项的文字');
+  const result = applyPatch(schema, defaultData, [
+    { op: 'replace', path: '/n', value: '60' },
+    { op: 'delta', path: '/n', value: 50 },
+    { op: 'replace', path: '/f', value: 'true' },
+    { op: 'insert', path: '/m/甲', value: { x: '3' } },
+    { op: 'delta', path: '/m/甲/x', value: '-1' },
+    { op: 'delta', path: '/f', value: 1 },
+    { op: 'delta', path: '/m/乙/x', value: 1 },
+  ]);
+  assert.deepEqual(result.data, { n: 100, f: true, e: '2', m: { 甲: { x: 2 } } });
+  assert.deepEqual(result.rejected.map(item => item.reason), ['delta 只能用于数值', '要累加的数据不存在']);
+});
+
+test('继承的属性名不算已有数据，数组下标不能越过末尾', () => {
+  const { schema, defaultData } = parseStructureEntry(JSON.stringify({ m: { '*': { x: 'int' } }, l: 'str[]', valueOf: 'int' }), 'a1').decl;
+  assert.equal(defaultData.valueOf, 0, '字段可以叫 valueOf');
+  const result = applyPatch(schema, { ...defaultData, l: ['a', 'b'] }, [
+    { op: 'replace', path: '/m/toString', value: { x: 1 } },
+    { op: 'remove', path: '/m/valueOf' },
+    { op: 'add', path: '/l/4294967295', value: 'X' },
+    { op: 'add', path: '/l/2', value: 'c' },
+  ]);
+  assert.deepEqual(result.data.m, {});
+  assert.deepEqual(result.data.l, ['a', 'b', 'c']);
+  assert.deepEqual(result.rejected.map(item => item.reason), ['要替换的数据不存在', '要删除的数据不存在', '数组下标超出范围']);
 });
 
 test('新建动态成员时补齐缺少的叶，删除成员与数组元素', () => {
@@ -191,8 +229,18 @@ test('提取更新块：多个 ID、缺少补丁、非法 JSON、代码围栏和
   );
   assert.equal(blocks[0].operations[0].value, '<标签>');
   assert.match(blocks[1].error, /缺少/);
-  assert.match(blocks[2].error, /不是合法的 JSON/);
+  assert.match(blocks[2].error, /无法解析/);
   assert.deepEqual(blocks[3].operations, []);
+});
+
+test('标签不区分大小写，补丁可换用其他解析方式，规划段提到标签不影响真正的块', () => {
+  const real = '<GlobalUpdateVariable_aaa><analysis>x</analysis><GVUJSONPatch>[{"op":"replace","path":"/x","value":1}]</GVUJSONPatch></GlobalUpdateVariable_aaa>';
+  const mentioned = extractBlocks(`最后输出 <GlobalUpdateVariable_aaa>，里面先写 <analysis> 再写补丁。\n${real}`);
+  assert.deepEqual(mentioned.map(block => [block.id, block.error]), [['aaa', null]]);
+  const upper = extractBlocks('<globalupdatevariable_AAA><Analysis>x</Analysis><gvujsonpatch>[]</gvujsonpatch></GLOBALUPDATEVARIABLE_aaa>');
+  assert.deepEqual(upper.map(block => [block.id, block.error, block.operations]), [['aaa', null, []]]);
+  const loose = extractBlocks("<GlobalUpdateVariable_aaa><GVUJSONPatch>[{op: 'replace'},]</GVUJSONPatch></GlobalUpdateVariable_aaa>", () => [{ op: 'replace' }]);
+  assert.deepEqual(loose[0].operations, [{ op: 'replace' }]);
 });
 
 test('正文前面顺带提到开始标签时，只取真正的块', () => {

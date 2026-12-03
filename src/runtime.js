@@ -70,6 +70,21 @@ const tavernContext = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).g
  */
 const readInitVar = text => (globalThis.YAML ?? hostWindow.YAML).parse(substitudeMacros(text));
 
+/** 与 MVU 相同：补丁先按 JSON 解析，失败后改用 YAML（可容忍末尾多余的逗号和单引号）；都失败时报 JSON 的错误，作者更容易看懂。 */
+function readPatch(text) {
+  try {
+    return JSON.parse(text);
+  } catch (jsonError) {
+    try {
+      return (globalThis.YAML ?? hostWindow.YAML).parse(text);
+    } catch {
+      throw jsonError;
+    }
+  }
+}
+
+const blocksIn = text => extractBlocks(text, readPatch);
+
 function report(problems) {
   for (const problem of problems) {
     if (state.reported.has(problem)) continue;
@@ -141,7 +156,8 @@ async function scanWorldbooks() {
     const inits = new Map();
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
-      if (matched?.kind === 'init') inits.set(matched.id, entry.content);
+      // 与 MVU 相同：同一 ID 的多条初始变量按条目顺序合并
+      if (matched?.kind === 'init') inits.set(matched.id, [...(inits.get(matched.id) ?? []), entry.content]);
     }
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
@@ -166,12 +182,6 @@ async function scanWorldbooks() {
     state.declsChat = chatKey;
   }
   return { decls, mentioned, problems, failed, seq };
-}
-
-/** 读取当前生效的声明；被较新的扫描抢先时沿用较新的结果。 */
-async function loadDeclarations() {
-  const scan = await scanWorldbooks();
-  return scan.seq === state.scanSeq ? scan.decls : state.decls;
 }
 
 /** 聊天中最后一个楼层号；空聊天为 -1。不用酒馆助手的末楼函数：它会跳过正在生成的候选。 */
@@ -245,7 +255,7 @@ function parentBase(decl, floor) {
   let data = structuredClone(decl.defaultData);
   for (let index = 0; index < floor; index += 1) {
     const message = isAssistantFloor(index);
-    if (message) data = settleBlocks(decl, data, extractBlocks(message.message)).data;
+    if (message) data = settleBlocks(decl, data, blocksIn(message.message)).data;
   }
   return data;
 }
@@ -262,7 +272,7 @@ function initializeMissing(decls, floor) {
   );
   if (missing.length === 0) return [];
   const text = isAssistantFloor(floor)?.message;
-  const blocks = text === undefined ? [] : extractBlocks(text);
+  const blocks = text === undefined ? [] : blocksIn(text);
   const updates = withFloorCache(() =>
     missing.map(decl => {
       // 写在 AI 楼层时连同本楼的块一起结算
@@ -432,7 +442,7 @@ function matchesRound(round, messageId, type) {
 function settleFloor(messageId, decls) {
   const message = isAssistantFloor(messageId);
   if (!message || decls.size === 0) return true;
-  const blocks = extractBlocks(message.message);
+  const blocks = blocksIn(message.message);
   const updates = [];
   let complete = true;
   for (const decl of decls.values()) {
@@ -488,7 +498,7 @@ function ensureFloorConsistent(messageId) {
 function hasBlocksThrough(id, floor) {
   for (let index = floor; index >= 0; index -= 1) {
     const message = isAssistantFloor(index);
-    if (message && extractBlocks(message.message).some(block => block.id === id)) return true;
+    if (message && blocksIn(message.message).some(block => block.id === id)) return true;
   }
   return false;
 }
@@ -771,6 +781,11 @@ function assertIdle() {
  */
 export async function replayFloors(start) {
   assertIdle();
+  // 作者改了世界书后常直接重演：先按最新的结构和初始变量重新读取
+  const chatKey = currentChatKey();
+  const scan = await scanWorldbooks();
+  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重试');
+  assertIdle();
   const last = lastMessageId();
   if (last < 0) throw new Error('当前聊天没有楼层');
   if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
@@ -945,16 +960,13 @@ const refreshChat = guarded('切换聊天', async () => {
   if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) return;
   // 先处理扫描期间记下的改动（可能改了更早的楼层），再重算最后一楼：下一轮会沿用它的数据
   if (!isGenerating()) processTouched();
-  ensureFloorConsistent(lastMessageId());
+  // 生成期间先记下，结束后再算：右滑新建候选时按正文重算会把原候选的数据写进新候选
+  recheckFloor(lastMessageId());
   if (!isGenerating()) initializeMissing(scan.decls, lastMessageId());
   renderAllDisplays();
 });
 
 eventOn(tavern_events.CHAT_CHANGED, refreshChat);
 
-guarded('初始化', async () => {
-  await loadDeclarations();
-  if (!isGenerating()) processTouched();
-  if (!isGenerating() && state.declsChat === currentChatKey()) initializeMissing(state.decls, lastMessageId());
-  renderAllDisplays();
-})();
+// 脚本载入（含重新启用）与打开聊天相同处理：脚本停用期间被编辑的楼层也按正文重算
+refreshChat();

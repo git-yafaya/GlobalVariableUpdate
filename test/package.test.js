@@ -46,6 +46,7 @@ test('不合格的包被整包拒绝并列出原因', () => {
     [pkg => (pkg.世界书[0].名称 = '长'.repeat(84)), '过长'],
     [pkg => (pkg.名称 = '__proto__'), '包名'],
     [pkg => (pkg.世界书[0].内容.deep = JSON.parse('['.repeat(80) + ']'.repeat(80))), '嵌套'],
+    [pkg => (pkg.世界书[0].内容.entries[1] = { ...pkg.世界书[0].内容.entries[0], uid: 1 }), 'ID 重复'],
   ];
   for (const [mutate, expected] of cases) {
     const pkg = demoPackage();

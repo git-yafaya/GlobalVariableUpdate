@@ -15,6 +15,8 @@ createServer(async (request, response) => {
     const body = await readFile(new URL(`./dist/${name}`, import.meta.url));
     response.writeHead(200, { ...headers, 'Content-Type': 'text/javascript; charset=utf-8' }).end(body);
   } catch (error) {
-    response.writeHead(error.code === 'ENOENT' ? 404 : 500, headers).end(String(error.message));
+    // 报错信息含本机路径，只在终端打印；响应头允许任意来源读取，不能把它发出去
+    if (error.code !== 'ENOENT') console.error(error);
+    response.writeHead(error.code === 'ENOENT' ? 404 : 500, headers).end();
   }
 }).listen(PORT, '127.0.0.1', () => console.log(`GVU 开发服务器：http://127.0.0.1:${PORT}/gvu.js`));

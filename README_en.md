@@ -28,7 +28,7 @@ floor variables
 └─ gvu          registry: which roots belong to GVU
 ```
 
-At the end of a reply, the model writes one update block for each worldbook whose data changed. GVU validates it against the structure and writes only to that worldbook's own root:
+Following the worldbook's rules, the model writes one update block for each worldbook at the end of every reply. GVU validates it against the structure and writes only to that worldbook's own root:
 
 ```xml
 <GlobalUpdateVariable_demo_rel>
@@ -75,7 +75,7 @@ Click "GVU 面板" in the magic wand menu to open the panel (the interface is in
 | 记录 (Records) | Review imported GVU packages with their worldbooks and regexes |
 | 数据 (Data) | View the GVU data in the current chat, clear data left by unmounted worldbooks, run maintenance, and configure script buttons and the data display under replies |
 
-After turning on the switches in the panel, "GVU 面板" and the maintenance buttons also appear above the input box.
+By default, "GVU 面板" and the maintenance buttons also appear above the input box; each one can be hidden on the panel's 数据 (Data) page.
 
 ## Writing worldbooks
 

@@ -214,9 +214,10 @@ test('重新打开单楼聊天时的 first_message 不重算已有数据', async
 
 test('删除当前候选时，等新候选的正文同步后再重算', async () => {
   const kept = settledFloor(`甲${set('aaa', 7)}`, { x: 7, 列表: [] });
-  const message = { role: 'assistant', message: `乙${set('aaa', 3)}`, swipes: [kept.message], swipe_id: 0, variables: [kept.variables] };
+  const message = { role: 'assistant', message: kept.message, swipes: [kept.message], swipe_id: 0, variables: [kept.variables] };
   const env = await setup({ chat: [user('你好'), message] });
   // 删除事件时 swipe_id 已指向甲，正文仍是被删的乙
+  message.message = `乙${set('aaa', 3)}`;
   await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 1, swipeId: 1, newSwipeId: 0 });
   assert.equal(valueOf(env, 1), 7);
   env.chat[1].message = kept.message;
@@ -898,4 +899,17 @@ test('右滑新建 swipe：切换事件时正文仍是原候选的，不重算�
   });
   assert.equal(valueOf(env, 1), 3);
   assert.equal(floor.variables[0].aaa.x, 8, '原候选不动');
+});
+
+test('脚本载入时按正文重算最后一楼：停用期间的编辑不丢', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 9)}`, { x: 7, 列表: [] })] });
+  assert.equal(valueOf(env, 1), 9);
+});
+
+test('重演楼层前重新读取世界书：已卸载的 ID 不再写入', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 5)}`, { x: 5, 列表: [] })] });
+  env.books = { 书: entriesOf('bbb') };
+  await env.runtime.replayFloors(0);
+  assert.equal(valueOf(env, 1), 5, '已卸载的 aaa 保持原样');
+  assert.equal(valueOf(env, 1, 'bbb'), 1, '新挂载的 bbb 按初始变量写入');
 });

@@ -885,6 +885,8 @@ function renderImport(view) {
 
   /** @param {string | null} notice 重新生成计划的原因，显示在顶部 */
   function showReview(animate, notice) {
+    // 写入前的核对完成时用户可能已切到别的页或关闭了面板
+    if (view.generation !== generation) return;
     const itemsArea = h('div');
     const allowedArea = h('div');
     const locations = currentLocations();
@@ -1101,7 +1103,7 @@ function renderImport(view) {
       await writeConfirmed(start, plan, frozenPkg, frozenLocation);
     } catch (error) {
       // 恢复可操作的界面：尚未开始写入时回到预览，否则显示结果以便重试
-      if (plan?.started) showResult(plan, frozenPkg, frozenLocation);
+      if (plan?.started) showOutcome(plan, frozenPkg, frozenLocation);
       else showReview(false, null);
       throw error;
     } finally {
@@ -1129,7 +1131,18 @@ function renderImport(view) {
     updateRecord(frozenPkg.名称, () => ({ 版本: frozenPkg.版本, 作者: frozenPkg.作者, 时间: new Date().toISOString(), 位置: frozenLocation, 世界书: {}, 正则: {} }));
     start.empty().append(icon('spinner').addClass('fa-spin'), '正在写入');
     await writePending(frozenPkg, plan, frozenLocation);
-    showResult(plan, frozenPkg, frozenLocation);
+    showOutcome(plan, frozenPkg, frozenLocation);
+  }
+
+  /** 写入结束：仍在本页时显示结果；用户已切到别的页或关闭了面板时改用通知，不覆盖当前内容。 */
+  function showOutcome(plan, frozenPkg, frozenLocation) {
+    if (view.generation === generation) {
+      showResult(plan, frozenPkg, frozenLocation);
+      return;
+    }
+    const done = [...plan.books, ...plan.regexes].every(item => item.状态 === '已写入');
+    const summary = done ? `“${frozenPkg.名称}”已全部写入` : `“${frozenPkg.名称}”有项目未完成写入，请重新导入`;
+    packageNotifier?.[done ? 'success' : 'warning']([summary, ...plan.notices].join('。'), 'GVU');
   }
 
   function showResult(plan, frozenPkg, frozenLocation) {
@@ -1180,7 +1193,7 @@ function renderImport(view) {
       onclick: guarded('重试', async () => {
         retry.prop('disabled', true);
         await writePending(frozenPkg, plan, frozenLocation);
-        showResult(plan, frozenPkg, frozenLocation);
+        showOutcome(plan, frozenPkg, frozenLocation);
       }),
     });
     view.foot.append(h('span', { class: 'gvu-foot-info' }), button('关闭', { kind: 'is-ghost', onclick: () => view.close() }), retry);
@@ -1411,7 +1424,7 @@ async function renderStoredData(view) {
     if (active || blocked) {
       return h(
         'div',
-        { class: 'gvu-row is-disabled', 'aria-disabled': 'true', title: active ? '所在世界书仍生效，取消挂载后才能清除' : blocked, 'data-name': id },
+        { class: 'gvu-row is-disabled', 'aria-disabled': 'true', title: active ? '所在世界书仍生效，取消挂载后才能清除' : blocked, 'data-name': id.toLowerCase() },
         h('span', { class: 'gvu-check' }),
         h('span', { class: 'gvu-row-name' }, id),
         active && badge('生效中'),
@@ -1467,6 +1480,8 @@ async function renderStoredData(view) {
 // ── 面板 ──
 
 let panelOpen = false;
+/** 立即关闭当前打开的面板；没有打开时为 null。 */
+let closeOpenPanel = null;
 
 /** 每次都写入最新样式：脚本更新后页面中可能残留旧版样式。 */
 function ensurePackageStyle() {
@@ -1516,7 +1531,8 @@ function openPanel() {
     event.stopPropagation();
   });
   const onKey = event => {
-    if (event.key !== 'Escape') return;
+    // 输入法组字时按 Esc 是取消候选词，不关闭面板
+    if (event.key !== 'Escape' || event.isComposing) return;
     event.stopPropagation();
     if (openDropdown) openDropdown.close();
     else close();
@@ -1526,8 +1542,15 @@ function openPanel() {
   show('导入');
   parentWindow.requestAnimationFrame(() => overlay.addClass('is-open'));
   panel[0].focus();
+  closeOpenPanel = () => {
+    close();
+    overlay.remove();
+  };
 
   function close() {
+    // 尚未完成的异步操作据此知道面板已关闭
+    view.generation += 1;
+    closeOpenPanel = null;
     openDropdown?.close();
     parentDocument.removeEventListener('keydown', onKey, true);
     overlay.removeClass('is-open');
@@ -1568,4 +1591,8 @@ $('#extensionsMenu', parentDocument).append(
     h('span', {}, BUTTON_NAME),
   ),
 );
-$(window).on('pagehide', () => $(`#${WAND_ITEM_ID}`, parentDocument).remove());
+// 脚本重载时本页即将销毁，延时移除不会执行：打开着的面板连同其监听立即移除
+$(window).on('pagehide', () => {
+  closeOpenPanel?.();
+  $(`#${WAND_ITEM_ID}`, parentDocument).remove();
+});

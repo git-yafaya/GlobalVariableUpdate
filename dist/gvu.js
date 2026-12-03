@@ -684,17 +684,16 @@ var RESERVED_IDS = /* @__PURE__ */ new Set([
 var ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 var FORBIDDEN_NAME_CHARS = /[.[\]]/;
 var FORBIDDEN_NAMES = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-var ENTRY_COMMENT = /^\[(GSchema|GInitVar)_([^\]]+)\]/;
-var ENTRY_KINDS = { GSchema: "structure", GInitVar: "init" };
-var BLOCK_NAME = "GlobalUpdateVariable_";
-var TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/g;
-var PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/g;
-var ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
-var ANALYSIS_TAG = /<\/?analysis>/;
-var SUPPORTED_OPS = /* @__PURE__ */ new Set(["add", "replace", "remove", "move"]);
+var ENTRY_COMMENT = /\[(GSchema|GInitVar)_([^\]]+)\]/i;
+var ENTRY_KINDS = { gschema: "structure", ginitvar: "init" };
+var TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/gi;
+var PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/gi;
+var ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/gi;
+var ANALYSIS_TAG = /<\/?analysis>/i;
+var SUPPORTED_OPS = /* @__PURE__ */ new Set(["add", "replace", "remove", "move", "insert", "delta"]);
 function matchEntryComment(comment) {
-  const matched = String(comment ?? "").trim().match(ENTRY_COMMENT);
-  return matched ? { kind: ENTRY_KINDS[matched[1]], id: matched[2] } : null;
+  const matched = String(comment ?? "").match(ENTRY_COMMENT);
+  return matched ? { kind: ENTRY_KINDS[matched[1].toLowerCase()], id: matched[2] } : null;
 }
 function checkId(id) {
   if (typeof id !== "string" || !ID_PATTERN.test(id)) {
@@ -779,6 +778,21 @@ function defaultValue(node) {
   if (node.kind === "dynamic") return {};
   return Object.fromEntries(Object.entries(node.children).map(([key, child]) => [key, defaultValue(child)]));
 }
+function coerceLeaf(leaf, value) {
+  switch (leaf.type) {
+    case "int":
+    case "num": {
+      const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+      if (!Number.isFinite(number)) return value;
+      return leaf.min === void 0 ? number : Math.min(Math.max(number, leaf.min), leaf.max);
+    }
+    case "bool":
+      return value === "true" ? true : value === "false" ? false : value;
+    case "enum":
+      return typeof value === "number" || typeof value === "boolean" ? String(value) : value;
+  }
+  return value;
+}
 function leafProblem(leaf, value) {
   const inRange = (number) => leaf.min === void 0 || number >= leaf.min && number <= leaf.max;
   switch (leaf.type) {
@@ -803,8 +817,9 @@ function leafProblem(leaf, value) {
 }
 function normalizeValue(node, value, path = "") {
   if (node.kind === "leaf") {
-    const problem = leafProblem(node, value);
-    return problem ? { ok: false, error: `${path || "/"}：${problem}` } : { ok: true, value: structuredClone(value) };
+    const coerced = coerceLeaf(node, value);
+    const problem = leafProblem(node, coerced);
+    return problem ? { ok: false, error: `${path || "/"}：${problem}` } : { ok: true, value: structuredClone(coerced) };
   }
   if (!isPlainObject(value)) return { ok: false, error: `${path || "/"}：应为对象` };
   const result = {};
@@ -819,10 +834,10 @@ function normalizeValue(node, value, path = "") {
     return { ok: true, value: result };
   }
   for (const key of Object.keys(value)) {
-    if (!(key in node.children)) return { ok: false, error: `${path}/${key}：不在结构中` };
+    if (!Object.hasOwn(node.children, key)) return { ok: false, error: `${path}/${key}：不在结构中` };
   }
   for (const [key, child] of Object.entries(node.children)) {
-    if (!(key in value)) {
+    if (!Object.hasOwn(value, key)) {
       result[key] = defaultValue(child);
       continue;
     }
@@ -834,7 +849,10 @@ function normalizeValue(node, value, path = "") {
 }
 function conformData(node, value, defaults) {
   const fallback = () => defaults === void 0 ? defaultValue(node) : structuredClone(defaults);
-  if (node.kind === "leaf") return leafProblem(node, value) ? fallback() : structuredClone(value);
+  if (node.kind === "leaf") {
+    const coerced = coerceLeaf(node, value);
+    return leafProblem(node, coerced) ? fallback() : structuredClone(coerced);
+  }
   if (!isPlainObject(value)) return fallback();
   if (node.kind === "dynamic") {
     return Object.fromEntries(
@@ -854,7 +872,7 @@ function parseStructureEntry(text, id, initText = null, readInit = JSON.parse) {
   if (idProblem) return { ok: false, error: idProblem };
   let raw;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(stripCodeFence(String(text)));
   } catch (error) {
     return { ok: false, error: `结构条目不是合法的 JSON：${error.message}` };
   }
@@ -868,20 +886,39 @@ function parseStructureEntry(text, id, initText = null, readInit = JSON.parse) {
   } catch (error) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
-  const initial = parseInitVar(schema, initText, readInit);
+  let initial;
+  try {
+    initial = parseInitVar(schema, initText, readInit);
+  } catch (error) {
+    return { ok: false, error: `结构有误：${error.message}` };
+  }
   if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
   return { ok: true, decl: { id, schema, defaultData: initial.value } };
 }
-function parseInitVar(schema, text, readInit) {
-  if (text === null || text === void 0 || String(text).trim() === "") return normalizeValue(schema, {});
-  let raw;
-  try {
-    raw = readInit(stripCodeFence(String(text)));
-  } catch (error) {
-    return { ok: false, error: `无法解析：${error.message}` };
+function mergeData(base, extra) {
+  if (!isPlainObject(base) || !isPlainObject(extra)) return extra;
+  const keys = /* @__PURE__ */ new Set([...Object.keys(base), ...Object.keys(extra)]);
+  return Object.fromEntries(
+    [...keys].map((key) => {
+      if (!Object.hasOwn(extra, key)) return [key, base[key]];
+      return [key, Object.hasOwn(base, key) ? mergeData(base[key], extra[key]) : extra[key]];
+    })
+  );
+}
+function parseInitVar(schema, texts, readInit) {
+  let merged = {};
+  for (const text of [texts ?? []].flat()) {
+    if (String(text).trim() === "") continue;
+    let raw;
+    try {
+      raw = readInit(stripCodeFence(String(text)));
+    } catch (error) {
+      return { ok: false, error: `无法解析：${error.message}` };
+    }
+    if (!isPlainObject(raw)) return { ok: false, error: "应为对象" };
+    merged = mergeData(merged, raw);
   }
-  if (!isPlainObject(raw)) return { ok: false, error: "应为对象" };
-  return normalizeValue(schema, raw);
+  return normalizeValue(schema, merged);
 }
 function decodePointer(path) {
   return path.split("/").slice(1).map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"));
@@ -930,6 +967,7 @@ function checkOperation(schema, operation, data) {
   if (target.error) return { error: target.error };
   if (operation.op === "remove") {
     if (!isRemovable(target)) return { error: "固定枝和固定叶不能删除" };
+    if (valueAt(data, segments) === void 0) return { error: "要删除的数据不存在" };
     return { steps: [{ op: "remove", path: operation.path }], segments, operation: { op: "remove", path: operation.path } };
   }
   if (operation.op === "move") {
@@ -938,19 +976,44 @@ function checkOperation(schema, operation, data) {
     const source = resolvePath(schema, fromSegments);
     if (source.error) return { error: `from：${source.error}` };
     if (!isRemovable(source)) return { error: "只能移动动态枝的成员和数组元素" };
-    const value = valueAt(data, fromSegments);
-    if (value === void 0) return { error: "from 处没有数据" };
-    const write2 = checkWrite(target, "add", operation.path, value);
+    const value2 = valueAt(data, fromSegments);
+    if (value2 === void 0) return { error: "from 处没有数据" };
+    const indexProblem = arrayIndexProblem(target, segments, data);
+    if (indexProblem) return { error: indexProblem };
+    const write2 = checkWrite(target, "add", operation.path, value2);
     if (write2.error) return write2;
     return { ...write2, steps: [{ op: "remove", path: operation.from }, ...write2.steps], segments, operation: { op: "move", from: operation.from, path: operation.path } };
   }
-  if (!("value" in operation)) return { error: "缺少 value" };
-  const write = checkWrite(target, operation.op, operation.path, operation.value);
+  if (!Object.hasOwn(operation, "value")) return { error: "缺少 value" };
+  let { op, value } = operation;
+  if (op === "insert") op = "add";
+  if (op === "delta") {
+    const current = valueAt(data, segments);
+    const amount = coerceLeaf({ type: "num" }, value);
+    if (target.node.kind !== "leaf" || !["int", "num"].includes(target.node.type)) return { error: "delta 只能用于数值" };
+    if (typeof current !== "number") return { error: "要累加的数据不存在" };
+    if (typeof amount !== "number") return { error: "delta 的 value 应为数值" };
+    [op, value] = ["replace", current + amount];
+  }
+  if (op === "replace" && valueAt(data, segments) === void 0) return { error: "要替换的数据不存在" };
+  if (op === "add") {
+    const indexProblem = arrayIndexProblem(target, segments, data);
+    if (indexProblem) return { error: indexProblem };
+  }
+  const write = checkWrite(target, op, operation.path, value);
   if (write.error) return write;
   return { ...write, segments, operation: write.steps[0] };
 }
+function arrayIndexProblem(target, segments, data) {
+  if (target.parentKind !== "array" || segments.at(-1) === "-") return null;
+  const array = valueAt(data, segments.slice(0, -1));
+  return Number(segments.at(-1)) > (array?.length ?? 0) ? "数组下标超出范围" : null;
+}
 function valueAt(data, segments) {
-  return segments.reduce((current, segment) => current?.[segment], data);
+  return segments.reduce(
+    (current, segment) => current !== null && typeof current === "object" && Object.hasOwn(current, segment) ? current[segment] : void 0,
+    data
+  );
 }
 function applyPatch2(schema, data, operations) {
   if (!Array.isArray(operations)) {
@@ -1001,8 +1064,8 @@ function stripCodeFence(text) {
 var NESTED_ERROR = "更新块嵌套或交叉，已忽略";
 var OPEN_ANALYSIS_ERROR = "<analysis> 未闭合，已忽略";
 var IN_OPEN_ANALYSIS_ERROR = "位于未闭合的 <analysis> 中，已忽略";
-var BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/;
-var ANALYSIS_TAGS = /<(\/?)analysis>/g;
+var BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/i;
+var ANALYSIS_TAGS = /<(\/?)analysis>/gi;
 function analysisCloseAfter(source, from) {
   let depth = 0;
   for (const match of source.slice(from).matchAll(ANALYSIS_TAGS)) {
@@ -1013,7 +1076,7 @@ function analysisCloseAfter(source, from) {
   return -1;
 }
 var withNested = (blocks) => blocks.flatMap((block) => [block, ...withNested(block.nested)]);
-function readBlock(source, block) {
+function readBlock(source, block, readPatch2) {
   const result = {
     id: block.id,
     start: block.start,
@@ -1029,19 +1092,19 @@ function readBlock(source, block) {
   if (patches.length === 0) return { ...result, error: "缺少 <GVUJSONPatch>" };
   if (patches.length > 1) return { ...result, error: "有多个 <GVUJSONPatch>，无法判断以哪个为准" };
   try {
-    return { ...result, operations: JSON.parse(stripCodeFence(patches[0][1])) };
+    return { ...result, operations: readPatch2(stripCodeFence(patches[0][1])) };
   } catch (error) {
-    return { ...result, error: `GVUJSONPatch 不是合法的 JSON：${error.message}` };
+    return { ...result, error: `GVUJSONPatch 无法解析：${error.message}` };
   }
 }
-function extractBlocks(text) {
+function extractBlocks(text, readPatch2 = JSON.parse) {
   const source = String(text ?? "");
   const stack = [];
   const topLevel = [];
   const adopt = (blocks) => (stack.length > 0 ? stack.at(-1).inner : topLevel).push(...blocks);
   let ambiguousUntil = -1;
   for (const match of source.matchAll(TOKEN_PATTERN)) {
-    const token = { closing: match[1] === "/", id: match[2] ?? null, start: match.index, end: match.index + match[0].length, inner: [] };
+    const token = { closing: match[1] === "/", id: match[2]?.toLowerCase() ?? null, start: match.index, end: match.index + match[0].length, inner: [] };
     if (!token.closing) {
       if (token.id !== null || stack.some((element) => element.id !== null)) stack.push(token);
       continue;
@@ -1051,7 +1114,7 @@ function extractBlocks(text) {
     let cut = false;
     if (index < 0 && token.id !== null) {
       const owner = stack.slice(0, floor).findLastIndex((element) => element.id !== null);
-      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every((element) => element.id === null) && !source.includes(`</${BLOCK_NAME}${token.id}>`, token.end)) {
+      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every((element) => element.id === null) && !new RegExp(`</GlobalUpdateVariable_${token.id}>`, "i").test(source.slice(token.end))) {
         index = owner;
         cut = true;
       }
@@ -1089,9 +1152,10 @@ function extractBlocks(text) {
   }
   while (stack.length > 0) {
     const element = stack.pop();
-    if (element.id === null) {
+    const owner = stack.at(-1);
+    const mentioned = element.id === null && Boolean(owner?.id) && source.slice(owner.end, element.start).trim() !== "";
+    if (element.id === null && !mentioned) {
       for (const member of withNested(element.inner)) member.error ??= IN_OPEN_ANALYSIS_ERROR;
-      const owner = stack.at(-1);
       if (owner?.id) {
         const cut = { id: owner.id, start: owner.start, end: source.length, error: OPEN_ANALYSIS_ERROR, nested: [] };
         stack.pop();
@@ -1100,7 +1164,7 @@ function extractBlocks(text) {
     }
     adopt(element.inner);
   }
-  return withNested(topLevel).sort((a, b) => a.start - b.start).map((block) => readBlock(source, block));
+  return withNested(topLevel).sort((a, b) => a.start - b.start).map((block) => readBlock(source, block, readPatch2));
 }
 function settleBlocks(decl, baseData, blocks) {
   let data = baseData;
@@ -1241,7 +1305,7 @@ function entryProblem(entry) {
   }
   return null;
 }
-function validateWorldbook(book, label, regexNames) {
+function validateWorldbook(book, label, regexNames, schemaIds) {
   if (!isObject(book)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
@@ -1261,6 +1325,8 @@ function validateWorldbook(book, label, regexNames) {
       if (matched?.kind !== "structure") continue;
       const result = parseStructureEntry(entry.content ?? "", matched.id);
       if (!result.ok) errors.push(`${label}的 ${entry.comment} 不合格：${result.error}`);
+      if (schemaIds.has(matched.id)) errors.push(`${label}的 ${entry.comment} 与包内其他结构条目的 ID 重复`);
+      schemaIds.add(matched.id);
     }
   }
   if (!Array.isArray(book.正则) || !book.正则.every((name) => typeof name === "string")) {
@@ -1296,8 +1362,9 @@ function validatePackage(raw) {
     regexNames.add(regex.scriptName);
   });
   const bookNames = /* @__PURE__ */ new Set();
+  const schemaIds = /* @__PURE__ */ new Set();
   raw.世界书.forEach((book, index) => {
-    errors.push(...validateWorldbook(book, `第 ${index + 1} 本世界书`, regexNames));
+    errors.push(...validateWorldbook(book, `第 ${index + 1} 本世界书`, regexNames, schemaIds));
     if (!isNonEmptyString(book?.名称)) return;
     if (bookNames.has(nameKey(book.名称))) errors.push(`世界书名称“${book.名称}”重复`);
     bookNames.add(nameKey(book.名称));
@@ -1372,6 +1439,18 @@ var hostWindow = window.parent ?? window;
 var notifier = globalThis.toastr ?? hostWindow.toastr;
 var tavernContext = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
 var readInitVar = (text) => (globalThis.YAML ?? hostWindow.YAML).parse(substitudeMacros(text));
+function readPatch(text) {
+  try {
+    return JSON.parse(text);
+  } catch (jsonError) {
+    try {
+      return (globalThis.YAML ?? hostWindow.YAML).parse(text);
+    } catch {
+      throw jsonError;
+    }
+  }
+}
+var blocksIn = (text) => extractBlocks(text, readPatch);
 function report(problems) {
   for (const problem of problems) {
     if (state.reported.has(problem)) continue;
@@ -1423,7 +1502,7 @@ async function scanWorldbooks() {
     const inits = /* @__PURE__ */ new Map();
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
-      if (matched?.kind === "init") inits.set(matched.id, entry.content);
+      if (matched?.kind === "init") inits.set(matched.id, [...inits.get(matched.id) ?? [], entry.content]);
     }
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
@@ -1448,10 +1527,6 @@ async function scanWorldbooks() {
     state.declsChat = chatKey;
   }
   return { decls, mentioned, problems, failed, seq };
-}
-async function loadDeclarations() {
-  const scan = await scanWorldbooks();
-  return scan.seq === state.scanSeq ? scan.decls : state.decls;
 }
 function lastMessageId() {
   return tavernContext().chat.length - 1;
@@ -1503,7 +1578,7 @@ function parentBase(decl, floor) {
   let data = structuredClone(decl.defaultData);
   for (let index = 0; index < floor; index += 1) {
     const message = isAssistantFloor(index);
-    if (message) data = settleBlocks(decl, data, extractBlocks(message.message)).data;
+    if (message) data = settleBlocks(decl, data, blocksIn(message.message)).data;
   }
   return data;
 }
@@ -1514,7 +1589,7 @@ function initializeMissing(decls, floor) {
   );
   if (missing.length === 0) return [];
   const text = isAssistantFloor(floor)?.message;
-  const blocks = text === void 0 ? [] : extractBlocks(text);
+  const blocks = text === void 0 ? [] : blocksIn(text);
   const updates = withFloorCache(
     () => missing.map((decl) => {
       return { id: decl.id, data: settleBlocks(decl, parentBase(decl, floor), blocks).data };
@@ -1636,7 +1711,7 @@ function matchesRound(round, messageId, type) {
 function settleFloor(messageId, decls) {
   const message = isAssistantFloor(messageId);
   if (!message || decls.size === 0) return true;
-  const blocks = extractBlocks(message.message);
+  const blocks = blocksIn(message.message);
   const updates = [];
   let complete = true;
   for (const decl of decls.values()) {
@@ -1684,7 +1759,7 @@ function ensureFloorConsistent(messageId) {
 function hasBlocksThrough(id, floor) {
   for (let index = floor; index >= 0; index -= 1) {
     const message = isAssistantFloor(index);
-    if (message && extractBlocks(message.message).some((block) => block.id === id)) return true;
+    if (message && blocksIn(message.message).some((block) => block.id === id)) return true;
   }
   return false;
 }
@@ -1898,6 +1973,10 @@ function assertIdle() {
 }
 async function replayFloors(start) {
   assertIdle();
+  const chatKey = currentChatKey();
+  const scan = await scanWorldbooks();
+  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error("聊天已切换，请重试");
+  assertIdle();
   const last = lastMessageId();
   if (last < 0) throw new Error("当前聊天没有楼层");
   if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
@@ -2034,17 +2113,12 @@ var refreshChat = guarded("切换聊天", async () => {
   const scan = await scanWorldbooks();
   if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) return;
   if (!isGenerating()) processTouched();
-  ensureFloorConsistent(lastMessageId());
+  recheckFloor(lastMessageId());
   if (!isGenerating()) initializeMissing(scan.decls, lastMessageId());
   renderAllDisplays();
 });
 eventOn(tavern_events.CHAT_CHANGED, refreshChat);
-guarded("初始化", async () => {
-  await loadDeclarations();
-  if (!isGenerating()) processTouched();
-  if (!isGenerating() && state.declsChat === currentChatKey()) initializeMissing(state.decls, lastMessageId());
-  renderAllDisplays();
-})();
+refreshChat();
 var PACKAGE_CSS = `
 .gvu-overlay {
   /* 显式给出视口尺寸：SillyTavern 移动端布局下 inset: 0 得到的高度为 0 */
@@ -2260,9 +2334,10 @@ var PACKAGE_CSS = `
   position: absolute; right: 0; top: calc(100% + 4px); z-index: 2; min-width: 240px; max-width: 360px; padding: 4px;
   border: 1px solid var(--gvu-line); border-radius: 10px; background: rgb(from var(--SmartThemeBlurTintColor, #1c1c1e) r g b / 0.98);
   backdrop-filter: blur(24px); box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.45);
-  opacity: 0; transform: translateY(-4px); pointer-events: none; transition: opacity 0.15s, transform 0.15s var(--gvu-ease);
+  opacity: 0; transform: translateY(-4px); pointer-events: none; visibility: hidden;
+  transition: opacity 0.15s, transform 0.15s var(--gvu-ease), visibility 0s 0.15s;
 }
-.gvu-dd.is-open .gvu-dd-list { opacity: 1; transform: none; pointer-events: auto; }
+.gvu-dd.is-open .gvu-dd-list { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition-delay: 0s; }
 .gvu-dd-option { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: none; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gvu-dd-option:hover { background: var(--gvu-soft); }
 .gvu-dd-option[aria-selected="true"] { background: var(--gvu-tint); }
@@ -3031,6 +3106,7 @@ function renderImport(view) {
     );
   }
   function showReview(animate, notice) {
+    if (view.generation !== generation) return;
     const itemsArea = h("div");
     const allowedArea = h("div");
     const locations = currentLocations();
@@ -3224,7 +3300,7 @@ function renderImport(view) {
       plan = toPlan(bookItems, regexItems, regexBaseline);
       await writeConfirmed(start, plan, frozenPkg, frozenLocation);
     } catch (error) {
-      if (plan?.started) showResult(plan, frozenPkg, frozenLocation);
+      if (plan?.started) showOutcome(plan, frozenPkg, frozenLocation);
       else showReview(false, null);
       throw error;
     } finally {
@@ -3250,7 +3326,16 @@ function renderImport(view) {
     updateRecord(frozenPkg.名称, () => ({ 版本: frozenPkg.版本, 作者: frozenPkg.作者, 时间: (/* @__PURE__ */ new Date()).toISOString(), 位置: frozenLocation, 世界书: {}, 正则: {} }));
     start.empty().append(icon("spinner").addClass("fa-spin"), "正在写入");
     await writePending(frozenPkg, plan, frozenLocation);
-    showResult(plan, frozenPkg, frozenLocation);
+    showOutcome(plan, frozenPkg, frozenLocation);
+  }
+  function showOutcome(plan, frozenPkg, frozenLocation) {
+    if (view.generation === generation) {
+      showResult(plan, frozenPkg, frozenLocation);
+      return;
+    }
+    const done = [...plan.books, ...plan.regexes].every((item) => item.状态 === "已写入");
+    const summary = done ? `“${frozenPkg.名称}”已全部写入` : `“${frozenPkg.名称}”有项目未完成写入，请重新导入`;
+    packageNotifier?.[done ? "success" : "warning"]([summary, ...plan.notices].join("。"), "GVU");
   }
   function showResult(plan, frozenPkg, frozenLocation) {
     const rows = [...plan.books.map((item) => ["book", item]), ...plan.regexes.map((item) => ["code", item])];
@@ -3296,7 +3381,7 @@ function renderImport(view) {
       onclick: guarded("重试", async () => {
         retry.prop("disabled", true);
         await writePending(frozenPkg, plan, frozenLocation);
-        showResult(plan, frozenPkg, frozenLocation);
+        showOutcome(plan, frozenPkg, frozenLocation);
       })
     });
     view.foot.append(h("span", { class: "gvu-foot-info" }), button("关闭", { kind: "is-ghost", onclick: () => view.close() }), retry);
@@ -3491,7 +3576,7 @@ async function renderStoredData(view) {
     if (active || blocked) {
       return h(
         "div",
-        { class: "gvu-row is-disabled", "aria-disabled": "true", title: active ? "所在世界书仍生效，取消挂载后才能清除" : blocked, "data-name": id },
+        { class: "gvu-row is-disabled", "aria-disabled": "true", title: active ? "所在世界书仍生效，取消挂载后才能清除" : blocked, "data-name": id.toLowerCase() },
         h("span", { class: "gvu-check" }),
         h("span", { class: "gvu-row-name" }, id),
         active && badge("生效中"),
@@ -3540,6 +3625,7 @@ async function renderStoredData(view) {
   }
 }
 var panelOpen = false;
+var closeOpenPanel = null;
 function ensurePackageStyle() {
   const style = $(`#${PACKAGE_STYLE_ID}`);
   if (style.length === 0) $("head").append($("<style>", { id: PACKAGE_STYLE_ID }).text(PACKAGE_CSS));
@@ -3584,7 +3670,7 @@ function openPanel() {
     event.stopPropagation();
   });
   const onKey = (event) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.isComposing) return;
     event.stopPropagation();
     if (openDropdown) openDropdown.close();
     else close();
@@ -3594,7 +3680,13 @@ function openPanel() {
   show("导入");
   parentWindow.requestAnimationFrame(() => overlay.addClass("is-open"));
   panel[0].focus();
+  closeOpenPanel = () => {
+    close();
+    overlay.remove();
+  };
   function close() {
+    view.generation += 1;
+    closeOpenPanel = null;
     openDropdown?.close();
     parentDocument.removeEventListener("keydown", onKey, true);
     overlay.removeClass("is-open");
@@ -3630,7 +3722,10 @@ $("#extensionsMenu", parentDocument).append(
     h("span", {}, BUTTON_NAME)
   )
 );
-$(window).on("pagehide", () => $(`#${WAND_ITEM_ID}`, parentDocument).remove());
+$(window).on("pagehide", () => {
+  closeOpenPanel?.();
+  $(`#${WAND_ITEM_ID}`, parentDocument).remove();
+});
 /*! Bundled license information:
 
 fast-json-patch/module/helpers.mjs:

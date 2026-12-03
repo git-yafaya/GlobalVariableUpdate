@@ -4,7 +4,7 @@
 
 Global-worldbook Variable Update: a Tavern Helper script that lets global (non-character) worldbooks keep their own variables without conflicting with a character card's MVU.
 
-This is the 0.1.0 development version. Only the core loop is implemented: it scans worldbooks for structure entries, injects the structure and current data every turn, settles the `<GlobalUpdateVariable_ID>` update blocks the model outputs, and shows the data under each reply. It also supports GVU packages (a worldbook and its paired regexes packed into one JSON file that users import in one step) and clearing the data that unbound worldbooks left in a chat. The panel's Data page and the script buttons also offer MVU-style maintenance actions: reprocess variables, replay floors, reload initial variables, and clear old floors' variables.
+This is the 0.1.0 development version. Only the core loop is implemented: it scans worldbooks for structure entries, injects the structure and current data every turn, settles the `<GlobalUpdateVariable_ID>` update blocks the model outputs, and shows the data under each reply. It also supports GVU packages (a worldbook and its paired regexes packed into one JSON file that users import in one step) and clearing the data that unbound worldbooks left in a chat. The panel's Data page and the script buttons also offer MVU-style maintenance actions: reprocess variables, replay floors, reload initial variables, and clear old floors' variables. The Data page also lets you choose which script buttons are shown.
 
 ## Requirements
 

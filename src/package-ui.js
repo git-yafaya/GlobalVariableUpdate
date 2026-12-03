@@ -1336,6 +1336,17 @@ function maintenanceSection(view, generation, showActions) {
   );
 }
 
+/** 选择输入框上方显示哪些 GVU 脚本按钮，与脚本设置中的显示开关是同一份数据。 */
+function scriptButtonsSection() {
+  const visible = new Map(getScriptButtons().map(({ name, visible }) => [name, visible]));
+  const setVisible = (name, on) => replaceScriptButtons(getScriptButtons().map(entry => (entry.name === name ? { ...entry, visible: on } : entry)));
+  const rows = [BUTTON_NAME, ...Object.keys(MAINTENANCE_BUTTONS)].map(name => {
+    const row = selectRow(name, maintenance('脚本按钮', on => setVisible(name, on)));
+    return visible.get(name) ? row.addClass('is-on').attr('aria-checked', 'true') : row;
+  });
+  return section('脚本按钮', h('div', { class: 'gvu-tools is-list' }, rows));
+}
+
 /** 列出当前聊天已登记的 ID，清除选中的 ID（设计草稿第十一节）；仍生效的 ID 不能选。 */
 async function renderStoredData(view) {
   const generation = view.generation;
@@ -1369,6 +1380,7 @@ async function renderStoredData(view) {
     view.body.append(
       h('div', { class: 'gvu-empty', style: 'padding: 48px 12px' }, icon('database'), '当前聊天没有 GVU 数据'),
       h('div', { style: 'margin-top: 18px' }, maintenanceSection(view, generation, () => view.foot.empty())),
+      h('div', { style: 'margin-top: 18px' }, scriptButtonsSection()),
     );
     return;
   }
@@ -1395,7 +1407,11 @@ async function renderStoredData(view) {
     return row.append(meta);
   });
   const list = column('当前聊天的数据', rows, '搜索 ID', '');
-  view.body.append(list.element, h('div', { style: 'margin-top: 24px' }, maintenanceSection(view, generation, showActions)));
+  view.body.append(
+    list.element,
+    h('div', { style: 'margin-top: 24px' }, maintenanceSection(view, generation, showActions)),
+    h('div', { style: 'margin-top: 18px' }, scriptButtonsSection()),
+  );
   showActions();
 
   function showActions() {

@@ -87,6 +87,7 @@ All documents are in Chinese.
 | [Worldbook template](docs/通用世界书模板.md) | Ready-to-use worldbook entries |
 | [Update-block hiding regex template](docs/通用更新块隐藏正则模板.md) | Regex that hides update blocks from the display and the prompt |
 | [Status-bar regex template](docs/状态栏正则模板.md) | Regex that turns placeholders into a status bar |
+| [Authoring skill](.claude/skills/gvu-worldbook/SKILL.md) | Lets agents such as Claude Code write GVU worldbooks by the protocol; copy the folder to `~/.claude/skills/` to use it |
 | [Design draft](docs/设计草稿.md) | Runtime mechanics and verified host interfaces, for developers |
 
 ## Development

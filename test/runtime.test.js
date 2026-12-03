@@ -930,6 +930,18 @@ test('重新读取初始变量：初始化还没有数据的 ID，已有的不�
   assert.equal(variablesOf(env.chat[2]).aaa, undefined, '已有数据的 ID 不另写');
 });
 
+test('重新读取初始变量：每次都提示仍存在的错误，自动扫描不重复提示', async () => {
+  const env = await setup({ ids: [], chat: [ai('开场白')] });
+  const warnings = [];
+  globalThis.toastr.warning = message => warnings.push(message);
+  env.books = { 书: [{ name: '[GSchema_bad] 结构', content: '{' }] };
+  await env.runtime.reloadInitialData();
+  await env.runtime.reloadInitialData();
+  assert.equal(warnings.length, 2);
+  await env.emit('CHAT_CHANGED');
+  assert.equal(warnings.length, 2, '自动扫描不再重复提示');
+});
+
 test('状态栏占位符：结算后补在回复末尾，续写后挪回末尾，发送前从提示词中去掉', async () => {
   const placeholder = '\n\n<GlobalStatusPlaceHolderImpl_aaa/>';
   const env = await setup({ chat: [user('你好'), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });

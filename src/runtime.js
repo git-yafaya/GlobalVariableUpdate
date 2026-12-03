@@ -1120,6 +1120,8 @@ export async function clearOldFloors() {
 export async function reloadInitialData() {
   if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再试');
   const chatKey = currentChatKey();
+  // 自动扫描对同一问题只提示一次，免得每轮刷屏；用户主动重读时要把仍存在的问题再提示一遍
+  state.reported.clear();
   const scan = await scanWorldbooks();
   if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重试');
   const initialized = initializeMissing(scan.decls, lastMessageId());

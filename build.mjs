@@ -13,7 +13,7 @@ const { version } = JSON.parse(await readFile(new URL('./package.json', import.m
 if (!sources[0].includes(CORE_IMPORT)) throw new Error('src/core.js 中找不到 fast-json-patch 的导入语句');
 
 const output = [
-  `// GVU ${version}：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。`,
+  `// GlobalVarUpdate（GVU）${version}：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。`,
   ...sources.map(source =>
     source
       .replace(CORE_IMPORT, `import * as jsonpatchModule from '${JSON_PATCH_CDN}';`)

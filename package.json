@@ -2,7 +2,7 @@
   "name": "gvu",
   "version": "0.1.0",
   "private": true,
-  "description": "全局世界书变量更新：让全局世界书维护自己的变量，不与角色卡内的 MVU 冲突",
+  "description": "GlobalVarUpdate（GVU，全局世界书变量更新）：让全局世界书维护自己的变量，不与角色卡内的 MVU 冲突",
   "type": "module",
   "license": "MIT",
   "scripts": {

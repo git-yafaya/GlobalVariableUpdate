@@ -188,6 +188,21 @@ test('续写时旧块被隐藏正则去掉、又写出相同的块：仍算一�
   assert.deepEqual(listOf(env, 1), ['签到', '补签'], '改了更新块时从续写前的基线重算');
 });
 
+test('续写前缀开头的空白被宿主修剪：仍能定位新写部分，原样重写的旧块算一次新动作', async () => {
+  const first = `<plan>计划</plan>\n\n签到了${push('aaa', '签到')}`;
+  const hidePlanAndBlocks = text => hideBlocks(text).replace(/<plan>[\s\S]*?<\/plan>/g, '');
+  const env = await setup({ chat: [user('你好'), settledFloor(first, { x: 1, 列表: ['签到'] })], regex: hidePlanAndBlocks });
+  const warnings = [];
+  globalThis.toastr.warning = message => warnings.push(message);
+  await env.generate('continue', () => {
+    // 前缀是“\n\n签到了”，SillyTavern 修剪后写回的正文从“签到了”开始
+    env.chat[1].message = `签到了${push('aaa', '签到')}`;
+    return 1;
+  });
+  assert.deepEqual(listOf(env, 1), ['签到', '签到']);
+  assert.deepEqual(warnings.filter(text => text.includes('无法确定新写部分')), []);
+});
+
 test('并行的 quiet 生成不清掉正在进行的续写', async () => {
   const env = await setup({ chat: [user('你好'), settledFloor(`开头${set('aaa', 7)}`, { x: 7, 列表: [] })] });
   env.dataset.generating = 'true';

@@ -431,9 +431,11 @@ async function promptPrefixOf(text) {
 function continueBoundary(round, text) {
   // 宿主拼进的附件或标题会随续写写回正文，其中的块不能当作模型新写的
   if (round.hostAdded) return null;
+  // SillyTavern 开启“修剪空格”（默认开启）时对写回的整段正文 trim（script.js cleanUpMessage），前缀开头的空白也会去掉
+  const variants = text => [text, text.trimEnd(), text.trimStart(), text.trim()];
   const candidates = [];
-  if (typeof round.prefix === 'string') candidates.push(round.prefix, round.prefix.trimEnd());
-  if (round.before) candidates.push(round.before, round.before.trimEnd());
+  if (typeof round.prefix === 'string') candidates.push(...variants(round.prefix));
+  if (round.before) candidates.push(...variants(round.before));
   const hit = candidates.find(candidate => text.startsWith(candidate) && (candidate !== '' || round.prefix === ''));
   return hit === undefined ? null : hit.length;
 }

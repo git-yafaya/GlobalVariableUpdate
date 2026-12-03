@@ -28,7 +28,7 @@ The build output is `dist/gvu.js`. Paste its entire content into a new Tavern He
 
 ## Writing worldbooks
 
-See the [author protocol](docs/作者协议.md) (Chinese). Design and runtime details are in the [design draft](docs/设计草稿.md) (Chinese).
+See the [author protocol](docs/作者协议.md) (Chinese) and ready-to-use templates (Chinese): [worldbook template](docs/通用世界书模板.md), [update-block hiding regex template](docs/通用更新块隐藏正则模板.md), and [status-bar regex template](docs/状态栏正则模板.md). Design and runtime details are in the [design draft](docs/设计草稿.md) (Chinese).
 
 ## Acknowledgements
 

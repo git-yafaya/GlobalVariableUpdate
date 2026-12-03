@@ -318,6 +318,36 @@ function parentBase(decl, floor) {
   return { data: structuredClone(decl.defaultData), pending: Boolean(decl.completion) };
 }
 
+/**
+ * 与 MVU 相同：已挂载的 ID 在聊天中还没有数据时，立即把初始变量写入 floor，不等模型回复，出错也在发送前提示。
+ * floor 及之前除开场楼外还没有 AI 回复时视为新开局，不需要补全；否则是中途挂载，有补全条目时标记待补全。
+ */
+function initializeMissing(decls, floor) {
+  const chat = tavernContext().chat;
+  if (floor < 0 || floor >= chat.length || decls.size === 0) return;
+  const missing = withFloorCache(() =>
+    [...decls.values()].filter(decl => !isForeignAt(floor, decl.id) && !findParentRecord(decl.id, floor + 1)),
+  );
+  if (missing.length === 0) return;
+  const fresh = !Array.from({ length: floor }, (_unused, index) => index + 1).some(index => isAssistantFloor(index));
+  const text = isAssistantFloor(floor)?.message;
+  updateVariablesWith(
+    variables => {
+      const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
+      for (const decl of missing) {
+        variables[decl.id] = structuredClone(decl.defaultData);
+        registry[decl.id] = { 协议: PROTOCOL_VERSION, 待补全: !fresh && Boolean(decl.completion), 已结算: [] };
+        // 写在 AI 楼层时记下正文指纹，核对时视为与正文一致
+        if (text !== undefined) registry[decl.id].正文指纹 = fingerprint(text);
+      }
+      variables[REGISTRY_KEY] = registry;
+      return variables;
+    },
+    { type: 'message', message_id: floor },
+  );
+  state.floorCache?.delete(floor);
+}
+
 function isAssistantFloor(messageId) {
   // 负数在 getChatMessages 中表示倒数楼层，这里只接受实际楼层号
   if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId()) return null;
@@ -392,6 +422,8 @@ async function prepareRound(type, seq, chatKey) {
   const targetFloor = replacesLast ? last : last + 1;
   // 重新生成时末楼会被删掉，从它之前看
   const foreignFloor = type === 'regenerate' && replacesLast ? last - 1 : last;
+  // 初始变量写在本轮回复之前的楼层：原地生成时写到目标的上一楼，结算时从那里接续
+  initializeMissing(scan.decls, replacesLast ? last - 1 : last);
   const injected = new Map();
   const own = new Map();
   const items = [];
@@ -1058,6 +1090,7 @@ const refreshChat = guarded('切换聊天', async () => {
   // 先处理扫描期间记下的改动（可能改了更早的楼层），再核对最后一楼：下一轮会沿用它的数据
   if (!isGenerating()) processTouched();
   ensureFloorConsistent(lastMessageId(), 'open');
+  if (!isGenerating()) initializeMissing(scan.decls, lastMessageId());
   renderAllDisplays();
 });
 
@@ -1066,5 +1099,6 @@ eventOn(tavern_events.CHAT_CHANGED, refreshChat);
 guarded('初始化', async () => {
   await loadDeclarations();
   if (!isGenerating()) processTouched();
+  if (!isGenerating() && state.declsChat === currentChatKey()) initializeMissing(state.decls, lastMessageId());
   renderAllDisplays();
 })();

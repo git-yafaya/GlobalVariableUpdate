@@ -226,7 +226,7 @@ test('只重算与正文不符的 ID，相符的保留原值', async () => {
   const env = await setup({ ids: ['aaa', 'bbb'], chat: [user('你好'), floor] });
   await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 1, swipeId: 0, newSwipeId: 0 });
   assert.equal(valueOf(env, 1), 7);
-  assert.equal(variablesOf(env.chat[1]).bbb, undefined, '正文中没有 bbb 的块，不补写，读取时沿用父层');
+  assert.deepEqual(variablesOf(env.chat[1]).bbb, { x: 1, 列表: [] }, '正文中没有 bbb 的块，不重算；聊天里还没有 bbb 的数据，按初始变量写入');
 });
 
 test('删除当前候选时，等新候选的正文同步后再核对', async () => {
@@ -828,10 +828,43 @@ test('流式续写出字前取消编辑、随后断流：仍按续写前的快�
 });
 
 test('初始变量先展开宏再解析', async () => {
-  const env = await setup({ chat: [user('你好')] });
+  const env = await setup({ ids: [], chat: [user('你好')] });
   env.books = { 书: [{ name: '[GSchema_aaa] 结构', content: STRUCTURE('aaa') }, { name: '[GInitVar_aaa] 初始变量', content: '{"x": 2, "列表": ["{{user}}"]}' }] };
   await env.emit('CHAT_CHANGED');
   await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
   assert.match(env.injected, /"\/列表": \["小白"\]/);
   assert.match(env.injected, /"\/x": 2/);
+});
+
+const fillEntry = id => ({ name: `[GFillVar_${id}] 补全`, content: '请补全。' });
+
+test('打开聊天即把初始变量写入最新楼层：新开局不需要补全', async () => {
+  const env = await setup({ ids: [], chat: [ai('开场白')] });
+  env.books = { 书: [...entriesOf('aaa'), fillEntry('aaa')] };
+  await env.emit('CHAT_CHANGED');
+  assert.equal(valueOf(env, 0), 1, '发送前就已写入开场楼');
+  assert.equal(variablesOf(env.chat[0]).gvu.aaa.待补全, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  assert.doesNotMatch(env.injected, /请补全/);
+});
+
+test('中途挂载时写入最新楼层并标记待补全，已有数据时不再改动', async () => {
+  const env = await setup({ ids: [], chat: [ai('开场白'), user('你好'), ai('回复')] });
+  env.books = { 书: [...entriesOf('aaa'), fillEntry('aaa')] };
+  await env.emit('CHAT_CHANGED');
+  assert.equal(valueOf(env, 2), 1);
+  assert.equal(variablesOf(env.chat[0]).aaa, undefined, '只写最新楼层');
+  assert.equal(variablesOf(env.chat[2]).gvu.aaa.待补全, true);
+  env.chat.push(user('继续'), ai(`回复二${set('aaa', 5)}`));
+  await env.emit('CHAT_CHANGED');
+  assert.equal(variablesOf(env.chat[4]).aaa, undefined, '聊天里已有数据时不再按初始变量写入');
+});
+
+test('发送前挂载的书在注入前写入；原地生成时写在目标的上一楼', async () => {
+  const env = await setup({ ids: [], chat: [user('你好'), ai('回复')] });
+  env.books = { 书: entriesOf('aaa') };
+  await env.emit('GENERATION_AFTER_COMMANDS', 'swipe', {}, false);
+  assert.equal(valueOf(env, 0), 1, '写在被重新生成的楼层之前');
+  assert.equal(variablesOf(env.chat[1]).aaa, undefined);
+  assert.match(env.injected, /"\/x": 1/);
 });

@@ -4,7 +4,7 @@ import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKe
 import { PACKAGE_CSS } from './package-style.js';
 
 const BUTTON_NAME = 'GVU';
-const PANEL_TITLE = '全局世界书变量更新';
+const PANEL_TITLE = 'GlobalVarUpdate';
 const INDEX_KEY = '导入记录';
 const PACKAGE_STYLE_ID = 'gvu-package-style';
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;

@@ -56,13 +56,13 @@ Requires SillyTavern and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Run
 
 ```js
 try {
-  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
 } catch {
-  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
 }
 ```
 
-If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. To upgrade, change the version in the addresses.
+If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. Updates within 0.1.x load automatically, possibly a few days late. For a new version with format changes (such as 0.2), change 0.1 in the addresses to the new version.
 
 ## Usage
 

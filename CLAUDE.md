@@ -18,7 +18,7 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/package.js`：GVU 包的打包与导入校验。
 - `src/package-ui.js`、`src/package-style.js`：面板（打包、导入、记录、数据四页），魔法棒入口和脚本按钮。
 - `test/`：`node --test`，三份测试对应 core、package、runtime。
-- `build.mjs`：把 `src/` 合并成单文件，再用 esbuild 打包进 `fast-json-patch`，生成 `dist/gvu.js`。`dist/` 下只提交 `gvu.js`：README 的安装地址经 jsDelivr 按版本标签读取它，改了 `src/` 须重新构建并一并提交。
+- `build.mjs`：把 `src/` 合并成单文件，再用 esbuild 打包进 `fast-json-patch`，生成 `dist/gvu.js`，同时生成供玩家导入的酒馆助手脚本 `dist/GlobalVarUpdate-v<次版本>.json`（不提交，由用户自行发布）。`dist/` 下只提交 `gvu.js`：安装地址经 jsDelivr 按次版本范围（如 `@0.1`）读取最新标签中的它，改了 `src/` 须重新构建并一并提交。
 
 ## 常用命令
 
@@ -56,6 +56,7 @@ node dev-server.mjs   # 在 127.0.0.1:8765 提供 dist/，供酒馆开发脚本�
 
 - 涉及酒馆、酒馆助手、MVU 的接口和行为，先查源码或可靠参考再写，在设计草稿里注明出处（仓库、提交、文件行号）；没核实的标“待核实”。
 - 公开仓库、推送、CDN 发布都要用户点头。
+- 发版：修改 package.json 的版本，构建，提交，打 `v<版本>` 标签，推送 main 和标签，再清除 jsDelivr 缓存（`curl https://purge.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@<次版本>/dist/gvu.js`）。只修复问题时升补丁号，会自动推给所有玩家；作者可见的格式有变化时升次版本号，并同步 README 中的地址。
 - `docs/` 下的两份文档面向他人：按书面标准写，不用口语，用全角标点。
 - 说明文字（README、协议、草稿等）的标题和首次提及写全称 GlobalVarUpdate（简称 GVU），之后可用简称。英文全称照 MVU 的 MagVarUpdate 拼法，不用旧名 Global-worldbook Variable Update（用户 2026-12-03）。
 - 本机路径、用户许可、私人项目等个人信息写在 `CLAUDE.local.md`，不写进会提交的文件。

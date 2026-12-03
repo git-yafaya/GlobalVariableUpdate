@@ -56,13 +56,13 @@
 
 ```js
 try {
-  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
 } catch {
-  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
 }
 ```
 
-第一个地址无法访问时，脚本自动改用第二个；两个都无法访问时，可以把仓库中 [`dist/gvu.js`](dist/gvu.js) 的全部内容直接粘贴进脚本。升级时把地址中的版本号改为新版本。
+第一个地址无法访问时，脚本自动改用第二个；两个都无法访问时，可以把仓库中 [`dist/gvu.js`](dist/gvu.js) 的全部内容直接粘贴进脚本。0.1.x 的更新会自动加载，可能延迟数天；格式有变化的新版本（如 0.2）需要把地址中的 0.1 改为新版本号。
 
 ## 使用
 

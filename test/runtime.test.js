@@ -959,3 +959,18 @@ test('打开聊天时初始化开场白楼层，同时补上状态栏占位符',
   assert.equal(valueOf(env, 0), 1);
   assert.equal(env.chat[0].message, '开场白\n\n<GlobalStatusPlaceHolderImpl_aaa/>');
 });
+
+test('作者配了对模型隐藏占位符的正则：续写写回的正文不含占位符，结算后补回末尾', async () => {
+  const placeholder = '\n\n<GlobalStatusPlaceHolderImpl_aaa/>';
+  const hidePlaceholder = text => text.replace(/<GlobalStatusPlaceHolderImpl_aaa\/>/g, '');
+  const original = `开头${set('aaa', 7)}`;
+  const env = await setup({ chat: [user('你好'), settledFloor(`${original}${placeholder}`, { x: 7, 列表: [] })], regex: hidePlaceholder });
+  await env.generate('continue', () => {
+    // SillyTavern 写回的是经过“仅提示词”正则处理的前缀加续文
+    env.chat[1].message = `${hidePlaceholder(env.chat[1].message)}续写${push('aaa', '续')}`;
+    return 1;
+  });
+  assert.equal(env.chat[1].message, `${original}\n\n续写${push('aaa', '续')}${placeholder}`);
+  assert.equal(valueOf(env, 1), 7);
+  assert.deepEqual(listOf(env, 1), ['续']);
+});

@@ -1254,6 +1254,83 @@ async function renderRecords(view) {
 
 // ── 数据 ──
 
+/**
+ * 对标 MVU 的修复按钮：重新处理最新一楼、从某楼起重演、重新读取初始变量、清除旧楼层的数据。
+ * 结果用提示告知；清除旧楼层在底栏确认。
+ */
+function maintenanceSection(view, generation, showActions) {
+  const run = (name, task) =>
+    guarded(name, async event => {
+      const trigger = event.currentTarget;
+      trigger.disabled = true;
+      try {
+        await task();
+      } catch (error) {
+        packageNotifier?.error(error.message, 'GVU');
+      } finally {
+        if (view.generation === generation) view.reload();
+      }
+    });
+  const start = h('input', { class: 'gvu-input', type: 'number', min: '0', step: '1', placeholder: '起始楼层', 'aria-label': '起始楼层' });
+  const replayNotice = ({ floors, kept }) => {
+    if (floors === 0) packageNotifier?.info('所选范围内没有 AI 回复', 'GVU');
+    else packageNotifier?.success(`已重算 ${floors} 个楼层`, 'GVU');
+    if (kept.length > 0) packageNotifier?.warning(`第 ${kept.join('、')} 楼续写前的块已被隐藏，保留原数据`, 'GVU');
+  };
+  const tool = (name, ...controls) => h('div', { class: 'gvu-tool' }, h('span', { class: 'gvu-tool-name' }, name), ...controls);
+  const confirmClear = () => {
+    const go = button('确认清除', {
+      kind: 'is-danger',
+      onclick: run('清除旧楼层变量', async () => {
+        const { changed, keptFrom } = await clearOldFloors();
+        if (keptFrom === null) packageNotifier?.info('有数据的楼层不足两个，无需清除', 'GVU');
+        else packageNotifier?.success(`已清除第 ${keptFrom} 楼之前 ${changed} 条回复的 GVU 数据`, 'GVU');
+      }),
+    });
+    view.foot
+      .empty()
+      .append(
+        h('span', { class: 'gvu-foot-info is-warn' }, '只保留最近两个有数据的楼层，更早楼层的 GVU 数据将被删除，需要时按正文重建'),
+        button('取消', { kind: 'is-ghost', onclick: showActions }),
+        go,
+      );
+  };
+  return section(
+    '维护',
+    h(
+      'div',
+      { class: 'gvu-tools' },
+      tool(
+        '重新处理变量',
+        button('处理', { kind: 'is-small', iconName: 'rotate-right', onclick: run('重新处理变量', async () => replayNotice(await replayFloors(lastMessageId()))) }),
+      ),
+      tool(
+        '重演楼层',
+        start,
+        button('重演', {
+          kind: 'is-small',
+          iconName: 'clock-rotate-left',
+          onclick: run('重演楼层', async () => replayNotice(await replayFloors(start.val() === '' ? 0 : Number(start.val())))),
+        }),
+      ),
+      tool(
+        '重新读取初始变量',
+        button('读取', {
+          kind: 'is-small',
+          iconName: 'file-import',
+          onclick: run('重新读取初始变量', async () => {
+            const { loaded, initialized, problems } = await reloadInitialData();
+            if (loaded.length === 0 && problems.length === 0) packageNotifier?.info('当前聊天没有挂载 GVU 世界书', 'GVU');
+            else if (initialized.length > 0) packageNotifier?.success(`已初始化 ${initialized.join('、')}`, 'GVU');
+            else if (problems.length === 0) packageNotifier?.info(`${loaded.join('、')} 均已有数据`, 'GVU');
+          }),
+        }),
+      ),
+      tool('清除旧楼层变量', button('清除', { kind: 'is-small', iconName: 'broom', onclick: confirmClear })),
+    ),
+  );
+}
+
 /** 列出当前聊天已登记的 ID，清除选中的 ID（设计草稿第十一节）；仍生效的 ID 不能选。 */
 async function renderStoredData(view) {
   const generation = view.generation;
@@ -1284,7 +1361,10 @@ async function renderStoredData(view) {
   }
   if (blocked) view.body.append(h('div', { style: 'margin-bottom: 14px' }, callout('is-err', 'circle-exclamation', blocked)));
   if (stored.length === 0) {
-    view.body.append(h('div', { class: 'gvu-empty', style: 'padding: 72px 12px' }, icon('database'), '当前聊天没有 GVU 数据'));
+    view.body.append(
+      h('div', { class: 'gvu-empty', style: 'padding: 48px 12px' }, icon('database'), '当前聊天没有 GVU 数据'),
+      h('div', { style: 'margin-top: 18px' }, maintenanceSection(view, generation, () => view.foot.empty())),
+    );
     return;
   }
   const selected = new Set();
@@ -1310,7 +1390,7 @@ async function renderStoredData(view) {
     return row.append(meta);
   });
   const list = column('当前聊天的数据', rows, '搜索 ID', '');
-  view.body.append(list.element);
+  view.body.append(list.element, h('div', { style: 'margin-top: 24px' }, maintenanceSection(view, generation, showActions)));
   showActions();
 
   function showActions() {

@@ -672,16 +672,17 @@ export function countRegisteredIds(chat) {
 }
 
 /**
- * 从每个楼层的全部 swipe 中删除指定 ID 的数据键及其登记；未登记的同名键属于其他扩展，不动。
+ * 从楼层 [0, until) 的全部 swipe 中删除指定 ID 的数据键及其登记；未登记的同名键属于其他扩展，不动。
+ * @param {string[] | null} requested 要删除的 ID；null 表示各 swipe 中已登记的全部 ID
  * @returns {number} 改动的 swipe 数
  */
-export function clearRegisteredIds(chat, requested) {
-  const ids = requested.filter(id => checkId(id) === null);
+export function clearRegisteredIds(chat, requested, until = chat.length) {
+  const ids = requested?.filter(id => checkId(id) === null);
   let changed = 0;
-  for (const message of chat) {
+  for (const message of chat.slice(0, until)) {
     for (const variables of swipeVariables(message)) {
       const registry = variables[REGISTRY_KEY];
-      const targets = ids.filter(id => typeof registry === 'object' && registry !== null && Object.hasOwn(registry, id));
+      const targets = (ids ?? registeredIdsOf(variables)).filter(id => typeof registry === 'object' && registry !== null && Object.hasOwn(registry, id));
       if (targets.length === 0) continue;
       for (const id of targets) {
         delete variables[id];

@@ -868,3 +868,59 @@ test('发送前挂载的书在注入前写入；原地生成时写在目标的�
   assert.equal(variablesOf(env.chat[1]).aaa, undefined);
   assert.match(env.injected, /"\/x": 1/);
 });
+
+// 酒馆中每个楼层的变量按回复候选存为数组
+const slotted = floor => ({ ...floor, variables: [floor.variables], swipe_id: 0 });
+
+test('重演：从指定楼层起按上一楼的数据依次重算', async () => {
+  const env = await setup({
+    chat: [user('你好'), slotted(settledFloor(`甲${set('aaa', 3)}`, { x: 3, 列表: [] })), user('继续'), slotted(settledFloor(`乙${push('aaa', 'b')}`, { x: 3, 列表: ['b'] }))],
+  });
+  // 历史楼层被改，后续楼层没有跟着重算
+  env.chat[1].message = `甲${set('aaa', 5)}`;
+  const result = await env.runtime.replayFloors(0);
+  assert.equal(result.floors, 2);
+  assert.equal(valueOf(env, 1), 5);
+  assert.equal(valueOf(env, 3), 5, '后续楼层接着新值重算');
+  assert.deepEqual(listOf(env, 3), ['b']);
+  await env.runtime.replayFloors(3);
+  assert.equal(valueOf(env, 3), 5, '只重算最新一楼时结果不变');
+  await assert.rejects(env.runtime.replayFloors(9), /楼层应在 0 到 3 之间/);
+});
+
+test('清除旧楼层：只留最近两个有数据的楼层，之后需要旧数据时按正文重建', async () => {
+  const env = await setup({
+    chat: [
+      user('一'),
+      slotted(settledFloor(`甲${set('aaa', 3)}`, { x: 3, 列表: [] })),
+      user('二'),
+      slotted(settledFloor(`乙${push('aaa', 'b')}`, { x: 3, 列表: ['b'] })),
+      user('三'),
+      slotted(settledFloor('丙', { x: 3, 列表: ['b'] })),
+    ],
+  });
+  const { changed, keptFrom } = await env.runtime.clearOldFloors();
+  assert.equal(keptFrom, 3);
+  assert.equal(changed, 1);
+  assert.equal(variablesOf(env.chat[1]).aaa, undefined);
+  assert.equal(variablesOf(env.chat[1]).gvu, undefined, '登记键一并删除');
+  assert.equal(valueOf(env, 3), 3);
+  // 删掉最近的楼层后，聊天中已没有记录：按正文中的块重建，而不是回到初始变量
+  env.chat.splice(2);
+  await env.emit('CHAT_CHANGED');
+  assert.equal(valueOf(env, 1), 3);
+  assert.equal(variablesOf(env.chat[1]).gvu.aaa.待补全, false);
+});
+
+test('重新读取初始变量：初始化还没有数据的 ID，已有的不动', async () => {
+  const env = await setup({ ids: [], chat: [ai('开场白')] });
+  env.books = { 书: entriesOf('aaa') };
+  const first = await env.runtime.reloadInitialData();
+  assert.deepEqual(first.initialized, ['aaa']);
+  assert.equal(valueOf(env, 0), 1);
+  env.chat.push(user('你好'), ai(`回复${set('aaa', 6)}`));
+  env.books = { 书: [...entriesOf('aaa'), ...entriesOf('bbb')] };
+  const second = await env.runtime.reloadInitialData();
+  assert.deepEqual(second.initialized, ['bbb']);
+  assert.equal(variablesOf(env.chat[2]).aaa, undefined, '已有数据的 ID 不另写');
+});

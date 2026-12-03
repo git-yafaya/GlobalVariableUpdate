@@ -311,34 +311,59 @@ function isForeignAt(floor, id) {
   return false;
 }
 
-/** 目标楼层的父层数据：最近一个有记录的楼层，没有时取作者默认值。 */
-function parentBase(decl, floor) {
+/**
+ * 目标楼层的父层数据：最近一个有记录的楼层。之前没有记录时（初次挂载，或旧楼层的数据被清除），
+ * 从初始变量起依次应用之前各 AI 楼层正文中的更新块重建；正文中没有块时就是初始变量。
+ * @param {{existing?: boolean}} [option] existing 表示 floor 本身是已有的回复（中途挂载时写入它）
+ */
+function parentBase(decl, floor, { existing = false } = {}) {
   const parent = findParentRecord(decl.id, floor);
   if (parent) return { data: conformData(decl.schema, parent.data, decl.defaultData), pending: Boolean(parent.registration.待补全) };
-  return { data: structuredClone(decl.defaultData), pending: Boolean(decl.completion) };
+  let data = structuredClone(decl.defaultData);
+  let applied = 0;
+  let midChat = false;
+  for (let index = 0; index < floor; index += 1) {
+    const message = isAssistantFloor(index);
+    if (!message) continue;
+    if (index > 0) midChat = true;
+    const result = settleBlocks(decl, data, extractBlocks(message.message), []);
+    data = result.data;
+    applied += result.applied;
+  }
+  if (existing && floor > 0 && isAssistantFloor(floor)) midChat = true;
+  // 开场楼之外已有 AI 回复才是中途挂载，需要补全；新开局不需要
+  return { data, pending: applied === 0 && midChat && Boolean(decl.completion) };
 }
 
 /**
  * 与 MVU 相同：已挂载的 ID 在聊天中还没有数据时，立即把初始变量写入 floor，不等模型回复，出错也在发送前提示。
- * floor 及之前除开场楼外还没有 AI 回复时视为新开局，不需要补全；否则是中途挂载，有补全条目时标记待补全。
+ * 之前的正文中已有它的更新块时（旧楼层的数据被清除），按正文重建；中途挂载且有补全条目时标记待补全。
+ * @returns {string[]} 写入了数据的 ID
  */
 function initializeMissing(decls, floor) {
-  const chat = tavernContext().chat;
-  if (floor < 0 || floor >= chat.length || decls.size === 0) return;
+  if (floor < 0 || floor > lastMessageId() || decls.size === 0) return [];
   const missing = withFloorCache(() =>
     [...decls.values()].filter(decl => !isForeignAt(floor, decl.id) && !findParentRecord(decl.id, floor + 1)),
   );
-  if (missing.length === 0) return;
-  const fresh = !Array.from({ length: floor }, (_unused, index) => index + 1).some(index => isAssistantFloor(index));
+  if (missing.length === 0) return [];
   const text = isAssistantFloor(floor)?.message;
+  const blocks = text === undefined ? [] : extractBlocks(text);
+  const updates = withFloorCache(() =>
+    missing.map(decl => {
+      const base = parentBase(decl, floor, { existing: true });
+      // 写在 AI 楼层时连同本楼的块一起结算，并记下正文指纹，核对时视为与正文一致
+      const result = settleBlocks(decl, base.data, blocks, []);
+      const registration = { 协议: PROTOCOL_VERSION, 待补全: base.pending && result.applied === 0, 已结算: result.prints };
+      if (text !== undefined) registration.正文指纹 = fingerprint(text);
+      return { id: decl.id, data: result.data, registration };
+    }),
+  );
   updateVariablesWith(
     variables => {
       const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
-      for (const decl of missing) {
-        variables[decl.id] = structuredClone(decl.defaultData);
-        registry[decl.id] = { 协议: PROTOCOL_VERSION, 待补全: !fresh && Boolean(decl.completion), 已结算: [] };
-        // 写在 AI 楼层时记下正文指纹，核对时视为与正文一致
-        if (text !== undefined) registry[decl.id].正文指纹 = fingerprint(text);
+      for (const update of updates) {
+        variables[update.id] = update.data;
+        registry[update.id] = update.registration;
       }
       variables[REGISTRY_KEY] = registry;
       return variables;
@@ -346,6 +371,7 @@ function initializeMissing(decls, floor) {
     { type: 'message', message_id: floor },
   );
   state.floorCache?.delete(floor);
+  return updates.map(update => update.id);
 }
 
 function isAssistantFloor(messageId) {
@@ -999,6 +1025,74 @@ export async function retryClearSave(chatKey) {
   const ids = [...(state.pendingClear.get(chatKey)?.keys() ?? [])];
   if (ids.length === 0 || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
   return (await clearStoredIds(ids, chatKey)).saved;
+}
+
+// ── 维护 ──
+
+/** 维护操作的前提：没有在生成，且当前聊天的世界书已读取。 */
+function assertIdle() {
+  if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再试');
+  if (state.declsChat !== currentChatKey()) throw new Error('世界书尚未读取完成，请稍后再试');
+}
+
+/**
+ * 从 start 楼起到最新一楼，依次按上一楼的数据重新结算各 AI 楼层当前回复中的更新块（对标 MVU 的“重演楼层”；
+ * start 为最新一楼时即“重新处理变量”）。只改已挂载的 ID，其他回复候选不动。
+ * 续写时有旧块被隐藏的楼层，正文不足以重算，保留原数据。
+ * @returns {Promise<{floors: number, kept: number[]}>}
+ */
+export async function replayFloors(start) {
+  assertIdle();
+  const last = lastMessageId();
+  if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
+  let floors = 0;
+  const kept = [];
+  for (let floor = start; floor <= last; floor += 1) {
+    if (!isAssistantFloor(floor)) continue;
+    withFloorCache(() => {
+      const variables = readFloorVariables(floor);
+      const decls = new Map([...state.decls].filter(([id]) => ownRecord(variables, id)?.registration.基线 === undefined));
+      if (decls.size < state.decls.size) kept.push(floor);
+      settleFloor(floor, 'fresh', decls);
+    });
+    renderDisplay(floor);
+    floors += 1;
+  }
+  await tavernContext().saveChat();
+  return { floors, kept };
+}
+
+/**
+ * 删除旧楼层（全部回复候选）中 GVU 的数据和登记，只保留最近两个有 GVU 数据的楼层及其之后的楼层，减小聊天文件。
+ * 保留两个：重新生成最新回复时要从上一个记录接续。之后需要更早的数据时，按正文中的更新块重建。
+ * @returns {Promise<{changed: number, keptFrom: number | null}>}
+ */
+export async function clearOldFloors() {
+  assertIdle();
+  const recent = [];
+  for (let floor = lastMessageId(); floor >= 0 && recent.length < 2; floor -= 1) {
+    if (Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
+  }
+  if (recent.length < 2) return { changed: 0, keptFrom: null };
+  const changed = clearRegisteredIds(tavernContext().chat, null, recent[1]);
+  if (changed > 0) await tavernContext().saveChat();
+  return { changed, keptFrom: recent[1] };
+}
+
+/**
+ * 重新读取世界书中的结构和初始变量，把还没有数据的 ID 初始化到最新楼层（对标 MVU 的“重新读取初始变量”）。
+ * 已有数据的 ID 不动：结构新增的叶在读取时自动按初始变量补齐。
+ * @returns {Promise<{loaded: string[], initialized: string[], problems: string[]}>}
+ */
+export async function reloadInitialData() {
+  if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再试');
+  const chatKey = currentChatKey();
+  const scan = await scanWorldbooks();
+  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
+  const initialized = initializeMissing(scan.decls, lastMessageId());
+  if (initialized.length > 0) await tavernContext().saveChat();
+  renderAllDisplays();
+  return { loaded: [...scan.decls.keys()], initialized, problems: scan.problems };
 }
 
 // ── 显示 ──

@@ -136,6 +136,11 @@ export const PACKAGE_CSS = `
 .gvu-row.is-disabled:hover { background: none; }
 .gvu-row-meta { flex: none; font-size: 0.85em; color: var(--gvu-muted); }
 .gvu-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gvu-tools { border: 1px solid var(--gvu-line); border-radius: 14px; overflow: hidden; }
+.gvu-tool { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 10px 8px 14px; }
+.gvu-tool + .gvu-tool { border-top: 1px solid var(--gvu-line); }
+.gvu-tool-name { flex: 1; min-width: 0; }
+.gvu-tool .gvu-input { width: 96px; height: 28px; font-size: 0.88em; }
 .gvu-empty { display: grid; place-items: center; gap: 10px; padding: 36px 12px; color: var(--gvu-muted); text-align: center; }
 .gvu-empty i { font-size: 1.6em; opacity: 0.6; }
 

@@ -1,34 +1,106 @@
-[中文](README.md)
+<div align="center">
 
 # GlobalVarUpdate
 
-GlobalVarUpdate (GVU for short) is a Tavern Helper script that lets global (non-character) worldbooks keep their own variables without conflicting with a character card's MVU.
+**Floor variables for global worldbooks**
 
-This is the 0.1.0 development version, currently including:
+Lets global worldbooks keep their own floor variables, without interfering with a character card's MVU.
 
-- **Core loop**: Scans worldbooks for structure and initial-variable entries, writes the initial data as soon as a worldbook is active, and settles the `<GlobalUpdateVariable_ID>` update blocks output by the model, validating them against the structure. Like MVU, the base adds nothing to the prompt: the update-block format and the current data are written by the author in the worldbook's rule entry (the current data is read with Tavern Helper's `{{format_message_variable::ID}}` macro).
-- **GVU packages**: Packs worldbooks and their paired regexes into one JSON file so users can import them in one step.
-- **Panel & maintenance**: Supports packing, importing, viewing import records, clearing data left by unbound worldbooks, and MVU-style maintenance actions (reprocess variables, replay floors, reload initial variables, and clear old floors' variables). You can also choose which script buttons are shown and whether each ID's data is displayed under replies (off by default).
-- **Status-bar placeholders**: Each AI reply gets a status-bar placeholder at the end for each GVU worldbook that has data on that floor, which authors can replace with their own status bar via a regex.
+[中文](README.md) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
 
-## Requirements
+![version](https://img.shields.io/badge/version-0.1.0_dev-4c6ef5)
+![license](https://img.shields.io/badge/license-MIT-2f9e44)
+![runs on](https://img.shields.io/badge/runs_on-SillyTavern_%2B_Tavern_Helper-868e96)
 
-- SillyTavern with Tavern Helper (JS-Slash-Runner)
-- Node.js for development
+</div>
 
-## Quick start
+---
+
+## What it does
+
+A character card's variables are managed by the MVU inside the card, but global worldbooks (worldbooks that don't belong to any character card) have nowhere to keep their own state. GlobalVarUpdate (GVU for short) is a Tavern Helper script that gives each GVU worldbook its own root in the floor variables, next to MVU's `stat_data`:
+
+```text
+floor variables
+├─ stat_data    the card's MVU data, never read or written by GVU
+├─ demo_rel     data of worldbook A
+├─ physio       data of worldbook B
+└─ gvu          registry: which roots belong to GVU
+```
+
+At the end of a reply, the model writes one update block for each worldbook whose data changed. GVU validates it against the structure and writes only to that worldbook's own root:
+
+```xml
+<GlobalUpdateVariable_demo_rel>
+<GVUJSONPatch>
+[
+  {"op": "replace", "path": "/当前阶段", "value": "熟络"},
+  {"op": "add", "path": "/角色/林晚/印象标签/-", "value": "守约"}
+]
+</GVUJSONPatch>
+</GlobalUpdateVariable_demo_rel>
+```
+
+## Features
+
+- **No interference with MVU**: Update blocks use their own tags, which MVU never reads. GVU never touches the card's `stat_data`, `<UpdateVariable>`, or its schema.
+- **Same authoring model as MVU**: Structure, initial-variable, and rule entries correspond to MVU's zod schema, `[InitVar]`, and `[mvu_update]`. Data follows the floors: switching, editing, or deleting a reply recomputes it from the text.
+- **Each worldbook owns its root**: A worldbook can only write to its own root. Out-of-bounds operations are reverted by GVU instead of relying on authors.
+- **One-file distribution**: Worldbooks and their paired regexes can be packed into one GVU package that players import from the panel in one step.
+- **Maintenance tools**: Reprocess variables, replay floors, reload initial variables, and clear old floors' variables, matching MVU's repair buttons.
+- **Status-bar placeholders**: Each AI reply ends with a placeholder for every GVU worldbook that has data, which authors can turn into their own status bar with a regex.
+
+## Installation
+
+Requires SillyTavern and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Runner). For now you need to build it yourself (Node.js required):
 
 ```bash
 npm install
-npm test
 npm run build
 ```
 
-The build output is `dist/gvu.js`. Paste its entire content into a new Tavern Helper script and enable it. Then click "GVU 面板" in the magic wand menu to open the panel (when enabled in script settings or the panel, "GVU 面板" and maintenance buttons also appear above the input box) for packing, importing, viewing records, clearing data, running maintenance, and toggling display options.
+Create a global script in Tavern Helper, paste the entire content of `dist/gvu.js` into it, and enable it.
+
+## Usage
+
+Click "GVU 面板" in the magic wand menu to open the panel (the interface is in Chinese):
+
+| Page | Purpose |
+| --- | --- |
+| 打包 (Pack) | Pick worldbooks and regexes, set their pairing, and generate a GVU package (a JSON file) |
+| 导入 (Import) | Import a GVU package, with regexes placed globally, in the current preset, or in the current character |
+| 记录 (Records) | Review imported GVU packages with their worldbooks and regexes |
+| 数据 (Data) | View the GVU data in the current chat, clear data left by unmounted worldbooks, run maintenance, and configure script buttons and the data display under replies |
+
+After turning on the switches in the panel, "GVU 面板" and the maintenance buttons also appear above the input box.
 
 ## Writing worldbooks
 
-See the [author protocol](docs/作者协议.md) (Chinese) and ready-to-use templates (Chinese): [worldbook template](docs/通用世界书模板.md), [update-block hiding regex template](docs/通用更新块隐藏正则模板.md), and [status-bar regex template](docs/状态栏正则模板.md). Design and runtime details are in the [design draft](docs/设计草稿.md) (Chinese).
+All documents are in Chinese.
+
+| Document | Content |
+| --- | --- |
+| [Author protocol](docs/作者协议.md) | Which entries to write and how, with a complete minimal example and a checklist |
+| [Worldbook template](docs/通用世界书模板.md) | Ready-to-use worldbook entries |
+| [Update-block hiding regex template](docs/通用更新块隐藏正则模板.md) | Regex that hides update blocks from the display and the prompt |
+| [Status-bar regex template](docs/状态栏正则模板.md) | Regex that turns placeholders into a status bar |
+| [Design draft](docs/设计草稿.md) | Runtime mechanics and verified host interfaces, for developers |
+
+## Development
+
+```bash
+npm test                # run tests
+npm run build           # build dist/gvu.js
+node dev-server.mjs     # serve dist/ at 127.0.0.1:8765 for SillyTavern
+```
+
+For debugging, create a global Tavern Helper script containing:
+
+```js
+await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
+```
+
+After changing the code, build again, then disable and re-enable the script to load the new version.
 
 ## Acknowledgements
 
@@ -36,4 +108,4 @@ The update block format and several maintenance workflows were inspired by [MVU 
 
 ## License
 
-MIT
+[MIT](LICENSE)

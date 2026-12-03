@@ -52,14 +52,17 @@
 
 ## 安装
 
-需要 SillyTavern 与[酒馆助手](https://github.com/N0VI028/JS-Slash-Runner)。目前需自行构建（需要 Node.js）：
+需要 SillyTavern 与[酒馆助手](https://github.com/N0VI028/JS-Slash-Runner)。在酒馆助手中新建一个全局脚本，填入以下内容并启用：
 
-```bash
-npm install
-npm run build
+```js
+try {
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+} catch {
+  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+}
 ```
 
-在酒馆助手中新建一个全局脚本，把 `dist/gvu.js` 的全部内容粘贴进去并启用。
+第一个地址无法访问时，脚本自动改用第二个；两个都无法访问时，可以把仓库中 [`dist/gvu.js`](dist/gvu.js) 的全部内容直接粘贴进脚本。升级时把地址中的版本号改为新版本。
 
 ## 使用
 
@@ -87,6 +90,7 @@ npm run build
 ## 开发
 
 ```bash
+npm install             # 安装依赖
 npm test                # 运行测试
 npm run build           # 生成 dist/gvu.js
 node dev-server.mjs     # 在 127.0.0.1:8765 提供 dist/，供酒馆加载
@@ -98,7 +102,7 @@ node dev-server.mjs     # 在 127.0.0.1:8765 提供 dist/，供酒馆加载
 await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
 ```
 
-改完代码后先构建，再关闭并重新启用该脚本，即可加载新版本。
+改完代码后先构建，再关闭并重新启用该脚本，即可加载新版本。安装地址读取的是仓库中的 `dist/gvu.js`，修改源码后须重新构建并一并提交。
 
 ## 致谢
 

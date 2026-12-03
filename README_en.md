@@ -52,14 +52,17 @@ At the end of a reply, the model writes one update block for each worldbook whos
 
 ## Installation
 
-Requires SillyTavern and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Runner). For now you need to build it yourself (Node.js required):
+Requires SillyTavern and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Runner). Create a global script in Tavern Helper with the following content and enable it:
 
-```bash
-npm install
-npm run build
+```js
+try {
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+} catch {
+  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@v0.1.0/dist/gvu.js');
+}
 ```
 
-Create a global script in Tavern Helper, paste the entire content of `dist/gvu.js` into it, and enable it.
+If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. To upgrade, change the version in the addresses.
 
 ## Usage
 
@@ -89,6 +92,7 @@ All documents are in Chinese.
 ## Development
 
 ```bash
+npm install             # install dependencies
 npm test                # run tests
 npm run build           # build dist/gvu.js
 node dev-server.mjs     # serve dist/ at 127.0.0.1:8765 for SillyTavern
@@ -100,7 +104,7 @@ For debugging, create a global Tavern Helper script containing:
 await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
 ```
 
-After changing the code, build again, then disable and re-enable the script to load the new version.
+After changing the code, build again, then disable and re-enable the script to load the new version. The install addresses read `dist/gvu.js` from the repository, so rebuild and commit it together with source changes.
 
 ## Acknowledgements
 

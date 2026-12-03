@@ -3,7 +3,8 @@
 .env.*
 node_modules/
 .venv/
-dist/
+dist/*
+!dist/gvu.js
 
 # 进度记录只留本地
 记录.md

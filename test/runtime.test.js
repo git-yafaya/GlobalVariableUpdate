@@ -314,7 +314,7 @@ test('清除指定 ID：拒绝仍生效的 ID，清除已解绑的 ID 并确认�
     ],
     '保留名不列出',
   );
-  await assert.rejects(env.runtime.clearStoredIds(['aaa'], key), /请先解绑/);
+  await assert.rejects(env.runtime.clearStoredIds(['aaa'], key), /请先取消挂载/);
   await assert.rejects(env.runtime.clearStoredIds(['zzz'], 'char:b.png:chat-1'), /聊天已切换/);
   assert.deepEqual(await env.runtime.clearStoredIds(['zzz', 'stat_data'], key), { changed: 1, saved: true });
   assert.equal(env.chat[1].variables[0].zzz, undefined);
@@ -890,6 +890,7 @@ test('重演：从指定楼层起按上一楼的数据依次重算', async () =>
   await env.runtime.replayFloors(3);
   assert.equal(valueOf(env, 3), 5, '只重算最新一楼时结果不变');
   await assert.rejects(env.runtime.replayFloors(9), /楼层应在 0 到 3 之间/);
+  await assert.rejects((await setup({ chat: [] })).runtime.replayFloors(0), /没有楼层/);
 });
 
 test('清除旧楼层：只留最近两个有数据的楼层，之后需要旧数据时按正文重建', async () => {

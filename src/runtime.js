@@ -120,7 +120,7 @@ function activeWorldbookNames({ strict = false } = {}) {
     if (character.primary) names.push(character.primary);
     names.push(...character.additional);
   } catch (error) {
-    if (strict && !tavernContext().groupId) throw new Error(`无法读取角色绑定的世界书：${error.message}`);
+    if (strict && !tavernContext().groupId) throw new Error(`无法读取角色挂载的世界书：${error.message}`);
     // 群聊或未选择角色时没有角色世界书
     console.debug('[GVU] 无法读取角色世界书', error);
   }
@@ -148,7 +148,7 @@ async function scanWorldbooks() {
       entries = await getWorldbook(name);
     } catch (error) {
       failed.push(name);
-      problems.push(`读取世界书「${name}」失败：${error.message}`);
+      problems.push(`读取世界书“${name}”失败：${error.message}`);
       continue;
     }
     const completions = new Map();
@@ -164,12 +164,12 @@ async function scanWorldbooks() {
       mentioned.add(matched.id);
       const result = parseStructureEntry(entry.content, matched.id, inits.get(matched.id) ?? null, readInitVar);
       if (!result.ok) {
-        problems.push(`世界书「${name}」的 ${entry.name} 未加载：${result.error}`);
+        problems.push(`世界书“${name}”的 ${entry.name} 未加载：${result.error}`);
         continue;
       }
       const existing = decls.get(result.decl.id);
       if (existing) {
-        problems.push(`ID ${result.decl.id} 同时由「${existing.worldbook}」和「${name}」声明，只加载前者`);
+        problems.push(`ID ${result.decl.id} 同时由“${existing.worldbook}”和“${name}”声明，只加载前者`);
         continue;
       }
       decls.set(result.decl.id, { ...result.decl, worldbook: name, completion: completions.get(result.decl.id) ?? null });
@@ -518,7 +518,7 @@ function collectItems(decls, mode, targetFloor, foreignFloor, { injected, own, i
   }
   for (const decl of decls.values()) {
     if (isForeignAt(foreignFloor, decl.id)) {
-      report([`ID ${decl.id} 与其他扩展使用的变量同名，世界书「${decl.worldbook}」未加载`]);
+      report([`ID ${decl.id} 与其他扩展使用的变量同名，世界书“${decl.worldbook}”未加载`]);
       continue;
     }
     let data;
@@ -763,7 +763,7 @@ function warnIfLaterFloorsDepend(messageId) {
   for (let floor = messageId + 1; floor <= lastMessageId(); floor += 1) {
     const variables = readFloorVariables(floor);
     if ([...state.decls.keys()].some(id => ownRecord(variables, id))) {
-      notifier?.info(`第 ${messageId} 楼的 GVU 数据已按正文重新计算，之后楼层的数据仍基于修改前的值`, 'GVU');
+      notifier?.info(`第 ${messageId} 楼的 GVU 数据已按正文重新计算，之后楼层仍基于修改前的值；如需同步后续楼层，请使用“重演楼层”`, 'GVU');
       return;
     }
   }
@@ -883,7 +883,7 @@ function settleRound(round, messageId) {
   if (round.target) {
     const target = tavernContext().chat[messageId];
     if (round.lost || target !== round.target || (target.swipe_id ?? 0) !== round.swipeId) {
-      if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选有变化，GVU 没有结算这次回复，请核对数据`]);
+      if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选回复有变化，GVU 没有结算这次回复，请核对数据`]);
       ensureFloorConsistent(messageId, 'swipe');
       return true;
     }
@@ -954,7 +954,7 @@ async function readMentionedIds() {
       for (const entry of await getWorldbook(name)) note(entry.name);
     } catch (error) {
       failed.push(name);
-      console.warn(`[GVU] 读取世界书「${name}」失败`, error);
+      console.warn(`[GVU] 读取世界书“${name}”失败`, error);
     }
   }
   return { names, mentioned, failed };
@@ -970,10 +970,10 @@ export async function listStoredIds() {
   let blocked = null;
   try {
     check = await readMentionedIds();
-    if (check.failed.length > 0) blocked = `读取世界书「${check.failed.join('、')}」失败，无法确认哪些 ID 已解绑`;
+    if (check.failed.length > 0) blocked = `读取世界书“${check.failed.join('、')}”失败，无法确认哪些 ID 已取消挂载`;
   } catch (error) {
     check = { mentioned: new Set() };
-    blocked = `无法读取绑定的世界书：${error.message}`;
+    blocked = `无法读取挂载的世界书：${error.message}`;
   }
   if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
   const ids = [...countRegisteredIds(tavernContext().chat)].map(([id, floors]) => ({ id, floors, active: check.mentioned.has(id) }));
@@ -1027,11 +1027,11 @@ export async function clearStoredIds(ids, chatKey) {
   const check = await readMentionedIds();
   if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新选择');
   if (state.worldinfoVersion !== version) throw new Error('核对期间有世界书被保存，请再试一次');
-  if (check.failed.length > 0) throw new Error(`读取世界书「${check.failed.join('、')}」失败，无法确认 ID 是否已解绑`);
-  if (!sameList(check.names, clearWorldbookNames())) throw new Error('世界书的绑定在核对期间有变化，请再试一次');
+  if (check.failed.length > 0) throw new Error(`读取世界书“${check.failed.join('、')}”失败，无法确认 ID 是否已取消挂载`);
+  if (!sameList(check.names, clearWorldbookNames())) throw new Error('世界书的挂载状态在核对期间有变化，请再试一次');
   if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再清除');
   const active = ids.filter(id => check.mentioned.has(id));
-  if (active.length > 0) throw new Error(`${active.join('、')} 仍出现在生效的世界书中，请先解绑`);
+  if (active.length > 0) throw new Error(`${active.join('、')} 仍出现在生效的世界书中，请先取消挂载`);
   const locator = chatLocator();
   const changed = clearRegisteredIds(tavernContext().chat, ids);
   // 已注入、尚未收到回复的一轮和缓存的声明都不能再把它们写回来；较早发起的扫描也不能恢复缓存，重新扫描当前聊天
@@ -1076,6 +1076,7 @@ function assertIdle() {
 export async function replayFloors(start) {
   assertIdle();
   const last = lastMessageId();
+  if (last < 0) throw new Error('当前聊天没有楼层');
   if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
   let floors = 0;
   const kept = [];
@@ -1120,7 +1121,7 @@ export async function reloadInitialData() {
   if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再试');
   const chatKey = currentChatKey();
   const scan = await scanWorldbooks();
-  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
+  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重试');
   const initialized = initializeMissing(scan.decls, lastMessageId());
   if (initialized.length > 0) await tavernContext().saveChat();
   renderAllDisplays();

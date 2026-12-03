@@ -104,7 +104,7 @@ function validateWorldbook(book, label, regexNames) {
   if (!isObject(book)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
-  else if (fileNameProblem(book.名称)) errors.push(`${label}的名称「${book.名称}」${fileNameProblem(book.名称)}`);
+  else if (fileNameProblem(book.名称)) errors.push(`${label}的名称“${book.名称}”${fileNameProblem(book.名称)}`);
   if (!isObject(book.内容) || !isObject(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
@@ -127,7 +127,7 @@ function validateWorldbook(book, label, regexNames) {
     errors.push(`${label}的配对正则不是名称列表`);
   } else {
     for (const name of book.正则) {
-      if (!regexNames.has(name)) errors.push(`${label}配对的正则「${name}」不在包内`);
+      if (!regexNames.has(name)) errors.push(`${label}配对的正则“${name}”不在包内`);
     }
   }
   return errors;
@@ -140,6 +140,7 @@ function validateWorldbook(book, label, regexNames) {
 export function validatePackage(raw) {
   if (!isObject(raw)) return { ok: false, errors: ['文件内容不是 GVU 包'] };
   if (tooDeep(raw)) return { ok: false, errors: [`包内数据嵌套超过 ${MAX_JSON_DEPTH} 层`] };
+  if (!Object.hasOwn(raw, 'gvu包')) return { ok: false, errors: ['这不是 GVU 包（缺少 gvu包 字段）'] };
   if (raw.gvu包 !== PACKAGE_VERSION) return { ok: false, errors: [`包格式版本应为 ${PACKAGE_VERSION}，实际为 ${JSON.stringify(raw.gvu包)}`] };
   const errors = [];
   if (!isNonEmptyString(raw.名称)) errors.push('包缺少名称');
@@ -157,7 +158,7 @@ export function validatePackage(raw) {
     const label = `第 ${index + 1} 条正则`;
     errors.push(...validateRegex(regex, label));
     if (!isNonEmptyString(regex?.scriptName)) return;
-    if (regexNames.has(regex.scriptName)) errors.push(`正则名称「${regex.scriptName}」重复，配对无法区分`);
+    if (regexNames.has(regex.scriptName)) errors.push(`正则名称“${regex.scriptName}”重复，配对无法区分`);
     regexNames.add(regex.scriptName);
   });
 
@@ -165,7 +166,7 @@ export function validatePackage(raw) {
   raw.世界书.forEach((book, index) => {
     errors.push(...validateWorldbook(book, `第 ${index + 1} 本世界书`, regexNames));
     if (!isNonEmptyString(book?.名称)) return;
-    if (bookNames.has(nameKey(book.名称))) errors.push(`世界书名称「${book.名称}」重复`);
+    if (bookNames.has(nameKey(book.名称))) errors.push(`世界书名称“${book.名称}”重复`);
     bookNames.add(nameKey(book.名称));
   });
 

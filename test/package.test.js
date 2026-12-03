@@ -10,7 +10,7 @@ function nativeWorldbook(content = STRUCTURE) {
 }
 
 function nativeRegex(name, extra = {}) {
-  return { id: 'x', scriptName: name, findRegex: '/<GlobalUpdateVariable_demo>(?:(?!<GlobalUpdateVariable_demo>)[\\s\\S])*?<\\/gvu:demo>/g', replaceString: '', placement: [2], ...extra };
+  return { id: 'x', scriptName: name, findRegex: '/<GlobalUpdateVariable_demo>(?:(?!<GlobalUpdateVariable_demo>)[\\s\\S])*?<\\/GlobalUpdateVariable_demo>/g', replaceString: '', placement: [2], ...extra };
 }
 
 function demoPackage() {
@@ -29,6 +29,7 @@ test('打包结果通过校验，世界书保留顶层字段', () => {
 
 test('不合格的包被整包拒绝并列出原因', () => {
   const cases = [
+    [pkg => delete pkg.gvu包, '不是 GVU 包'],
     [pkg => (pkg.gvu包 = 2), '格式版本'],
     [pkg => (pkg.正则[1].scriptName = '隐藏'), '重复'],
     [pkg => (pkg.世界书[0].正则 = ['不存在']), '不在包内'],
@@ -55,7 +56,7 @@ test('不合格的包被整包拒绝并列出原因', () => {
   }
   const same = demoPackage();
   same.世界书.push({ ...same.世界书[0], 名称: '示例世界书' });
-  assert.match(validatePackage(same).errors.join('\n'), /世界书名称「示例世界书」重复/);
+  assert.match(validatePackage(same).errors.join('\n'), /世界书名称“示例世界书”重复/);
   assert.equal(validatePackage(demoPackage()).ok, true, '替换内容为空属于合法值');
 });
 

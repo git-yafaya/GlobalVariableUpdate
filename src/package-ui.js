@@ -1,4 +1,4 @@
-// GVU 包的酒馆端：脚本按钮与面板（打包、导入、导入记录），以及写入、核实与导入记录。
+// GVU 酒馆端界面：魔法棒入口、脚本按钮与面板（打包、导入、记录、数据与维护）。
 // guarded 定义在 runtime.js，构建时合并为同一文件
 import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKey, regexStage, validatePackage } from './package.js';
 import { PACKAGE_CSS } from './package-style.js';
@@ -84,7 +84,7 @@ async function writeRegexes(location, scripts) {
     return;
   }
   const index = ctx.characters.findIndex(character => character.avatar === location.avatar);
-  if (index < 0) throw new Error(`找不到角色「${location.目标}」`);
+  if (index < 0) throw new Error(`找不到角色“${location.目标}”`);
   await ctx.writeExtensionField(index, 'regex_scripts', scripts);
 }
 
@@ -111,7 +111,7 @@ async function readSavedRegexes(location) {
   const keys = PRESET_SETTING_KEYS[location.api];
   if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
   const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
-  if (index < 0) throw new Error(`服务器上没有预设「${location.目标}」`);
+  if (index < 0) throw new Error(`服务器上没有预设“${location.目标}”`);
   const preset = saved[keys[0]][index];
   const scripts = (typeof preset === 'string' ? JSON.parse(preset) : preset)?.extensions?.regex_scripts;
   return Array.isArray(scripts) ? scripts : [];
@@ -266,7 +266,7 @@ async function refreshWorldbookPage(plan, name, saved) {
     } else worldInfo.worldInfoCache?.delete(name);
     st().reloadWorldInfoEditor?.(name);
   } catch (error) {
-    plan.notices.add(`世界书「${name}」的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
+    plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
   }
 }
 
@@ -386,7 +386,7 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     // 目标在确认后被别处改过：已在目标中的项目直接确认，其余不写，避免覆盖错项或重复追加
     for (const item of items) {
       if (scripts.some(script => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
-      else mark(item, '未写入', '目标位置的正则在确认后有变化，请重新导入');
+      else mark(item, '未写入', '目标位置的正则在确认后有变化，无法直接重试，请返回重新选择包导入');
     }
     return;
   }
@@ -742,7 +742,7 @@ async function renderPack(view) {
     const worldbooks = [];
     for (const name of books) {
       const data = await ctx.loadWorldInfo(name);
-      if (!data) throw new Error(`读取世界书「${name}」失败`);
+      if (!data) throw new Error(`读取世界书“${name}”失败`);
       worldbooks.push({ name, data: structuredClone(data), regexNames: [...pairsOf(name)].filter(regex => regexNames.has(regex)) });
     }
     const packageName = String(meta.名称.val()).trim() || [...books][0] || selectedRegexes[0].scriptName;
@@ -828,7 +828,7 @@ function renderImport(view) {
     const seq = ++previewSeq;
     const fail = errors => isLatest(seq) && showPicker(true, errors);
     if (file.size > MAX_PACKAGE_BYTES) {
-      fail([`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB，不是正常大小的 GVU 包`]);
+      fail([`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB 上限，无法导入`]);
       return;
     }
     let text;
@@ -890,7 +890,11 @@ function renderImport(view) {
       allowedArea.empty();
       if (location && !isLocationAllowed(location)) {
         allowedArea.append(
-          h('div', { style: 'margin-top: 12px' }, callout('is-warn', 'triangle-exclamation', `该${location.类型}的正则尚未允许，导入后为“已安装、未启用”，请在正则面板中开启。`)),
+          h(
+            'div',
+            { style: 'margin-top: 12px' },
+            callout('is-warn', 'triangle-exclamation', `尚未允许该${location.类型}的正则，导入后处于“已安装、未启用”状态，请在正则面板中勾选允许。`),
+          ),
         );
       }
     };
@@ -909,7 +913,7 @@ function renderImport(view) {
         }),
       ),
       (notice || locationKey === null) &&
-        h('div', { style: 'margin-bottom: 20px' }, callout('is-warn', 'triangle-exclamation', notice ?? '原先选择的正则位置已不可用，请重新选择')),
+        h('div', { style: 'margin-bottom: 20px' }, callout('is-warn', 'triangle-exclamation', notice ?? '原先选择的正则位置已不可用，请重新选择。')),
       pkg.正则.length > 0 &&
         section(
           '正则放在',
@@ -954,10 +958,10 @@ function renderImport(view) {
           h(
             'ul',
             {},
-            h('li', {}, '世界书只导入，不挂载。'),
+            pkg.世界书.length > 0 && h('li', {}, '世界书只导入，不挂载。'),
             pkg.正则.length > 0 && h('li', {}, '正则可以改变显示内容、发送给模型的提示词或保存的正文，查找和替换内容支持宏。'),
             pkg.正则.length > 0 && h('li', {}, '全局正则对所有聊天生效，与配对的世界书是否挂载无关。'),
-            h('li', {}, '世界书中的 EJS 代码在提示词模板扩展启用时会执行。'),
+            pkg.世界书.length > 0 && h('li', {}, '世界书中的 EJS 代码在提示词模板扩展启用时会执行。'),
             h('li', {}, '覆盖的内容无法通过 GVU 恢复。'),
           ),
         ),
@@ -1156,10 +1160,13 @@ function renderImport(view) {
       frozenLocation &&
         plan.regexes.length > 0 &&
         !isLocationAllowed(frozenLocation) &&
-        section('', callout('is-warn', 'triangle-exclamation', `正则已安装但尚未启用，请在正则面板中允许该${frozenLocation.类型}的正则。`)),
+        section('', callout('is-warn', 'triangle-exclamation', `正则已安装但尚未启用，请在正则面板中勾选允许该${frozenLocation.类型}的正则。`)),
     );
     if (done) {
-      view.foot.append(h('span', { class: 'gvu-foot-info' }, '世界书需要自行挂载'), button('完成', { kind: 'is-primary', onclick: () => view.close() }));
+      view.foot.append(
+        h('span', { class: 'gvu-foot-info' }, plan.books.length > 0 ? '世界书需要自行挂载' : '全部项目已写入'),
+        button('完成', { kind: 'is-primary', onclick: () => view.close() }),
+      );
       return;
     }
     const retry = button('重试未完成的项目', {
@@ -1263,13 +1270,13 @@ async function renderRecords(view) {
 
 const CLEAR_OLD_WARNING = '只保留最近两个有数据的楼层，更早楼层的 GVU 数据将被删除，需要时按正文重建';
 
-function notifyReplay({ floors, kept }) {
-  if (floors === 0) packageNotifier?.info('所选范围内没有 AI 回复', 'GVU');
+function notifyReplay({ floors, kept }, single = false) {
+  if (floors === 0) packageNotifier?.info(single ? '最新一楼不是 AI 回复' : '所选范围内没有 AI 回复', 'GVU');
   else packageNotifier?.success(`已重算 ${floors} 个楼层`, 'GVU');
   if (kept.length > 0) packageNotifier?.warning(`第 ${kept.join('、')} 楼续写前的块已被隐藏，保留原数据`, 'GVU');
 }
 
-const reprocessLatest = async () => notifyReplay(await replayFloors(lastMessageId()));
+const reprocessLatest = async () => notifyReplay(await replayFloors(lastMessageId()), true);
 const replayFrom = async start => notifyReplay(await replayFloors(start));
 
 async function reloadInit() {
@@ -1282,7 +1289,7 @@ async function reloadInit() {
 async function clearOld() {
   const { changed, keptFrom } = await clearOldFloors();
   if (keptFrom === null) packageNotifier?.info('有数据的楼层不足两个，无需清除', 'GVU');
-  else packageNotifier?.success(`已清除第 ${keptFrom} 楼之前 ${changed} 条回复的 GVU 数据`, 'GVU');
+  else packageNotifier?.success(`已清除第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, 'GVU');
 }
 
 /** 维护操作的错误（如生成中、楼层越界）直接提示原因。 */
@@ -1309,7 +1316,7 @@ function maintenanceSection(view, generation, showActions) {
         if (view.generation === generation) view.reload();
       }
     });
-  const start = h('input', { class: 'gvu-input', type: 'number', min: '0', step: '1', placeholder: '起始楼层', 'aria-label': '起始楼层' });
+  const start = h('input', { class: 'gvu-input', type: 'number', min: '0', step: '1', placeholder: '起始楼层（留空从 0 开始）', 'aria-label': '起始楼层' });
   const tool = (name, ...controls) => h('div', { class: 'gvu-tool' }, h('span', { class: 'gvu-tool-name' }, name), ...controls);
   const confirmClear = () => {
     view.foot
@@ -1317,7 +1324,7 @@ function maintenanceSection(view, generation, showActions) {
       .append(
         h('span', { class: 'gvu-foot-info is-warn' }, CLEAR_OLD_WARNING),
         button('取消', { kind: 'is-ghost', onclick: showActions }),
-        button('确认清除', { kind: 'is-danger', onclick: run('清除旧楼层变量', clearOld) }),
+        button('确认清理', { kind: 'is-danger', onclick: run('清除旧楼层变量', clearOld) }),
       );
   };
   return section(
@@ -1332,7 +1339,7 @@ function maintenanceSection(view, generation, showActions) {
         button('重演', { kind: 'is-small', iconName: 'clock-rotate-left', onclick: run('重演楼层', () => replayFrom(floorOf(start.val()))) }),
       ),
       tool('重新读取初始变量', button('读取', { kind: 'is-small', iconName: 'file-import', onclick: run('重新读取初始变量', reloadInit) })),
-      tool('清除旧楼层变量', button('清除', { kind: 'is-small', iconName: 'broom', onclick: confirmClear })),
+      tool('清除旧楼层变量', button('清理', { kind: 'is-small', iconName: 'broom', onclick: confirmClear })),
     ),
   );
 }
@@ -1400,7 +1407,7 @@ async function renderStoredData(view) {
     if (active || blocked) {
       return h(
         'div',
-        { class: 'gvu-row is-disabled', 'aria-disabled': 'true', title: active ? '所在世界书仍生效，解绑后才能清除' : blocked, 'data-name': id },
+        { class: 'gvu-row is-disabled', 'aria-disabled': 'true', title: active ? '所在世界书仍生效，取消挂载后才能清除' : blocked, 'data-name': id },
         h('span', { class: 'gvu-check' }),
         h('span', { class: 'gvu-row-name' }, id),
         active && badge('生效中'),
@@ -1436,7 +1443,7 @@ async function renderStoredData(view) {
         go.prop('disabled', true);
         try {
           const { changed, saved } = await clearStoredIds(ids, chatKey);
-          if (saved) packageNotifier?.success(`已清除 ${ids.join('、')}，共 ${changed} 条回复的数据`, 'GVU');
+          if (saved) packageNotifier?.success(`已清除 ${ids.join('、')}，共 ${changed} 条候选回复的数据`, 'GVU');
           else packageNotifier?.warning('已在本页清除，但聊天尚未确认保存', 'GVU');
         } finally {
           if (view.generation === generation) view.reload();
@@ -1538,7 +1545,7 @@ const MAINTENANCE_BUTTONS = {
   },
 };
 appendInexistentScriptButtons([BUTTON_NAME, ...Object.keys(MAINTENANCE_BUTTONS)].map(name => ({ name, visible: true })));
-eventOn(getButtonEvent(BUTTON_NAME), guarded('GVU 包', openPanel));
+eventOn(getButtonEvent(BUTTON_NAME), guarded('GVU 面板', openPanel));
 for (const [name, task] of Object.entries(MAINTENANCE_BUTTONS)) eventOn(getButtonEvent(name), maintenance(name, task));
 
 // 魔法棒菜单入口：脚本按钮栏可能被其他脚本隐藏，这里再放一个
@@ -1547,7 +1554,7 @@ $(`#${WAND_ITEM_ID}`, parentDocument).remove();
 $('#extensionsMenu', parentDocument).append(
   h(
     'div',
-    { id: WAND_ITEM_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0', role: 'listitem', onclick: guarded('GVU 包', openPanel) },
+    { id: WAND_ITEM_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0', role: 'listitem', onclick: guarded('GVU 面板', openPanel) },
     h('div', { class: 'fa-fw fa-solid fa-globe extensionsMenuExtensionButton' }),
     h('span', {}, BUTTON_NAME),
   ),

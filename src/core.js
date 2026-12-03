@@ -79,28 +79,28 @@ function parseLeaf(source, path) {
     const match = text.match(pattern);
     if (!match) continue;
     const leaf = { kind: 'leaf', source: text, ...build(match) };
-    if (leaf.min !== undefined && leaf.min > leaf.max) throw new Error(`${path}：取值范围下限大于上限`);
+    if (leaf.min !== undefined && leaf.min > leaf.max) throw new Error(`${path || '/'}：取值范围下限大于上限`);
     if (leaf.type === 'enum' && (leaf.options.some(option => option === '') || new Set(leaf.options).size !== leaf.options.length)) {
-      throw new Error(`${path}：枚举选项不能为空或重复`);
+      throw new Error(`${path || '/'}：枚举选项不能为空或重复`);
     }
     return leaf;
   }
-  throw new Error(`${path}：无法识别的类型“${text}”`);
+  throw new Error(`${path || '/'}：无法识别的类型“${text}”`);
 }
 
 function parseNode(raw, path) {
   if (typeof raw === 'string') return parseLeaf(raw, path);
-  if (!isPlainObject(raw)) throw new Error(`${path}：枝必须写成对象，叶必须写成类型字符串`);
+  if (!isPlainObject(raw)) throw new Error(`${path || '/'}：枝必须写成对象，叶必须写成类型字符串`);
   const keys = Object.keys(raw);
   if (keys.includes('*')) {
-    if (keys.length !== 1) throw new Error(`${path}：动态枝只能包含一个键“*”`);
+    if (keys.length !== 1) throw new Error(`${path || '/'}：动态枝只能包含一个键“*”`);
     return { kind: 'dynamic', item: parseNode(raw['*'], `${path}/*`) };
   }
-  if (keys.length === 0) throw new Error(`${path}：枝不能为空`);
+  if (keys.length === 0) throw new Error(`${path || '/'}：枝不能为空`);
   const children = {};
   for (const key of keys) {
     const problem = checkName(key);
-    if (problem) throw new Error(`${path}：${problem}`);
+    if (problem) throw new Error(`${path || '/'}：${problem}`);
     children[key] = parseNode(raw[key], `${path}/${key}`);
   }
   return { kind: 'branch', children };
@@ -168,7 +168,7 @@ export function normalizeValue(node, value, path = '') {
   if (node.kind === 'dynamic') {
     for (const [key, member] of Object.entries(value)) {
       const problem = checkName(key);
-      if (problem) return { ok: false, error: `${path}：${problem}` };
+      if (problem) return { ok: false, error: `${path || '/'}：${problem}` };
       const child = normalizeValue(node.item, member, `${path}/${key}`);
       if (!child.ok) return child;
       result[key] = child.value;
@@ -630,7 +630,7 @@ const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 </GlobalUpdateVariable_ID>
 - 标签中的 ID 替换为实际 ID，开始和结束标签都要写。
 - 条例要求分析时，在块内 <GVUJSONPatch> 之前写 <analysis>…</analysis>，其中不要写出任何标签。
-- path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为任意名称。结构和当前数据中的路径写成 JSON 字符串，照原样用作 path 的值。
+- path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为实际名称（不能包含 . [ ]，也不能为空或 __proto__、constructor、prototype）。路径须沿用下方 JSON 字符串的转义写法。
 - 支持 add、replace、remove；向数组末尾追加使用 /路径/-；remove 只能用于 * 位置的成员和数组元素。
 - JSON 字符串中的 < 一律写作 \\u003c。
 - GVU 的更新不得写入 <UpdateVariable> 或 <JSONPatch>。`;

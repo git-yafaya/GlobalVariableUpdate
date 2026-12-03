@@ -62,6 +62,9 @@ test('拒绝不合格的结构条目', () => {
     assert.match(result.error, new RegExp(expected));
   }
   assert.match(parseStructureEntry('{', 'a1').error, /不是合法的 JSON/);
+  const emptyRoot = parseStructureEntry('{}', 'a1').error;
+  assert.doesNotMatch(emptyRoot, /：：/);
+  assert.match(emptyRoot, /\/：枝不能为空/);
 });
 
 test('初始变量按结构校验，可包在代码块中，缺失时取类型空值', () => {

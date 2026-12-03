@@ -63,6 +63,9 @@ async function setup({ ids = ['aaa'], chat = [], regex = null } = {}) {
       return { ok: true, json: async () => [{ header: true }, ...chat] };
     },
     toastr: { warning() {}, info() {}, error() {} },
+    // 酒馆助手自带的 YAML 与宏展开；测试中 JSON 足够，宏只替换 {{user}}
+    YAML: { parse: JSON.parse },
+    substitudeMacros: text => text.replaceAll('{{user}}', '小白'),
     SillyTavern: { getContext: context },
     $: () => ({ length: 0, each() {}, siblings: () => ({ remove() {} }) }),
     tavern_events: new Proxy({}, { get: (_target, key) => String(key) }),
@@ -822,4 +825,13 @@ test('流式续写出字前取消编辑、随后断流：仍按续写前的快�
   await env.emit('GENERATION_ENDED', 3);
   delete env.dataset.generating;
   assert.equal(valueOf(env, 2), 7);
+});
+
+test('初始变量先展开宏再解析', async () => {
+  const env = await setup({ chat: [user('你好')] });
+  env.books = { 书: [{ name: '[GSchema_aaa] 结构', content: STRUCTURE('aaa') }, { name: '[GInitVar_aaa] 初始变量', content: '{"x": 2, "列表": ["{{user}}"]}' }] };
+  await env.emit('CHAT_CHANGED');
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  assert.match(env.injected, /"\/列表": \["小白"\]/);
+  assert.match(env.injected, /"\/x": 2/);
 });

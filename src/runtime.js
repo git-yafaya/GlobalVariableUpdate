@@ -73,6 +73,12 @@ const hostWindow = window.parent ?? window;
 const notifier = globalThis.toastr ?? hostWindow.toastr;
 const tavernContext = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
 
+/**
+ * 与 MVU 读取 [InitVar] 相同：先用酒馆助手的 substitudeMacros 展开宏，再用酒馆助手自带的 YAML 解析（JSON 也是合法的 YAML）。
+ * shortcut: 每次扫描世界书（每轮生成前、换聊天时）都会展开一次，{{random}} 每次不同、{{setvar}} 会重复执行；作者要用这类宏时改为只在建树时读取。
+ */
+const readInitVar = text => (globalThis.YAML ?? hostWindow.YAML).parse(substitudeMacros(text));
+
 function report(problems) {
   for (const problem of problems) {
     if (state.reported.has(problem)) continue;
@@ -152,7 +158,7 @@ async function scanWorldbooks() {
       const matched = matchEntryComment(entry.name);
       if (matched?.kind !== 'structure') continue;
       mentioned.add(matched.id);
-      const result = parseStructureEntry(entry.content, matched.id, inits.get(matched.id) ?? null);
+      const result = parseStructureEntry(entry.content, matched.id, inits.get(matched.id) ?? null, readInitVar);
       if (!result.ok) {
         problems.push(`世界书「${name}」的 ${entry.name} 未加载：${result.error}`);
         continue;

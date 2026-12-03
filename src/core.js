@@ -222,9 +222,10 @@ export function conformData(node, value, defaults) {
  * @param {string} text 条目内容
  * @param {string} commentId 条目注释中的 ID
  * @param {string | null} [initText] 同 ID 的 [GInitVar_ID] 条目内容，没有时数据从类型空值开始
+ * @param {(text: string) => any} [readInit] 把初始变量文本读成数据；运行时与 MVU 一样先展开宏再按 YAML 解析
  * @returns {{ok: true, decl: {id: string, analysis: boolean, schema: object, defaultData: object}} | {ok: false, error: string}}
  */
-export function parseStructureEntry(text, commentId, initText = null) {
+export function parseStructureEntry(text, commentId, initText = null, readInit = JSON.parse) {
   let raw;
   try {
     raw = JSON.parse(text);
@@ -244,21 +245,21 @@ export function parseStructureEntry(text, commentId, initText = null) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
   if (schema.kind === 'leaf') return { ok: false, error: '根必须是枝或动态枝' };
-  const initial = parseInitVar(schema, initText);
+  const initial = parseInitVar(schema, initText, readInit);
   if (!initial.ok) return { ok: false, error: `[GInitVar_${raw.id}] 有误：${initial.error}` };
   return { ok: true, decl: { id: raw.id, analysis: raw['分析'] === true, schema, defaultData: initial.value } };
 }
 
-/** 初始变量条目：与 MVU 的 [InitVar] 相同，是一段纯数据 JSON（可包在代码块中），按结构校验，缺少的叶取类型空值。 */
-function parseInitVar(schema, text) {
+/** 初始变量条目：与 MVU 的 [InitVar] 相同，是一段纯数据（可包在代码块中），按结构校验，缺少的叶取类型空值。 */
+function parseInitVar(schema, text, readInit) {
   if (text === null || text === undefined || String(text).trim() === '') return normalizeValue(schema, {});
   let raw;
   try {
-    raw = JSON.parse(stripCodeFence(String(text)));
+    raw = readInit(stripCodeFence(String(text)));
   } catch (error) {
-    return { ok: false, error: `不是合法的 JSON：${error.message}` };
+    return { ok: false, error: `无法解析：${error.message}` };
   }
-  if (!isPlainObject(raw)) return { ok: false, error: '应为 JSON 对象' };
+  if (!isPlainObject(raw)) return { ok: false, error: '应为对象' };
   return normalizeValue(schema, raw);
 }
 

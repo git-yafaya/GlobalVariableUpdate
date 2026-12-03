@@ -73,8 +73,8 @@ test('初始变量按结构校验，可包在代码块中，缺失时取类型�
   const bad = [
     ['{"a": 11}', '应在 0..10'],
     ['{"b": 1}', '不在结构中'],
-    ['{', '不是合法的 JSON'],
-    ['[1]', '应为 JSON 对象'],
+    ['{', '无法解析'],
+    ['[1]', '应为对象'],
   ];
   for (const [init, expected] of bad) {
     const result = parseStructureEntry(schema, 'a1', init);
@@ -84,7 +84,10 @@ test('初始变量按结构校验，可包在代码块中，缺失时取类型�
   }
   assert.deepEqual(parseStructureEntry(schema, 'a1', '```json\n{"a": 3}\n```').decl.defaultData, { a: 3, s: '' });
   assert.deepEqual(parseStructureEntry(schema, 'a1').decl.defaultData, { a: 0, s: '' });
-  assert.deepEqual(parseStructureEntry(schema, 'a1', '  ').decl.defaultData, { a: 0, s: '' });
+  assert.deepEqual(parseStructureEntry(schema, 'a1', '  ').decl.defaultData, { a: 0, s: '' });  const seen = [];
+  const reader = text => (seen.push(text), { a: 4 });
+  assert.deepEqual(parseStructureEntry(schema, 'a1', '```yaml\na: 4\n```', reader).decl.defaultData, { a: 4, s: '' }, '可换用 YAML 等读取方式');
+  assert.deepEqual(seen, ['a: 4'], '读取前去掉代码块');
 });
 
 test('范围不含 0 的数值默认取下限，动态枝预置成员补齐缺少的叶', () => {

@@ -6,7 +6,7 @@ GlobalVarUpdate (GVU for short) is a Tavern Helper script that lets global (non-
 
 This is the 0.1.0 development version, currently including:
 
-- **Core loop**: Scans worldbooks for structure, initial-variable, and completion entries, injects the structure and current data every turn, and settles the `<GlobalUpdateVariable_ID>` update blocks output by the model.
+- **Core loop**: Scans worldbooks for structure, initial-variable, and completion entries, appends the structure and current data to the prompt every turn, and settles the `<GlobalUpdateVariable_ID>` update blocks output by the model.
 - **GVU packages**: Packs worldbooks and their paired regexes into one JSON file so users can import them in one step.
 - **Panel & maintenance**: Supports packing, importing, viewing import records, clearing data left by unbound worldbooks, and MVU-style maintenance actions (reprocess variables, replay floors, reload initial variables, and clear old floors' variables). You can also choose which script buttons are shown and whether each ID's data is displayed under replies (off by default).
 - **Status-bar placeholders**: Each AI reply gets a status-bar placeholder at the end for each GVU worldbook that has data on that floor, which authors can replace with their own status bar via a regex.

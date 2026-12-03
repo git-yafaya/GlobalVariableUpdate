@@ -142,15 +142,17 @@ async function scanWorldbooks() {
       continue;
     }
     const completions = new Map();
+    const inits = new Map();
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
       if (matched?.kind === 'completion') completions.set(matched.id, entry.content);
+      if (matched?.kind === 'init') inits.set(matched.id, entry.content);
     }
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
       if (matched?.kind !== 'structure') continue;
       mentioned.add(matched.id);
-      const result = parseStructureEntry(entry.content, matched.id);
+      const result = parseStructureEntry(entry.content, matched.id, inits.get(matched.id) ?? null);
       if (!result.ok) {
         problems.push(`世界书「${name}」的 ${entry.name} 未加载：${result.error}`);
         continue;

@@ -118,7 +118,8 @@ function validateWorldbook(book, label, regexNames) {
       }
       const matched = matchEntryComment(entry.comment ?? '');
       if (matched?.kind !== 'structure') continue;
-      const result = parseStructureEntry(entry.content ?? '', matched.id);
+      const init = entries.find(other => matchEntryComment(other?.comment ?? '')?.kind === 'init' && matchEntryComment(other.comment).id === matched.id);
+      const result = parseStructureEntry(entry.content ?? '', matched.id, init?.content ?? null);
       if (!result.ok) errors.push(`${label}的 ${entry.comment} 不合格：${result.error}`);
     }
   }

@@ -3,12 +3,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractBlocks, fingerprint } from '../src/core.js';
 
-const STRUCTURE = id => JSON.stringify({ gvu: 1, id, 结构: { x: 'int', 列表: 'str[]' }, 默认: { x: 1 } });
-const block = (id, operations) => `<gvu:${id}><GVUPatch>${JSON.stringify(operations)}</GVUPatch></gvu:${id}>`;
+const STRUCTURE = id => JSON.stringify({ gvu: 1, id, 结构: { x: 'int', 列表: 'str[]' } });
+const INIT = JSON.stringify({ x: 1 });
+const entriesOf = id => [
+  { name: `[GSchema_${id}] 结构`, content: STRUCTURE(id) },
+  { name: `[GInitVar_${id}] 初始变量`, content: INIT },
+];
+const block = (id, operations) => `<GlobalUpdateVariable_${id}><GVUJSONPatch>${JSON.stringify(operations)}</GVUJSONPatch></GlobalUpdateVariable_${id}>`;
 const set = (id, value) => block(id, [{ op: 'replace', path: '/x', value }]);
 const push = (id, value) => block(id, [{ op: 'add', path: '/列表/-', value }]);
 // 模板正则：在提示词中隐藏全部更新块
-const hideBlocks = text => text.replace(/<gvu:([a-z0-9_]+)>[\s\S]*?<\/gvu:\1>/g, '');
+const hideBlocks = text => text.replace(/<GlobalUpdateVariable_([a-z0-9_]+)>[\s\S]*?<\/GlobalUpdateVariable_\1>/g, '');
 
 let loadCount = 0;
 
@@ -22,7 +27,7 @@ async function setup({ ids = ['aaa'], chat = [], regex = null } = {}) {
   const handlers = new Map();
   const env = {
     chat,
-    books: { 书: ids.map(id => ({ name: `[GVU:${id}:结构]`, content: STRUCTURE(id) })) },
+    books: { 书: ids.flatMap(entriesOf) },
     failingBooks: new Set(),
     injected: null,
     chatId: 'chat-1',
@@ -236,7 +241,7 @@ test('删除当前候选时，等新候选的正文同步后再核对', async ()
 test('结算只认本轮注入的 ID，期间重扫到的新 ID 不写入', async () => {
   const env = await setup({ chat: [user('你好')] });
   await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
-  env.books = { 书: [{ name: '[GVU:bbb:结构]', content: STRUCTURE('bbb') }] };
+  env.books = { 书: entriesOf('bbb') };
   await env.emit('CHAT_CHANGED');
   env.chat.push(ai(`${set('aaa', 3)}${set('bbb', 4)}`));
   await env.emit('MESSAGE_RECEIVED', 1, 'normal');
@@ -357,7 +362,7 @@ test('续写时原回复只有被隐藏的块：前缀为空，同样的块再�
 });
 
 test('续写只隐藏部分旧块：之后修改新块时从基线重算，保留旧块的效果', async () => {
-  const hideFirst = text => text.replace(/<gvu:aaa>[\s\S]*?甲[\s\S]*?<\/gvu:aaa>/, '');
+  const hideFirst = text => text.replace(/<GlobalUpdateVariable_aaa>[\s\S]*?甲[\s\S]*?<\/GlobalUpdateVariable_aaa>/, '');
   const text = `${push('aaa', '甲')}${push('aaa', '乙')}`;
   const env = await setup({ chat: [user('你好'), settledFloor(text, { x: 1, 列表: ['甲', '乙'] })], regex: hideFirst });
   await env.generate('continue', () => {
@@ -430,7 +435,7 @@ test('编辑时按块的顺序和解析结果核对：交换顺序、包进嵌�
   env.chat[1].message = `${set('aaa', 2)}${set('aaa', 1)}`;
   await env.emit('MESSAGE_UPDATED', 1);
   assert.equal(valueOf(env, 1), 1);
-  env.chat[1].message = `<gvu:aaa>${set('aaa', 2)}</gvu:aaa>`;
+  env.chat[1].message = `<GlobalUpdateVariable_aaa>${set('aaa', 2)}</GlobalUpdateVariable_aaa>`;
   await env.emit('MESSAGE_UPDATED', 1);
   assert.equal(valueOf(env, 1), 1, '嵌套的块不生效，回到父层默认值');
 });
@@ -538,7 +543,7 @@ test('清除成功后切换候选，不会按旧声明把 ID 算回来', async (
 });
 
 test('删去部分基线块时，仍在正文中的基线块不再执行', async () => {
-  const hideH = text => text.replace(/<gvu:aaa>[^]*?"H"[^]*?<\/gvu:aaa>/, '');
+  const hideH = text => text.replace(/<GlobalUpdateVariable_aaa>[^]*?"H"[^]*?<\/GlobalUpdateVariable_aaa>/, '');
   const env = await setup({ chat: [user('你好'), settledFloor(`${push('aaa', 'H')}${push('aaa', 'A')}${push('aaa', 'B')}`, { x: 1, 列表: ['H', 'A', 'B'] })], regex: hideH });
   await env.generate('continue', () => {
     env.chat[1].message = `${push('aaa', 'A')}${push('aaa', 'B')}接着写。`;
@@ -566,7 +571,7 @@ test('本轮因同名键跳过的 ID，之后对该楼续写也不结算', async
 });
 
 test('基线块按顺序对齐：开头插入与末尾相同的新块，只执行新块', async () => {
-  const hideH = text => text.replace(/<gvu:aaa>[^]*?"H"[^]*?<\/gvu:aaa>/, '');
+  const hideH = text => text.replace(/<GlobalUpdateVariable_aaa>[^]*?"H"[^]*?<\/GlobalUpdateVariable_aaa>/, '');
   const visible = `${push('aaa', 'A')}${push('aaa', 'B')}${push('aaa', 'C')}`;
   const env = await setup({ chat: [user('你好'), settledFloor(`${push('aaa', 'H')}${visible}`, { x: 1, 列表: ['H', 'A', 'B', 'C'] })], regex: hideH });
   await env.generate('continue', () => {

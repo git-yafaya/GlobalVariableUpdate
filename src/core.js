@@ -21,22 +21,20 @@ export const RESERVED_IDS = new Set([
 const ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 const FORBIDDEN_NAME_CHARS = /[.[\]]/;
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
-const STRUCTURE_COMMENT = /^\[GVU:([^:\]]+):结构\]$/;
-const COMPLETION_COMMENT = /^\[GVU:([^:\]]+):补全\]$/;
-const TOKEN_PATTERN = /<(\/?)(?:gvu:([a-z][a-z0-9_]{0,31})|analysis)>/g;
-const PATCH_PATTERN = /<GVUPatch>([\s\S]*?)<\/GVUPatch>/g;
+// 条目注释以标记开头，其后可写标题，如“[GInitVar_yafaya_demo] 初始变量”
+const ENTRY_COMMENT = /^\[(GSchema|GInitVar|GFillVar)_([^\]]+)\]/;
+const ENTRY_KINDS = { GSchema: 'structure', GInitVar: 'init', GFillVar: 'completion' };
+const BLOCK_NAME = 'GlobalUpdateVariable_';
+const TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/g;
+const PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/g;
 const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
 const ANALYSIS_TAG = /<\/?analysis>/;
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove']);
 
-/** 从条目注释中取出结构条目或补全条目的 ID；不是 GVU 条目时返回 null。 */
+/** 从条目注释中取出结构、初始变量或补全条目的种类和 ID；不是 GVU 条目时返回 null。 */
 export function matchEntryComment(comment) {
-  const text = String(comment ?? '').trim();
-  const structure = text.match(STRUCTURE_COMMENT);
-  if (structure) return { kind: 'structure', id: structure[1] };
-  const completion = text.match(COMPLETION_COMMENT);
-  if (completion) return { kind: 'completion', id: completion[1] };
-  return null;
+  const matched = String(comment ?? '').trim().match(ENTRY_COMMENT);
+  return matched ? { kind: ENTRY_KINDS[matched[1]], id: matched[2] } : null;
 }
 
 /** 检查 ID 是否合法；合法时返回 null，否则返回原因。 */
@@ -223,9 +221,10 @@ export function conformData(node, value, defaults) {
  * 解析结构条目的 JSON。
  * @param {string} text 条目内容
  * @param {string} commentId 条目注释中的 ID
+ * @param {string | null} [initText] 同 ID 的 [GInitVar_ID] 条目内容，没有时数据从类型空值开始
  * @returns {{ok: true, decl: {id: string, analysis: boolean, schema: object, defaultData: object}} | {ok: false, error: string}}
  */
-export function parseStructureEntry(text, commentId) {
+export function parseStructureEntry(text, commentId, initText = null) {
   let raw;
   try {
     raw = JSON.parse(text);
@@ -237,6 +236,7 @@ export function parseStructureEntry(text, commentId) {
   const idProblem = checkId(raw.id);
   if (idProblem) return { ok: false, error: idProblem };
   if (raw.id !== commentId) return { ok: false, error: `JSON 中的 id“${raw.id}”与条目注释中的“${commentId}”不一致` };
+  if (Object.hasOwn(raw, '默认')) return { ok: false, error: `初始值请写在 [GInitVar_${raw.id}] 条目中，结构条目不再使用“默认”` };
   let schema;
   try {
     schema = parseNode(raw['结构'], '');
@@ -244,9 +244,22 @@ export function parseStructureEntry(text, commentId) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
   if (schema.kind === 'leaf') return { ok: false, error: '根必须是枝或动态枝' };
-  const defaults = normalizeValue(schema, raw['默认'] ?? {});
-  if (!defaults.ok) return { ok: false, error: `默认值有误：${defaults.error}` };
-  return { ok: true, decl: { id: raw.id, analysis: raw['分析'] === true, schema, defaultData: defaults.value } };
+  const initial = parseInitVar(schema, initText);
+  if (!initial.ok) return { ok: false, error: `[GInitVar_${raw.id}] 有误：${initial.error}` };
+  return { ok: true, decl: { id: raw.id, analysis: raw['分析'] === true, schema, defaultData: initial.value } };
+}
+
+/** 初始变量条目：与 MVU 的 [InitVar] 相同，是一段纯数据 JSON（可包在代码块中），按结构校验，缺少的叶取类型空值。 */
+function parseInitVar(schema, text) {
+  if (text === null || text === undefined || String(text).trim() === '') return normalizeValue(schema, {});
+  let raw;
+  try {
+    raw = JSON.parse(stripCodeFence(String(text)));
+  } catch (error) {
+    return { ok: false, error: `不是合法的 JSON：${error.message}` };
+  }
+  if (!isPlainObject(raw)) return { ok: false, error: '应为 JSON 对象' };
+  return normalizeValue(schema, raw);
 }
 
 function decodePointer(path) {
@@ -367,7 +380,7 @@ function stripCodeFence(text) {
 const NESTED_ERROR = '更新块嵌套或交叉，已忽略';
 const OPEN_ANALYSIS_ERROR = '<analysis> 未闭合，已忽略';
 const IN_OPEN_ANALYSIS_ERROR = '位于未闭合的 <analysis> 中，已忽略';
-const BLOCK_TAG = /<\/?gvu:[a-z][a-z0-9_]{0,31}>/;
+const BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/;
 
 const ANALYSIS_TAGS = /<(\/?)analysis>/g;
 
@@ -385,7 +398,7 @@ function analysisCloseAfter(source, from) {
 /** 块及其内部的全部块，按出现顺序。 */
 const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block.nested)]);
 
-/** 读取一个已配对的块：解析分析段之外唯一的 <GVUPatch>。 */
+/** 读取一个已配对的块：解析分析段之外唯一的 <GVUJSONPatch>。 */
 function readBlock(source, block) {
   const result = {
     id: block.id,
@@ -402,12 +415,12 @@ function readBlock(source, block) {
   // 分析段之外还有别的块标签（如交叉留下的落单结束标签），无法判断补丁属于哪个根
   if (BLOCK_TAG.test(body)) return { ...result, error: NESTED_ERROR };
   const patches = [...body.matchAll(PATCH_PATTERN)];
-  if (patches.length === 0) return { ...result, error: '缺少 <GVUPatch>' };
-  if (patches.length > 1) return { ...result, error: '有多个 <GVUPatch>，无法判断以哪个为准' };
+  if (patches.length === 0) return { ...result, error: '缺少 <GVUJSONPatch>' };
+  if (patches.length > 1) return { ...result, error: '有多个 <GVUJSONPatch>，无法判断以哪个为准' };
   try {
     return { ...result, operations: JSON.parse(stripCodeFence(patches[0][1])) };
   } catch (error) {
-    return { ...result, error: `GVUPatch 不是合法的 JSON：${error.message}` };
+    return { ...result, error: `GVUJSONPatch 不是合法的 JSON：${error.message}` };
   }
 }
 
@@ -441,7 +454,7 @@ export function extractBlocks(text) {
     if (index < 0 && token.id !== null) {
       // 分析段中没有对应的开始标签：分析段直接属于同 ID 的块、且之后再没有这个结束标签时，这是该块的结束标签，分析段没写完
       const owner = stack.slice(0, floor).findLastIndex(element => element.id !== null);
-      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null) && !source.includes(`</gvu:${token.id}>`, token.end)) {
+      if (owner >= 0 && stack[owner].id === token.id && stack.slice(owner + 1, floor).every(element => element.id === null) && !source.includes(`</${BLOCK_NAME}${token.id}>`, token.end)) {
         index = owner;
         cut = true;
       }
@@ -594,11 +607,16 @@ const promptLine = (path, text) => `${literal(JSON.stringify(path))}: ${text}`;
 
 const PROTOCOL_PROMPT = `[GVU 变量更新规则]
 以下各 ID 的数据由 GVU 维护。正文写完后，对本轮数据有变化的每个 ID，在回复末尾各输出一个更新块；数据没有变化的 ID 不输出。格式：
-<gvu:ID>
-<analysis>本轮哪些路径需要更新及原因</analysis>
-<GVUPatch>[{"op":"replace","path":"/枝/叶","value":31}]</GVUPatch>
-</gvu:ID>
-- 只有标注“需要分析”的 ID 输出 <analysis>，且必须写在 <GVUPatch> 之前；其余 ID 省略 <analysis>。<analysis> 中不要写出任何标签。
+<GlobalUpdateVariable_ID>
+<analysis>
+本轮哪些路径需要更新及原因
+</analysis>
+<GVUJSONPatch>
+[{"op":"replace","path":"/枝/叶","value":31}]
+</GVUJSONPatch>
+</GlobalUpdateVariable_ID>
+- 标签中的 ID 替换为实际 ID，开始和结束标签都要写。
+- 只有标注“需要分析”的 ID 输出 <analysis>，且必须写在 <GVUJSONPatch> 之前；其余 ID 省略 <analysis>。<analysis> 中不要写出任何标签。
 - path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为任意名称。结构和当前数据中的路径写成 JSON 字符串，照原样用作 path 的值。
 - 支持 add、replace、remove；向数组末尾追加使用 /路径/-；remove 只能用于 * 位置的成员和数组元素。
 - JSON 字符串中的 < 一律写作 \\u003c。

@@ -6,11 +6,11 @@ import { buildPackage, claimFreeName, fileNameProblem, nameKey, regexStage, vali
 const STRUCTURE = JSON.stringify({ gvu: 1, id: 'demo', 结构: { a: 'int' } });
 
 function nativeWorldbook(content = STRUCTURE) {
-  return { entries: { 0: { uid: 0, comment: '[GVU:demo:结构]', content, disable: true } }, originalData: { name: '保留' } };
+  return { entries: { 0: { uid: 0, comment: '[GSchema_demo] 结构', content, disable: true } }, originalData: { name: '保留' } };
 }
 
 function nativeRegex(name, extra = {}) {
-  return { id: 'x', scriptName: name, findRegex: '/<gvu:demo>(?:(?!<gvu:demo>)[\\s\\S])*?<\\/gvu:demo>/g', replaceString: '', placement: [2], ...extra };
+  return { id: 'x', scriptName: name, findRegex: '/<GlobalUpdateVariable_demo>(?:(?!<GlobalUpdateVariable_demo>)[\\s\\S])*?<\\/gvu:demo>/g', replaceString: '', placement: [2], ...extra };
 }
 
 function demoPackage() {

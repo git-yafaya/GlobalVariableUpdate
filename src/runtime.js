@@ -510,8 +510,15 @@ function watchTouched() {
   state.touchedTimer.unref?.();
 }
 
+/**
+ * 右滑新建 swipe 时，SillyTavern 先把序号设到新候选、发出切换事件，之后才开始生成，期间正文仍是原候选的
+ * （script.js swipe 的 overswipe 分支不清空正文）。此时按正文重算会把原候选的正文和数据写进新候选。
+ */
+const isPendingSwipe = message => Array.isArray(message?.swipes) && (message.swipe_id ?? 0) >= message.swipes.length;
+
 /** 切换、编辑、删除候选后重算该楼层；生成期间或换聊天后的扫描完成前先记下，之后再算。 */
 function recheckFloor(messageId) {
+  if (isPendingSwipe(tavernContext().chat[messageId])) return;
   if (isGenerating() || state.declsChat !== currentChatKey()) {
     // 按消息本身记：之后在它之前插入或删除了楼层时重新定位
     const message = tavernContext().chat[messageId];

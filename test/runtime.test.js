@@ -853,3 +853,19 @@ test('新建 swipe 的切换事件早于生成：空候选按上一版重算，�
   assert.equal(floor.message, '');
   assert.equal(valueOf(env, 1), 1);
 });
+
+test('右滑新建 swipe：切换事件时正文仍是原候选的，不重算、不改正文，生成后照常结算', async () => {
+  const floor = swipedFloor([`甲${set('aaa', 8)}`], [8]);
+  const env = await setup({ chat: [origin(), floor] });
+  floor.swipe_id = 1;
+  await env.emit('MESSAGE_SWIPED', 1);
+  assert.equal(floor.swipes.length, 1, '没有把原候选的正文写进新候选');
+  assert.equal(floor.variables[1], undefined);
+  await env.generate('swipe', () => {
+    floor.swipes.push(`乙${set('aaa', 3)}`);
+    floor.message = floor.swipes[1];
+    return 1;
+  });
+  assert.equal(valueOf(env, 1), 3);
+  assert.equal(floor.variables[0].aaa.x, 8, '原候选不动');
+});

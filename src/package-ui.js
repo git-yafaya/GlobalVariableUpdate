@@ -1270,10 +1270,9 @@ async function renderRecords(view) {
 
 const CLEAR_OLD_WARNING = '只保留最近两个有数据的楼层，更早楼层的 GVU 数据将被删除，需要时按正文重建';
 
-function notifyReplay({ floors, kept }, single = false) {
+function notifyReplay({ floors }, single = false) {
   if (floors === 0) packageNotifier?.info(single ? '最新一楼不是 AI 回复' : '所选范围内没有 AI 回复', 'GVU');
   else packageNotifier?.success(`已重算 ${floors} 个楼层`, 'GVU');
-  if (kept.length > 0) packageNotifier?.warning(`第 ${kept.join('、')} 楼续写前的块已被隐藏，保留原数据`, 'GVU');
 }
 
 const reprocessLatest = async () => notifyReplay(await replayFloors(lastMessageId()), true);

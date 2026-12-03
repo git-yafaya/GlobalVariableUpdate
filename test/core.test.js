@@ -7,7 +7,6 @@ import {
   countRegisteredIds,
   conformData,
   extractBlocks,
-  fingerprint,
   matchEntryComment,
   parseStructureEntry,
   renderData,
@@ -200,21 +199,7 @@ test('正文前面顺带提到开始标签时，只取真正的块', () => {
   const block = '<GlobalUpdateVariable_aaa><GVUJSONPatch>[{"op":"replace","path":"/x","value":1}]</GVUJSONPatch></GlobalUpdateVariable_aaa>';
   const blocks = extractBlocks(`规划：最后附上 \`<GlobalUpdateVariable_aaa>\`。\n正文很长。\n${block}`);
   assert.equal(blocks.length, 1);
-  assert.equal(blocks[0].fingerprint, extractBlocks(block)[0].fingerprint);
-});
-
-test('同一更新块只结算一次', () => {
-  const decl = demoDecl();
-  const text = '<GlobalUpdateVariable_demo_book><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲","value":{}},{"op":"add","path":"/动态枝B/甲/叶3/-","value":"a"}]</GVUJSONPatch></GlobalUpdateVariable_demo_book>';
-  const blocks = extractBlocks(text);
-  const first = settleBlocks(decl, decl.defaultData, blocks, []);
-  assert.equal(first.applied, 2);
-  const again = settleBlocks(decl, first.data, blocks, first.prints);
-  assert.equal(again.applied, 0);
-  assert.deepEqual(again.data.动态枝B.甲.叶3, ['a']);
-  const continued = extractBlocks(`${text}\n<GlobalUpdateVariable_demo_book><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"b"}]</GVUJSONPatch></GlobalUpdateVariable_demo_book>`);
-  const next = settleBlocks(decl, first.data, continued, first.prints);
-  assert.deepEqual(next.data.动态枝B.甲.叶3, ['a', 'b']);
+  assert.deepEqual(blocks[0].operations, extractBlocks(block)[0].operations);
 });
 
 test('接续历史数据时按新结构整理', () => {
@@ -274,11 +259,8 @@ test('内容相同的块再次出现时照常结算', () => {
   const decl = demoDecl();
   const block = '<GlobalUpdateVariable_demo_book><GVUJSONPatch>[{"op":"add","path":"/动态枝B/甲/叶3/-","value":"签到"}]</GVUJSONPatch></GlobalUpdateVariable_demo_book>';
   const base = applyPatch(decl.schema, decl.defaultData, [{ op: 'add', path: '/动态枝B/甲', value: {} }]).data;
-  const first = settleBlocks(decl, base, extractBlocks(block), []);
-  const second = settleBlocks(decl, first.data, extractBlocks(`${block}\n${block}`), first.prints);
-  assert.deepEqual(second.data.动态枝B.甲.叶3, ['签到', '签到']);
-  const again = settleBlocks(decl, second.data, extractBlocks(`${block}\n${block}`), second.prints);
-  assert.equal(again.applied, 0, '同一正文重复处理不再追加');
+  const twice = settleBlocks(decl, base, extractBlocks(`${block}\n${block}`));
+  assert.deepEqual(twice.data.动态枝B.甲.叶3, ['签到', '签到']);
 });
 
 test('清除指定 ID：覆盖全部楼层和全部 swipe，只删已登记的键', () => {
@@ -297,12 +279,11 @@ test('清除指定 ID：覆盖全部楼层和全部 swipe，只删已登记的�
   assert.deepEqual([...countRegisteredIds(chat)], [['bbb', 2]]);
 });
 
-test('状态栏占位符补在回复末尾，续写后挪回末尾，不计入正文指纹', () => {
+test('状态栏占位符补在回复末尾，续写后挪回末尾', () => {
   const placed = withStatusPlaceholders('正文', ['aaa', 'bbb']);
   assert.equal(placed, '正文\n\n<GlobalStatusPlaceHolderImpl_aaa/>\n<GlobalStatusPlaceHolderImpl_bbb/>');
   assert.equal(withStatusPlaceholders(placed, ['aaa', 'bbb']), placed, '已放好时不变');
   assert.equal(withStatusPlaceholders(`${placed}接着写`, ['aaa']), '正文接着写\n\n<GlobalStatusPlaceHolderImpl_aaa/>', '续写落在中间的占位符挪回末尾');
   assert.equal(withStatusPlaceholders(placed, []), '正文', '没有数据的楼层不留占位符');
-  assert.equal(fingerprint(placed), fingerprint('正文'));
   assert.equal(stripStatusPlaceholders('正文\n\n<StatusPlaceHolderImpl/>'), '正文\n\n<StatusPlaceHolderImpl/>', 'MVU 的占位符不动');
 });

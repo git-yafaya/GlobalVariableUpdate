@@ -397,24 +397,6 @@ export function withStatusPlaceholders(text, ids) {
   return ids.length === 0 ? body : `${body}\n\n${ids.map(statusPlaceholder).join('\n')}`;
 }
 
-// 角色卡 MVU 的状态栏占位符：续写后它在 GVU 结算之后才补到末尾，且不发编辑事件，计入指纹会让记录失效
-const MVU_STATUS_PLACEHOLDER = /\s*<StatusPlaceHolderImpl\/>/g;
-
-/** 53 位字符串散列，用作更新块和正文的指纹。GVU 与 MVU 的占位符及末尾空白不计入，补上或挪动它们不算改了正文。 */
-export function fingerprint(raw) {
-  const text = stripStatusPlaceholders(raw).replace(MVU_STATUS_PLACEHOLDER, '').trimEnd();
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    h1 = Math.imul(h1 ^ code, 2654435761);
-    h2 = Math.imul(h2 ^ code, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
-}
-
 function stripCodeFence(text) {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n?```$/);
@@ -446,7 +428,6 @@ const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block
 function readBlock(source, block) {
   const result = {
     id: block.id,
-    fingerprint: fingerprint(source.slice(block.start, block.end)),
     start: block.start,
     end: block.end,
     operations: null,
@@ -475,7 +456,7 @@ function readBlock(source, block) {
  * - 结束标签不跨出未闭合的分析段，分析段中完整的块只是举例，不结算；
  *   之后还有同 ID 的结束标签时，分析段中提到的结束标签只是文字（无法判断归属的示例块一律不执行）；
  * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块。
- * @returns {{id: string, fingerprint: string, start: number, end: number, operations: any, error: string | null}[]}
+ * @returns {{id: string, start: number, end: number, operations: any, error: string | null}[]}
  */
 export function extractBlocks(text) {
   const source = String(text ?? '');
@@ -555,33 +536,18 @@ export function extractBlocks(text) {
     .map(block => readBlock(source, block));
 }
 
-/** 块在登记中的记法：出错的块从未生效，加 ! 与同内容的有效块区分，修好后会重新结算。 */
-export const blockKey = block => (block.error ? `!${block.fingerprint}` : block.fingerprint);
-
 /**
- * 在基础数据上结算某个 ID 尚未结算过的更新块。
+ * 在基础数据上按顺序结算某个 ID 的全部更新块。
  * @param {{id: string, schema: object}} decl
  * @param {object} baseData 上一版数据
  * @param {ReturnType<typeof extractBlocks>} blocks 正文中的全部更新块
- * @param {string[]} settledPrints 已结算的块（blockKey），同一内容结算几次就记几次
  */
-export function settleBlocks(decl, baseData, blocks, settledPrints = []) {
-  const prints = [...settledPrints];
-  // 按出现次数计：同一内容的块第二次出现是又一次更新，不是重复收到
-  const alreadySettled = new Map();
-  for (const print of settledPrints) alreadySettled.set(print, (alreadySettled.get(print) ?? 0) + 1);
+export function settleBlocks(decl, baseData, blocks) {
   let data = baseData;
   let applied = 0;
   const rejected = [];
   for (const block of blocks) {
     if (block.id !== decl.id) continue;
-    const key = blockKey(block);
-    const remaining = alreadySettled.get(key) ?? 0;
-    if (remaining > 0) {
-      alreadySettled.set(key, remaining - 1);
-      continue;
-    }
-    prints.push(key);
     if (block.error) {
       rejected.push({ operation: null, reason: block.error });
       continue;
@@ -591,7 +557,7 @@ export function settleBlocks(decl, baseData, blocks, settledPrints = []) {
     applied += result.applied.length;
     rejected.push(...result.rejected);
   }
-  return { data, applied, rejected, prints };
+  return { data, applied, rejected };
 }
 
 function escapeSegment(segment) {

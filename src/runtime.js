@@ -1,4 +1,4 @@
-// GVU 运行时：在酒馆助手脚本中扫描世界书、注入提示词、结算更新块并显示数据。
+// GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
 import {
   PROTOCOL_VERSION,
   blockKey,
@@ -14,11 +14,9 @@ import {
   stripStatusPlaceholders,
   withStatusPlaceholders,
   renderData,
-  renderPrompt,
   settleBlocks,
 } from './core.js';
 
-const INJECTION_ID = 'gvu-protocol';
 const DISPLAY_CLASS = 'gvu-data';
 const STYLE_ID = 'gvu-style';
 const DISPLAY_SETTING_KEY = 'gvu_show_data';
@@ -28,7 +26,7 @@ const REPLACING_GENERATION_TYPES = new Set(['swipe', 'continue']);
 // 收到消息事件中不是模型回复的类型（script.js 开场白、slash-commands.js /sendas 等命令）
 // 扩展插入的消息（如原生绘图扩展 stable-diffusion 发出的 extension）也不是
 const NON_REPLY_TYPES = new Set(['command', 'first_message', 'extension']);
-// GVU 准备注入结束后，SillyTavern 还要等服务器响应（pingServer）才设置自己的生成状态；这段时间仍算生成中
+// GVU 生成前准备结束后，SillyTavern 还要等服务器响应（pingServer）才设置自己的生成状态；这段时间仍算生成中
 const PREPARE_GRACE_MS = 10_000;
 // 延后的改动在生成状态解除后多久内处理
 const TOUCHED_POLL_MS = 1_000;
@@ -47,13 +45,13 @@ const state = {
   reported: new Set(),
   /** 生成期间被切换或编辑的楼层，键为消息本身，生成结束后回查 */
   touched: new Map(),
-  /** 本轮生成实际注入的内容；结算时只认这一组 */
+  /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
   round: null,
   /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
   roundSeq: 0,
-  /** 生成前正在准备注入：SillyTavern 在这之后才设置自己的生成状态 */
+  /** 生成前正在准备本轮：SillyTavern 在这之后才设置自己的生成状态 */
   preparing: false,
-  /** 准备注入结束的时刻；到生成结束前的一小段时间仍算生成中（PREPARE_GRACE_MS） */
+  /** 准备本轮结束的时刻；到生成结束前的一小段时间仍算生成中（PREPARE_GRACE_MS） */
   preparedAt: 0,
   /** 世界书扫描的序号，较早发起的扫描不能覆盖较新的结果 */
   scanSeq: 0,
@@ -93,7 +91,7 @@ function report(problems) {
 }
 
 /**
- * 是否正在生成：GVU 准备注入期间，或 SillyTavern 自己的生成状态
+ * 是否正在生成：GVU 准备本轮期间，或 SillyTavern 自己的生成状态
  * （deactivateSendButtons 设置，解除界面锁定时清除；它在生成前事件之后才设置）。
  */
 function isGenerating() {
@@ -151,11 +149,9 @@ async function scanWorldbooks() {
       problems.push(`读取世界书“${name}”失败：${error.message}`);
       continue;
     }
-    const completions = new Map();
     const inits = new Map();
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
-      if (matched?.kind === 'completion') completions.set(matched.id, entry.content);
       if (matched?.kind === 'init') inits.set(matched.id, entry.content);
     }
     for (const entry of entries) {
@@ -172,7 +168,7 @@ async function scanWorldbooks() {
         problems.push(`ID ${result.decl.id} 同时由“${existing.worldbook}”和“${name}”声明，只加载前者`);
         continue;
       }
-      decls.set(result.decl.id, { ...result.decl, worldbook: name, completion: completions.get(result.decl.id) ?? null });
+      decls.set(result.decl.id, { ...result.decl, worldbook: name });
     }
   }
   if (seq === state.scanSeq && currentChatKey() === chatKey) {
@@ -325,30 +321,21 @@ function isForeignAt(floor, id) {
 /**
  * 目标楼层的父层数据：最近一个有记录的楼层。之前没有记录时（初次挂载，或旧楼层的数据被清除），
  * 从初始变量起依次应用之前各 AI 楼层正文中的更新块重建；正文中没有块时就是初始变量。
- * @param {{existing?: boolean}} [option] existing 表示 floor 本身是已有的回复（中途挂载时写入它）
  */
-function parentBase(decl, floor, { existing = false } = {}) {
+function parentBase(decl, floor) {
   const parent = findParentRecord(decl.id, floor);
-  if (parent) return { data: conformData(decl.schema, parent.data, decl.defaultData), pending: Boolean(parent.registration.待补全) };
+  if (parent) return conformData(decl.schema, parent.data, decl.defaultData);
   let data = structuredClone(decl.defaultData);
-  let applied = 0;
-  let midChat = false;
   for (let index = 0; index < floor; index += 1) {
     const message = isAssistantFloor(index);
-    if (!message) continue;
-    if (index > 0) midChat = true;
-    const result = settleBlocks(decl, data, extractBlocks(message.message), []);
-    data = result.data;
-    applied += result.applied;
+    if (message) data = settleBlocks(decl, data, extractBlocks(message.message), []).data;
   }
-  if (existing && floor > 0 && isAssistantFloor(floor)) midChat = true;
-  // 开场楼之外已有 AI 回复才是中途挂载，需要补全；新开局不需要
-  return { data, pending: applied === 0 && midChat && Boolean(decl.completion) };
+  return data;
 }
 
 /**
  * 与 MVU 相同：已挂载的 ID 在聊天中还没有数据时，立即把初始变量写入 floor，不等模型回复，出错也在发送前提示。
- * 之前的正文中已有它的更新块时（旧楼层的数据被清除），按正文重建；中途挂载且有补全条目时标记待补全。
+ * 之前的正文中已有它的更新块时（旧楼层的数据被清除），按正文重建。聊天中途挂载与新开局相同处理。
  * @returns {string[]} 写入了数据的 ID
  */
 function initializeMissing(decls, floor) {
@@ -361,10 +348,9 @@ function initializeMissing(decls, floor) {
   const blocks = text === undefined ? [] : extractBlocks(text);
   const updates = withFloorCache(() =>
     missing.map(decl => {
-      const base = parentBase(decl, floor, { existing: true });
       // 写在 AI 楼层时连同本楼的块一起结算，并记下正文指纹，核对时视为与正文一致
-      const result = settleBlocks(decl, base.data, blocks, []);
-      const registration = { 协议: PROTOCOL_VERSION, 待补全: base.pending && result.applied === 0, 已结算: result.prints };
+      const result = settleBlocks(decl, parentBase(decl, floor), blocks, []);
+      const registration = { 协议: PROTOCOL_VERSION, 已结算: result.prints };
       if (text !== undefined) registration.正文指纹 = fingerprint(text);
       return { id: decl.id, data: result.data, registration };
     }),
@@ -452,11 +438,13 @@ function continueBoundary(round, text) {
   return hit === undefined ? null : hit.length;
 }
 
-/** 生成前：确定目标楼层，注入协议说明、结构与当前数据，并记下本轮实际注入的声明。 */
+/**
+ * 生成前：初始化还没有数据的 ID，确定目标楼层，记下本轮生效的声明。不向提示词附加内容：
+ * 世界书在这之后才被扫描，作者用宏或 EJS 读到的已是初始化后的数据。
+ */
 async function onGenerationAfterCommands(type, _option, dryRun) {
   // 并行的 quiet 生成也会走到这里，不能清掉正在进行的一轮
   if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
-  uninjectPrompts([INJECTION_ID]);
   state.round = null;
   const seq = ++state.roundSeq;
   // 聊天身份在第一次等待之前固定：等待期间换了聊天，本轮作废
@@ -488,12 +476,11 @@ async function prepareRound(type, seq, chatKey) {
   const foreignFloor = type === 'regenerate' && replacesLast ? last - 1 : last;
   // 初始变量写在本轮回复之前的楼层：原地生成时写到目标的上一楼，结算时从那里接续
   initializeMissing(scan.decls, replacesLast ? last - 1 : last);
-  const injected = new Map();
+  const active = new Map();
   const own = new Map();
-  const items = [];
-  withFloorCache(() => collectItems(scan.decls, mode, targetFloor, foreignFloor, { injected, own, items }));
+  withFloorCache(() => collectRound(scan.decls, mode, targetFloor, foreignFloor, { active, own }));
   // 目标按消息本身记：生成期间删除或插入了更早的楼层时重新定位。新回复是本轮开始时还不存在的消息（重新生成时被删的旧末楼也算已有）
-  const round = { chatKey, target: replacesLast && type !== 'regenerate' ? chat[last] : null, existing: new WeakSet(chat), mode, decls: injected, own };
+  const round = { chatKey, target: replacesLast && type !== 'regenerate' ? chat[last] : null, existing: new WeakSet(chat), mode, decls: active, own };
   // 原地生成的候选序号（新建 swipe 时 SillyTavern 已先把序号设为新候选的位置）：收到回复时当前候选须仍是它
   if (round.target) round.swipeId = chat[last].swipe_id ?? 0;
   if (mode === 'continue') {
@@ -502,20 +489,16 @@ async function prepareRound(type, seq, chatKey) {
     round.hostAdded = hasHostAdditions(chat[last]);
     // 先登记本轮：等待正则模块期间删除候选时，删除事件也要能更新它
     state.round = round;
-    if (injected.size > 0 && !round.hostAdded) round.prefix = await promptPrefixOf(round.before);
+    if (active.size > 0 && !round.hostAdded) round.prefix = await promptPrefixOf(round.before);
     if (!stillCurrent()) return;
   }
-  // 空集合也要记下：本轮没有注入任何 ID 时，新回复中的块一律不结算
+  // 空集合也要记下：本轮没有生效的 ID 时，新回复中的块一律不结算
   round.ready = true;
   state.round = round;
-  if (items.length === 0) return;
-  injectPrompts([{ id: INJECTION_ID, position: 'in_chat', depth: 0, role: 'system', content: renderPrompt(items), should_scan: false }], {
-    once: true,
-  });
 }
 
-/** 本轮要注入的各 ID 及其当前数据。续写沿用目标楼层自身的数据：先核对，再留一份快照。 */
-function collectItems(decls, mode, targetFloor, foreignFloor, { injected, own, items }) {
+/** 本轮生效的各 ID。续写在目标楼层自身的数据上结算：先核对，再留一份快照。 */
+function collectRound(decls, mode, targetFloor, foreignFloor, { active, own }) {
   let targetVariables = null;
   let targetPrint = null;
   if (mode === 'continue') {
@@ -528,18 +511,11 @@ function collectItems(decls, mode, targetFloor, foreignFloor, { injected, own, i
       report([`ID ${decl.id} 与其他扩展使用的变量同名，世界书“${decl.worldbook}”未加载`]);
       continue;
     }
-    let data;
-    let pending;
     const record = targetVariables && ownRecord(targetVariables, decl.id);
     if (record && record.registration.正文指纹 === targetPrint) {
-      data = conformData(decl.schema, record.data, decl.defaultData);
-      pending = Boolean(record.registration.待补全);
-      own.set(decl.id, { data, registration: record.registration });
-    } else {
-      ({ data, pending } = parentBase(decl, targetFloor));
+      own.set(decl.id, { data: conformData(decl.schema, record.data, decl.defaultData), registration: record.registration });
     }
-    items.push({ decl, data, completion: pending ? decl.completion : null });
-    injected.set(decl.id, decl);
+    active.set(decl.id, decl);
   }
 }
 
@@ -557,7 +533,7 @@ function hasHostAdditions(message) {
 const targetFloorOf = round => (round.target ? tavernContext().chat.indexOf(round.target) : -1);
 
 /**
- * 收到的回复是否是本轮注入的目标。命令插入的消息和开场白不是本轮的回复。
+ * 收到的回复是否是本轮的目标。命令插入的消息和开场白不是本轮的回复。
  * 不是原地生成时，新回复是本轮开始时还不存在的消息：迟到的历史楼收件不会被当成本轮回复。
  */
 function matchesRound(round, messageId, type) {
@@ -571,13 +547,12 @@ const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const blockKeys = (blocks, id) => blocks.filter(block => block.id === id).map(blockKey);
 
 /** 登记中与基线有关的字段，原样带到下一版登记。 */
-const baselineOf = registration => ({ 基线: registration.基线, 基线块: registration.基线块, 基线待补全: registration.基线待补全 });
+const baselineOf = registration => ({ 基线: registration.基线, 基线块: registration.基线块 });
 
 /** 从父层按正文结算一个 ID。 */
 function settleFresh(decl, messageId, blocks) {
-  const base = parentBase(decl, messageId);
-  const result = settleBlocks(decl, base.data, blocks, []);
-  return { result, registration: { 待补全: base.pending && result.applied === 0, 已结算: result.prints } };
+  const result = settleBlocks(decl, parentBase(decl, messageId), blocks, []);
+  return { result, registration: { 已结算: result.prints } };
 }
 
 /**
@@ -595,11 +570,7 @@ function settleFromBaseline(decl, messageId, blocks, registration) {
     report([`${decl.id} 第 ${messageId} 楼中续写前已生效的更新块被改动，它们的效果无法撤销`]);
   }
   const result = settleBlocks(decl, conformData(decl.schema, registration.基线, decl.defaultData), rest, []);
-  const pending = Boolean(registration.基线待补全 ?? registration.待补全);
-  return {
-    result,
-    registration: { 待补全: pending && result.applied === 0, 已结算: blockKeys(blocks, decl.id), ...baselineOf(registration), 基线块: matched },
-  };
+  return { result, registration: { 已结算: blockKeys(blocks, decl.id), ...baselineOf(registration), 基线块: matched } };
 }
 
 /** 两串块记法的最长公共子序列中，第二串被对齐的下标。 */
@@ -632,7 +603,6 @@ function settleContinue(decl, messageId, blocks, boundary, own) {
   if (!own) return settleFresh(decl, messageId, blocks);
   const registration = own.registration;
   const settled = registration.已结算 ?? [];
-  const pending = Boolean(registration.待补全);
   const ownBlocks = blocks.filter(block => block.id === decl.id);
   let old;
   if (boundary !== null) {
@@ -649,10 +619,10 @@ function settleContinue(decl, messageId, blocks, boundary, own) {
   const added = ownBlocks.filter(block => !old.includes(block));
   const result = settleBlocks(decl, own.data, added, []);
   const oldKeys = old.map(blockKey);
-  const next = { 待补全: pending && result.applied === 0, 已结算: blockKeys(blocks, decl.id) };
+  const next = { 已结算: blockKeys(blocks, decl.id) };
   // 旧块都还在：沿用原有基线（可能没有）
   if (sameList(oldKeys, settled)) Object.assign(next, baselineOf(registration));
-  else Object.assign(next, { 基线: own.data, 基线块: oldKeys, 基线待补全: pending });
+  else Object.assign(next, { 基线: own.data, 基线块: oldKeys });
   return { result, registration: next };
 }
 
@@ -668,7 +638,7 @@ function settleRecheck(decl, messageId, blocks, found, textPrint) {
   if (registration.正文指纹 === textPrint || sameList(blockKeys(blocks, decl.id), registration.已结算 ?? [])) {
     return {
       data: found.adopted ? found.record.data : undefined,
-      registration: { 待补全: Boolean(registration.待补全), 已结算: registration.已结算 ?? [], ...baselineOf(registration) },
+      registration: { 已结算: registration.已结算 ?? [], ...baselineOf(registration) },
     };
   }
   if (registration.基线 !== undefined) return settleFromBaseline(decl, messageId, blocks, registration);
@@ -729,7 +699,7 @@ function settleFloor(messageId, mode, decls, { boundary = null, snapshot = new M
 
 /**
  * 逐个 ID 核对当前 swipe 的登记与正文，不符的重新核对，一致的保留原值。
- * - edit：正文被改过。没有记录的 ID 不补算：它不在结算这一楼的那轮注入中。
+ * - edit：正文被改过。没有记录的 ID 不补算：结算这一楼的那一轮它没有生效。
  * - swipe：换到了另一个候选。没有记录、但正文中有它的块时补算（如一次生成的多个候选）。
  * - open：打开聊天或收到本轮之外的消息。只修正错位或过期的记录，不补算。
  * @param {'edit' | 'swipe' | 'open'} reason
@@ -856,7 +826,7 @@ function onGenerationFinished() {
   processTouched();
 }
 
-/** 停止：准备注入尚未完成时本轮作废（普通的结束事件可能来自并行的 quiet 生成，不据此作废）。 */
+/** 停止：准备本轮尚未完成时本轮作废（普通的结束事件可能来自并行的 quiet 生成，不据此作废）。 */
 function onGenerationStopped() {
   const round = state.round;
   if (state.preparing || (round && !round.ready)) {
@@ -882,7 +852,7 @@ function processTouched() {
 }
 
 /**
- * 按本轮方式结算目标楼层，返回本轮注入的 ID 是否都已处理（有 ID 因同名外部键暂时跳过时为假，之后收件再试）。原地生成（新建 swipe、续写）的候选已被删除、换了位置或已切走时不结算，改为核对当前候选并提示。
+ * 按本轮方式结算目标楼层，返回本轮生效的 ID 是否都已处理（有 ID 因同名外部键暂时跳过时为假，之后收件再试）。原地生成（新建 swipe、续写）的候选已被删除、换了位置或已切走时不结算，改为核对当前候选并提示。
  * 续写后正文与续写前相同也要结算：旧块被隐藏时，这说明模型把它原样重写了一遍。
  */
 function settleRound(round, messageId) {
@@ -901,7 +871,7 @@ function settleRound(round, messageId) {
   return withFloorCache(() => settleFloor(messageId, round.mode, round.decls, { boundary, snapshot: round.own }));
 }
 
-/** 收到回复：属于本轮注入的目标楼层时按本轮方式结算，其余情况（开场白、命令插入的消息等）只核对。 */
+/** 收到回复：属于本轮的目标楼层时按本轮方式结算，其余情况（开场白、命令插入的消息等）只核对。 */
 function onMessageReceived(messageId, type) {
   if (SKIPPED_GENERATION_TYPES.has(type)) return;
   const round = state.round;
@@ -915,7 +885,7 @@ function onMessageReceived(messageId, type) {
   } else if (!round || round.chatKey !== currentChatKey()) {
     ensureFloorConsistent(messageId, 'open');
   }
-  // 本轮之外但仍在同一聊天中生成的回复（如其他扩展插入的）：本轮没有为它注入数据，不结算
+  // 本轮之外但仍在同一聊天中生成的回复（如其他扩展插入的）：它不是本轮的目标，不结算
   renderDisplay(messageId);
 }
 
@@ -1041,7 +1011,7 @@ export async function clearStoredIds(ids, chatKey) {
   if (active.length > 0) throw new Error(`${active.join('、')} 仍出现在生效的世界书中，请先取消挂载`);
   const locator = chatLocator();
   const changed = clearRegisteredIds(tavernContext().chat, ids);
-  // 已注入、尚未收到回复的一轮和缓存的声明都不能再把它们写回来；较早发起的扫描也不能恢复缓存，重新扫描当前聊天
+  // 已开始、尚未收到回复的一轮和缓存的声明都不能再把它们写回来；较早发起的扫描也不能恢复缓存，重新扫描当前聊天
   if (state.round?.chatKey === chatKey) for (const id of ids) state.round.decls.delete(id);
   for (const id of ids) state.decls.delete(id);
   void refreshChat();
@@ -1088,7 +1058,10 @@ export async function replayFloors(start) {
   let floors = 0;
   const kept = [];
   for (let floor = start; floor <= last; floor += 1) {
-    if (!isAssistantFloor(floor)) continue;
+    if (!isAssistantFloor(floor)) {
+      withFloorCache(() => refreshCopies(floor));
+      continue;
+    }
     withFloorCache(() => {
       const variables = readFloorVariables(floor);
       const decls = new Map([...state.decls].filter(([id]) => ownRecord(variables, id)?.registration.基线 === undefined));
@@ -1100,6 +1073,24 @@ export async function replayFloors(start) {
   }
   await tavernContext().saveChat();
   return { floors, kept };
+}
+
+/**
+ * 用户楼层中复制来的 GVU 数据（发送时由提示词模板或卡的 MVU 复制）按上一版数据刷新：
+ * 作者用宏或 EJS 读数据时，读的是最近一个有变量的楼层，过时的副本会被发给模型。只改已有副本的已登记 ID。
+ */
+function refreshCopies(floor) {
+  const variables = readFloorVariables(floor);
+  const updates = [...state.decls.values()].filter(decl => ownRecord(variables, decl.id)).map(decl => [decl.id, parentBase(decl, floor)]);
+  if (updates.length === 0) return;
+  updateVariablesWith(
+    current => {
+      for (const [id, data] of updates) current[id] = data;
+      return current;
+    },
+    { type: 'message', message_id: floor },
+  );
+  state.floorCache?.delete(floor);
 }
 
 /**
@@ -1215,7 +1206,7 @@ function onSwipeDeleted({ messageId, swipeId }) {
   recheckFloor(messageId, 'swipe');
 }
 
-eventOn(tavern_events.GENERATION_AFTER_COMMANDS, guarded('生成前注入', onGenerationAfterCommands));
+eventOn(tavern_events.GENERATION_AFTER_COMMANDS, guarded('生成前准备', onGenerationAfterCommands));
 eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY, stripPlaceholdersFromChat);
 eventOn(tavern_events.GENERATE_AFTER_COMBINE_PROMPTS, stripPlaceholdersFromText);
 eventOn(tavern_events.GENERATION_ENDED, guarded('生成结束', onGenerationFinished));

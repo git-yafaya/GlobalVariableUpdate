@@ -1,4 +1,4 @@
-// GVU 核心逻辑：结构声明解析、默认值、更新块提取、指令校验与应用、提示词文本。不依赖酒馆环境，可在 node 中测试。
+// GVU 核心逻辑：结构声明解析、默认值、更新块提取、指令校验与应用、数据显示文本。不依赖酒馆环境，可在 node 中测试。
 import * as jsonpatchModule from 'fast-json-patch';
 
 const jsonpatch = jsonpatchModule.applyOperation ? jsonpatchModule : jsonpatchModule.default;
@@ -22,8 +22,8 @@ const ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 const FORBIDDEN_NAME_CHARS = /[.[\]]/;
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 // 条目注释以标记开头，其后可写标题，如“[GInitVar_ID] 初始变量”
-const ENTRY_COMMENT = /^\[(GSchema|GInitVar|GFillVar)_([^\]]+)\]/;
-const ENTRY_KINDS = { GSchema: 'structure', GInitVar: 'init', GFillVar: 'completion' };
+const ENTRY_COMMENT = /^\[(GSchema|GInitVar)_([^\]]+)\]/;
+const ENTRY_KINDS = { GSchema: 'structure', GInitVar: 'init' };
 const BLOCK_NAME = 'GlobalUpdateVariable_';
 const TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/g;
 const PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/g;
@@ -31,7 +31,7 @@ const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/g;
 const ANALYSIS_TAG = /<\/?analysis>/;
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove', 'move']);
 
-/** 从条目注释中取出结构、初始变量或补全条目的种类和 ID；不是 GVU 条目时返回 null。 */
+/** 从条目注释中取出结构或初始变量条目的种类和 ID；不是 GVU 条目时返回 null。 */
 export function matchEntryComment(comment) {
   const matched = String(comment ?? '').trim().match(ENTRY_COMMENT);
   return matched ? { kind: ENTRY_KINDS[matched[1]], id: matched[2] } : null;
@@ -595,27 +595,8 @@ function escapeSegment(segment) {
   return segment.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
-/**
- * 注入给模型的文本须原样到达：SillyTavern 会对注入内容展开宏（{{…}}、<user> 等旧式标记，新版宏引擎还会把 \{ 还原为 {），
- * 提示词模板扩展还可能执行 <% %>。花括号、紧跟字母、%、/、!、? 的 < 和紧跟 > 的 % 改用 JSON 的 Unicode 转义；
- * 只用于 JSON 字符串内部或作者写的类型文本，模型照抄进补丁时，JSON 解析后仍是原字符。
- */
-export function literal(text) {
-  return text
-    .replace(/[{}]/g, brace => (brace === '{' ? '\\u007b' : '\\u007d'))
-    .replace(/<(?=[A-Za-z%/!?])/g, '\\u003c')
-    .replace(/%(?=>)/g, '\\u0025');
-}
-
 /** 空的动态枝在数据中写作 {}，不是叶的值。 */
 const EMPTY_DYNAMIC = Symbol('空的动态枝');
-
-/** 逐项列出结构：[路径, 叶]，动态枝以 * 表示。 */
-function structureEntries(node, prefix = '') {
-  if (node.kind === 'leaf') return [[prefix, node]];
-  if (node.kind === 'dynamic') return structureEntries(node.item, `${prefix}/*`);
-  return Object.entries(node.children).flatMap(([key, child]) => structureEntries(child, `${prefix}/${escapeSegment(key)}`));
-}
 
 /** 逐项列出数据：[路径, 叶的值]。 */
 function dataEntries(node, value, prefix = '') {
@@ -630,53 +611,9 @@ function dataEntries(node, value, prefix = '') {
 
 const valueText = value => (value === EMPTY_DYNAMIC ? '{}' : JSON.stringify(value));
 
-/** 逐行列出结构，用于显示：“路径: 类型”。 */
-export function renderStructure(node) {
-  return structureEntries(node).map(([path, leaf]) => `${path}: ${leaf.source}`);
-}
-
 /** 逐行列出数据，用于显示：“路径: 值”。 */
 export function renderData(node, value) {
   return dataEntries(node, value).map(([path, leaf]) => `${path}: ${valueText(leaf)}`);
-}
-
-/** 注入用的类型文本：枚举选项逐个写成 JSON 字符串，转义后不同的选项不会显示成同一个。 */
-const promptType = leaf => literal(leaf.type === 'enum' ? `enum ${leaf.options.map(option => JSON.stringify(option)).join('|')}` : leaf.source);
-
-/** 注入用的一行：路径写成 JSON 字符串，不同的键不会渲染成同一行。 */
-const promptLine = (path, text) => `${literal(JSON.stringify(path))}: ${text}`;
-
-const PROTOCOL_PROMPT = `[GVU 变量更新规则]
-以下各 ID 的数据由 GVU 维护。正文写完后，对本轮数据有变化的每个 ID，在回复末尾各输出一个更新块；数据没有变化的 ID 不输出。格式：
-<GlobalUpdateVariable_ID>
-<GVUJSONPatch>
-[{"op":"replace","path":"/枝/叶","value":31}]
-</GVUJSONPatch>
-</GlobalUpdateVariable_ID>
-- 标签中的 ID 替换为实际 ID，开始和结束标签都要写。
-- 条例要求分析时，在块内 <GVUJSONPatch> 之前写 <analysis>…</analysis>，其中不要写出任何标签。
-- path 从该 ID 的根开始，不包含 ID 本身；只能使用下列结构中的路径，结构中的 * 可替换为实际名称（不能包含 . [ ]，也不能为空或 __proto__、constructor、prototype）。路径须沿用下方 JSON 字符串的转义写法。
-- 支持 add、replace、remove、move；向数组末尾追加使用 /路径/-；remove 和 move 的 from 只能是 * 位置的成员或数组元素。move 写作 {"op":"move","from":"/原路径","path":"/新路径"}，可用于给成员改名。
-- JSON 字符串中的 < 一律写作 \\u003c。
-- GVU 的更新不得写入 <UpdateVariable> 或 <JSONPatch>。`;
-
-/**
- * 生成本轮注入给模型的完整提示词。
- * @param {{decl: object, data: object, completion: string | null}[]} items
- */
-export function renderPrompt(items) {
-  const sections = items.map(({ decl, data, completion }) => {
-    const lines = [
-      `[GVU · ${decl.id}]`,
-      '结构：',
-      ...structureEntries(decl.schema).map(([path, leaf]) => promptLine(path, promptType(leaf))),
-      '当前数据：',
-      ...dataEntries(decl.schema, data).map(([path, leaf]) => promptLine(path, leaf === EMPTY_DYNAMIC ? '{}' : literal(valueText(leaf)))),
-    ];
-    if (completion) lines.push(`[GVU · ${decl.id} · 补全]`, completion.trim());
-    return lines.join('\n');
-  });
-  return [PROTOCOL_PROMPT, ...sections].join('\n\n');
 }
 
 /** 一条消息全部 swipe 的变量对象。酒馆助手按 swipe 序号存放，旧数据可能是以序号为键的普通对象。 */

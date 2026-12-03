@@ -5,14 +5,12 @@ import {
   applyPatch,
   clearRegisteredIds,
   countRegisteredIds,
-  literal,
   conformData,
   extractBlocks,
   fingerprint,
   matchEntryComment,
   parseStructureEntry,
   renderData,
-  renderPrompt,
   settleBlocks,
   stripStatusPlaceholders,
   withStatusPlaceholders,
@@ -31,10 +29,10 @@ function demoDecl() {
   return result.decl;
 }
 
-test('识别结构、初始变量和补全条目的注释', () => {
+test('识别结构和初始变量条目的注释', () => {
   assert.deepEqual(matchEntryComment(' [GSchema_demo_book] 结构 '), { kind: 'structure', id: 'demo_book' });
   assert.deepEqual(matchEntryComment('[GInitVar_demo_book] 初始变量'), { kind: 'init', id: 'demo_book' });
-  assert.deepEqual(matchEntryComment('[GFillVar_demo_book]'), { kind: 'completion', id: 'demo_book' });
+  assert.equal(matchEntryComment('[GFillVar_demo_book]'), null, '补全条目已取消');
   assert.equal(matchEntryComment('普通条目'), null);
   assert.equal(matchEntryComment('[InitVar] 初始变量'), null, 'MVU 的初始变量条目不是 GVU 条目');
   assert.equal(matchEntryComment('说明 [GSchema_a1]'), null, '标记须在注释开头');
@@ -228,16 +226,11 @@ test('接续历史数据时按新结构整理', () => {
   assert.deepEqual(conformData(decl.schema, { 动态枝B: {} }, decl.defaultData).枝A, { 叶1: 50, 叶2: '' }, '缺少的枝取作者默认值');
 });
 
-test('提示词列出结构、当前数据和补全提示', () => {
+test('回复下方的数据显示逐行列出路径和值，不转义', () => {
   const decl = demoDecl();
-  const prompt = renderPrompt([{ decl, data: decl.defaultData, completion: '根据剧情补全。' }]);
-  assert.match(prompt, /\[GVU · demo_book\]\n/);
-  assert.doesNotMatch(prompt, /需要分析/);
-  assert.match(prompt, /"\/动态枝B\/\*\/叶4": enum "甲"\|"乙"\|"丙"/);
-  assert.match(prompt, /"\/枝A\/叶1": 50/);
-  assert.match(prompt, /"\/动态枝B": \{\}/);
-  assert.match(prompt, /根据剧情补全。/);
   assert.deepEqual(renderData(decl.schema, decl.defaultData), ['/枝A/叶1: 50', '/枝A/叶2: ""', '/动态枝B: {}']);
+  const data = { ...decl.defaultData, 枝A: { 叶1: 50, 叶2: '<user>{{char}}' } };
+  assert.deepEqual(renderData(decl.schema, data)[1], '/枝A/叶2: "<user>{{char}}"');
 });
 
 test('嵌套、交叉和多个补丁的块被拒绝，分析段中的补丁示例不算', () => {
@@ -286,24 +279,6 @@ test('内容相同的块再次出现时照常结算', () => {
   assert.deepEqual(second.data.动态枝B.甲.叶3, ['签到', '签到']);
   const again = settleBlocks(decl, second.data, extractBlocks(`${block}\n${block}`), second.prints);
   assert.equal(again.applied, 0, '同一正文重复处理不再追加');
-});
-
-test('注入的名称与数据不含宏和模板标记，JSON 解析后还原', () => {
-  const decl = demoDecl();
-  const data = { ...decl.defaultData, 枝A: { 叶1: 50, 叶2: '<user>{{char}}' } };
-  const prompt = renderPrompt([{ decl, data, completion: null }]);
-  const dataPart = prompt.slice(prompt.indexOf('当前数据：'));
-  assert.doesNotMatch(dataPart, /<|\{\{/);
-  assert.equal(JSON.parse(literal(JSON.stringify('<% x %>{{setvar::a::1}}'))), '<% x %>{{setvar::a::1}}');
-  assert.deepEqual(renderData(decl.schema, data)[1], '/枝A/叶2: "<user>{{char}}"', '回复下方的显示不转义');
-  // 新版宏引擎会把 \{ 还原为 {，花括号一律转义后不再出现
-  assert.equal(JSON.parse(literal(JSON.stringify('\\{x}'))), '\\{x}');
-  assert.doesNotMatch(literal(JSON.stringify('\\{x}')), /\\[{}]/);
-  assert.equal(literal('str <= 8'), 'str <= 8', '不构成标记的 < 保持可读');
-  const keyed = parseStructureEntry(JSON.stringify({ '*': 'int' }), 'kk').decl;
-  const lines = renderPrompt([{ decl: keyed, data: { '<user>': 1, '\\u003cuser>': 2 }, completion: null }]).split('\n');
-  const paths = lines.filter(line => /: [12]$/.test(line)).map(line => JSON.parse(line.slice(0, line.lastIndexOf(':'))));
-  assert.deepEqual(paths, ['/<user>', '/\\u003cuser>'], '两个不同的键渲染为不同的路径');
 });
 
 test('清除指定 ID：覆盖全部楼层和全部 swipe，只删已登记的键', () => {

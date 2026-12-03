@@ -234,7 +234,9 @@ export const PACKAGE_CSS = `
 @media (max-width: 640px) {
   .gvu-overlay { padding: 0; align-items: end; }
   .gvu-panel { height: 92vh; border-radius: 18px 18px 0 0; }
-  .gvu-head { padding-left: 16px; }
+  /* 窄屏放不下标题和分页时，分页换到第二行 */
+  .gvu-head { padding-left: 16px; flex-wrap: wrap; row-gap: 10px; }
+  .gvu-head > .gvu-seg { order: 1; }
   .gvu-body { padding: 16px; }
   .gvu-cols { grid-template-columns: minmax(0, 1fr); }
   .gvu-meta { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

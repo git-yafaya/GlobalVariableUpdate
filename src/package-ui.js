@@ -4,6 +4,7 @@ import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKe
 import { PACKAGE_CSS } from './package-style.js';
 
 const BUTTON_NAME = 'GVU';
+const PANEL_TITLE = '全局世界书变量更新';
 const INDEX_KEY = '导入记录';
 const PACKAGE_STYLE_ID = 'gvu-package-style';
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
@@ -1474,11 +1475,11 @@ function openPanel() {
   };
   const panel = h(
     'div',
-    { class: 'gvu-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': BUTTON_NAME, tabindex: '-1' },
+    { class: 'gvu-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': PANEL_TITLE, tabindex: '-1' },
     h(
       'div',
       { class: 'gvu-head' },
-      h('div', { class: 'gvu-title' }, BUTTON_NAME),
+      h('div', { class: 'gvu-title' }, PANEL_TITLE),
       segmented(Object.keys(tabs).map(tab => ({ value: tab, label: tab })), '导入', show),
       h('button', { type: 'button', class: 'gvu-icon-btn', 'aria-label': '关闭', onclick: close }, icon('xmark')),
     ),

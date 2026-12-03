@@ -18,7 +18,6 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/package.js`：GVU 包的打包与导入校验。
 - `src/package-ui.js`、`src/package-style.js`：面板（打包、导入、记录、数据四页），魔法棒入口和脚本按钮。
 - `test/`：`node --test`，三份测试对应 core、package、runtime。
-- `examples/`：按作者协议写的正式测试世界书及配套隐藏正则。
 - `build.mjs`：把 `src/` 合并成单文件 `dist/gvu.js`（不提交），`fast-json-patch` 改为从 jsDelivr 加载。
 
 ## 常用命令

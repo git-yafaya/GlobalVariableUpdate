@@ -11,3 +11,4 @@ dist/
 # 本机专用，不提交
 CLAUDE.local.md
 .claude/launch.json
+examples/

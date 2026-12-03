@@ -21,6 +21,7 @@ import {
 const INJECTION_ID = 'gvu-protocol';
 const DISPLAY_CLASS = 'gvu-data';
 const STYLE_ID = 'gvu-style';
+const DISPLAY_SETTING_KEY = 'gvu_show_data';
 const SKIPPED_GENERATION_TYPES = new Set(['quiet', 'impersonate']);
 // 在末楼上原地生成的类型；重新生成另行判断
 const REPLACING_GENERATION_TYPES = new Set(['swipe', 'continue']);
@@ -1144,7 +1145,7 @@ function renderDisplay(messageId) {
   const container = retrieveDisplayedMessage(messageId);
   if (container.length === 0) return;
   container.siblings(`.${DISPLAY_CLASS}`).remove();
-  if (!isAssistantFloor(messageId) || state.declsChat !== currentChatKey()) return;
+  if (!isDataDisplayOn() || !isAssistantFloor(messageId) || state.declsChat !== currentChatKey()) return;
   const variables = readFloorVariables(messageId);
   const sections = [];
   for (const decl of state.decls.values()) {
@@ -1157,6 +1158,20 @@ function renderDisplay(messageId) {
     .append($('<summary>').text('GVU'))
     .append($('<pre>').text(sections.join('\n\n')));
   container.after(details);
+}
+
+/** 回复下方的数据显示是否开启：存在脚本变量中，默认关闭。 */
+export const isDataDisplayOn = () => getVariables({ type: 'script' })?.[DISPLAY_SETTING_KEY] === true;
+
+export function setDataDisplay(on) {
+  updateVariablesWith(
+    variables => {
+      variables[DISPLAY_SETTING_KEY] = on;
+      return variables;
+    },
+    { type: 'script' },
+  );
+  renderAllDisplays();
 }
 
 function renderAllDisplays() {

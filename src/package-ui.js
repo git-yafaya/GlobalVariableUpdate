@@ -1348,6 +1348,13 @@ function scriptButtonsSection() {
   return section('脚本按钮', h('div', { class: 'gvu-tools is-list' }, rows));
 }
 
+/** 回复下方是否显示各 ID 的原始数据，供调试或没有状态栏的世界书查看。 */
+function dataDisplaySection() {
+  const row = selectRow('在回复下方显示数据', maintenance('显示数据', setDataDisplay));
+  if (isDataDisplayOn()) row.addClass('is-on').attr('aria-checked', 'true');
+  return section('显示', h('div', { class: 'gvu-tools is-list' }, row));
+}
+
 /** 列出当前聊天已登记的 ID，清除选中的 ID（设计草稿第十一节）；仍生效的 ID 不能选。 */
 async function renderStoredData(view) {
   const generation = view.generation;
@@ -1382,6 +1389,7 @@ async function renderStoredData(view) {
       h('div', { class: 'gvu-empty', style: 'padding: 48px 12px' }, icon('database'), '当前聊天没有 GVU 数据'),
       h('div', { style: 'margin-top: 18px' }, maintenanceSection(view, generation, () => view.foot.empty())),
       h('div', { style: 'margin-top: 18px' }, scriptButtonsSection()),
+      h('div', { style: 'margin-top: 18px' }, dataDisplaySection()),
     );
     return;
   }
@@ -1412,6 +1420,7 @@ async function renderStoredData(view) {
     list.element,
     h('div', { style: 'margin-top: 24px' }, maintenanceSection(view, generation, showActions)),
     h('div', { style: 'margin-top: 18px' }, scriptButtonsSection()),
+    h('div', { style: 'margin-top: 18px' }, dataDisplaySection()),
   );
   showActions();
 

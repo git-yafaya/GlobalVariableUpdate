@@ -1,5 +1,5 @@
 // 把 src 下的源文件合并为一个文件，再用 esbuild 打包进 fast-json-patch，生成不依赖外部地址、可直接粘贴进酒馆助手的 dist/gvu.js。
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -8,6 +8,7 @@ const LOCAL_IMPORT = /^import \{[^}]*\} from '\.\/[a-z-]+\.js';\n/gm;
 const SOURCES = ['core.js', 'package.js', 'runtime.js', 'package-style.js', 'package-ui.js'];
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const OUTFILE = `${ROOT}dist/gvu.js`;
+const REPO = 'git-yafaya/GlobalVariableUpdate';
 
 const sources = await Promise.all(SOURCES.map(name => readFile(`${ROOT}src/${name}`, 'utf8')));
 const { version } = JSON.parse(await readFile(`${ROOT}package.json`, 'utf8'));
@@ -28,3 +29,20 @@ await build({
   logLevel: 'warning',
 });
 console.log(`已生成 dist/gvu.js（${(await stat(OUTFILE)).size} 字节）`);
+
+// 供玩家导入的酒馆助手脚本：按版本标签经 jsDelivr 加载上面的 gvu.js，与 README 的安装代码一致。
+// 酒馆助手导入时会改为未启用并重新分配 ID，所以不写 ID（JS-Slash-Runner 0b69cb9 src/panel/script/Toolbar.vue handleImport）
+const tag = `v${version}`;
+const cdn = host => `https://${host}/gh/${REPO}@${tag}/dist/gvu.js`;
+const script = {
+  type: 'script',
+  enabled: false,
+  name: 'GlobalVarUpdate（GVU）',
+  content: `try {\n  await import('${cdn('testingcf.jsdelivr.net')}');\n} catch {\n  await import('${cdn('cdn.jsdelivr.net')}');\n}\n`,
+  info: `GlobalVarUpdate（GVU）${tag}：让全局世界书拥有自己的楼层变量，与角色卡中的 MVU 互不干扰。\n升级时把脚本中两个地址的版本号改为新版本。\n说明：https://github.com/${REPO}`,
+  button: { enabled: true, buttons: [] },
+  data: {},
+};
+const scriptFile = `GlobalVarUpdate-${tag}.json`;
+await writeFile(`${ROOT}dist/${scriptFile}`, `${JSON.stringify(script, null, 2)}\n`);
+console.log(`已生成 dist/${scriptFile}`);

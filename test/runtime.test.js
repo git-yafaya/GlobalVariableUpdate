@@ -858,7 +858,7 @@ test('发送前挂载的书在生成前写入；原地生成时写在目标的�
   env.books = { 书: entriesOf('aaa') };
   await env.emit('GENERATION_AFTER_COMMANDS', 'swipe', {}, false);
   assert.equal(valueOf(env, 0), 1, '写在被重新生成的楼层之前');
-  assert.equal(variablesOf(env.chat[1]).aaa, undefined);
+  assert.equal(variablesOf(env.chat[1]).gvu.aaa.正文指纹, undefined, '新候选只放上一版数据，不算已结算');
 });
 
 // 酒馆中每个楼层的变量按回复候选存为数组
@@ -879,6 +879,27 @@ test('重演：从指定楼层起按上一楼的数据依次重算', async () =>
   assert.equal(valueOf(env, 3), 5, '只重算最新一楼时结果不变');
   await assert.rejects(env.runtime.replayFloors(9), /楼层应在 0 到 3 之间/);
   await assert.rejects((await setup({ chat: [] })).runtime.replayFloors(0), /没有楼层/);
+});
+
+test('新建 swipe 生成前：新候选里复制来的原候选数据换成上一版，结算后切回原候选仍是原值', async () => {
+  const env = await setup({
+    chat: [user('你好'), slotted(settledFloor(`甲${set('aaa', 7)}`, { x: 7, 列表: [] })), user('继续'), slotted(settledFloor(`乙${set('aaa', 9)}`, { x: 9, 列表: [] }))],
+  });
+  const last = env.chat[3];
+  // 宿主新建候选时把原来显示的候选的变量整份复制过来
+  last.variables.push(structuredClone(last.variables[0]));
+  last.swipes = [last.message, ''];
+  last.swipe_id = 1;
+  last.message = '';
+  await env.generate('swipe', () => {
+    assert.equal(last.variables[1].aaa.x, 7, '生成前新候选已是上一版数据');
+    assert.equal(last.variables[1].gvu.aaa.正文指纹, undefined, '复制来的登记已换掉');
+    last.message = `丙${push('aaa', 'z')}`;
+    return 3;
+  });
+  assert.equal(last.variables[1].aaa.x, 7);
+  assert.deepEqual(last.variables[1].aaa.列表, ['z']);
+  assert.equal(last.variables[0].aaa.x, 9, '原候选不动');
 });
 
 test('用户楼层里复制来的旧数据不当父层：编辑更早的楼层后重演仍传下去，只有用户楼层有记录时才用它', async () => {

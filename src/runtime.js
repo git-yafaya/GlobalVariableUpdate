@@ -479,6 +479,7 @@ async function prepareRound(type, seq, chatKey) {
   const active = new Map();
   const own = new Map();
   withFloorCache(() => collectRound(scan.decls, mode, targetFloor, foreignFloor, { active, own }));
+  if (type === 'swipe' && replacesLast) withFloorCache(() => resetNewSwipe(last, active));
   // 目标按消息本身记：生成期间删除或插入了更早的楼层时重新定位。新回复是本轮开始时还不存在的消息（重新生成时被删的旧末楼也算已有）
   const round = { chatKey, target: replacesLast && type !== 'regenerate' ? chat[last] : null, existing: new WeakSet(chat), mode, decls: active, own };
   // 原地生成的候选序号（新建 swipe 时 SillyTavern 已先把序号设为新候选的位置）：收到回复时当前候选须仍是它
@@ -495,6 +496,29 @@ async function prepareRound(type, seq, chatKey) {
   // 空集合也要记下：本轮没有生效的 ID 时，新回复中的块一律不结算
   round.ready = true;
   state.round = round;
+}
+
+/**
+ * 新建 swipe 时，新候选里已有一份从原来显示的候选整份复制来的变量（2026-12-03 实测，角色卡的 MVU 随后只把自己的 stat_data 换成上一楼的）。
+ * 作者用宏读取数据时读的正是这个候选，因此生成前把各 ID 换成上一版数据，登记换成不含正文指纹的新登记：这份数据还没有结算过本候选的正文。
+ */
+function resetNewSwipe(floor, active) {
+  const updates = [...active.values()].map(decl => [decl.id, parentBase(decl, floor)]);
+  if (updates.length === 0) return;
+  updateVariablesWith(
+    variables => {
+      const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
+      for (const [id, data] of updates) {
+        variables[id] = data;
+        // 仍须登记：未登记的同名键会被当成其他扩展的。没有正文指纹，核对时不会被当成本候选已结算的记录
+        registry[id] = { 协议: PROTOCOL_VERSION, 已结算: [] };
+      }
+      variables[REGISTRY_KEY] = registry;
+      return variables;
+    },
+    { type: 'message', message_id: floor },
+  );
+  state.floorCache?.delete(floor);
 }
 
 /** 本轮生效的各 ID。续写在目标楼层自身的数据上结算：先核对，再留一份快照。 */

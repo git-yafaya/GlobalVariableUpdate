@@ -292,13 +292,20 @@ function findOwnRecord(messageId, id, variables, text, reason) {
   return currentIsOwn && edited ? { record: current, adopted: false } : null;
 }
 
-/** 取 beforeFloor 之前最近一个含该 ID 数据与登记的楼层。 */
+/**
+ * 取 beforeFloor 之前最近一个含该 ID 数据与登记的楼层，优先 AI 楼层。
+ * 发送时卡的 MVU 或提示词模板会把上一楼的变量整份复制到用户楼层，编辑更早的楼层后这份副本就过时了；
+ * 只在之前没有 AI 楼层的记录时（例如初始变量写在末尾的用户楼层）才用用户楼层的记录。
+ */
 function findParentRecord(id, beforeFloor) {
+  let userFloorRecord = null;
   for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
     const record = ownRecord(readFloorVariables(floor), id);
-    if (record) return record;
+    if (!record) continue;
+    if (isAssistantFloor(floor)) return record;
+    userFloorRecord ??= record;
   }
-  return null;
+  return userFloorRecord;
 }
 
 /** 楼层中存在同名但未登记的顶层键时，说明该键属于其他扩展。 */

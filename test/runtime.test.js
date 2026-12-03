@@ -893,6 +893,23 @@ test('重演：从指定楼层起按上一楼的数据依次重算', async () =>
   await assert.rejects((await setup({ chat: [] })).runtime.replayFloors(0), /没有楼层/);
 });
 
+test('用户楼层里复制来的旧数据不当父层：编辑更早的楼层后重演仍传下去，只有用户楼层有记录时才用它', async () => {
+  const first = settledFloor(`甲${set('aaa', 3)}`, { x: 3, 列表: [] });
+  const copy = { ...user('继续'), variables: structuredClone(first.variables) };
+  const env = await setup({
+    chat: [user('你好'), slotted(first), copy, slotted(settledFloor(`乙${push('aaa', 'b')}`, { x: 3, 列表: ['b'] }))],
+  });
+  env.chat[1].message = `甲${set('aaa', 5)}`;
+  await env.runtime.replayFloors(1);
+  await env.runtime.replayFloors(3);
+  assert.equal(valueOf(env, 3), 5, '第 2 楼的副本仍是 3，但父层取第 1 楼');
+
+  const onlyUser = await setup({ chat: [user('你好'), { ...user('继续'), variables: structuredClone(first.variables) }, ai(`乙${push('aaa', 'b')}`)] });
+  await onlyUser.runtime.replayFloors(2);
+  assert.equal(valueOf(onlyUser, 2), 3, '之前没有 AI 楼层的记录时沿用用户楼层的数据');
+  assert.deepEqual(listOf(onlyUser, 2), ['b']);
+});
+
 test('清除旧楼层：只留最近两个有数据的楼层，之后需要旧数据时按正文重建', async () => {
   const env = await setup({
     chat: [

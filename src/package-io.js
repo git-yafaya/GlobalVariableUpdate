@@ -1,8 +1,10 @@
-// GVU 包的导入与正则读写：正则位置、导入计划、写入与服务器核对、导入记录。不涉及界面。
-import { claimFreeName, fileNameProblem, nameKey } from './package.js';
+// GVU 包的导入、导出与正则读写：读取包文件、正则位置、导入预览与计划、写入与服务器核对、导入记录、新建包。不涉及界面。
+import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKey, validatePackage } from './package.js';
 import { hostDocument as parentDocument, hostWindow as parentWindow, tavern as st } from './host.js';
 
 const INDEX_KEY = '导入记录';
+const DOWNLOAD_URL_LIFETIME_MS = 60_000;
+const UNSAFE_FILE_CHARS = /[\\/:*?"<>|\u0000-\u001f]/g;
 const SAVE_CHECK_INTERVAL_MS = 500;
 const SAVE_CHECK_ATTEMPTS = 12;
 // SillyTavern 世界书编辑器的延时保存为 1 秒（constants.js debounce_timeout.relaxed），多等一些再核对
@@ -149,6 +151,19 @@ export function updateRecord(packageName, mutate) {
     variables => {
       const records = { ...(variables[INDEX_KEY] ?? {}) };
       records[packageName] = mutate(structuredClone(Object.hasOwn(records, packageName) ? records[packageName] : {}));
+      variables[INDEX_KEY] = records;
+      return variables;
+    },
+    { type: 'script' },
+  );
+}
+
+/** 只删除导入记录，不动世界书和正则。 */
+export function removeRecord(packageName) {
+  updateVariablesWith(
+    variables => {
+      const records = { ...(variables[INDEX_KEY] ?? {}) };
+      delete records[packageName];
       variables[INDEX_KEY] = records;
       return variables;
     },
@@ -431,11 +446,19 @@ function confirmRegex(pkg, plan, item) {
   recordSafely(plan, pkg.名称, record => ({ ...record, 正则: { ...record.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
 }
 
-/** 写入计划中尚未确认的项目；可重复调用以重试，每一项写入前都会重新核对目标。 */
-export async function writePending(pkg, plan, location) {
+/**
+ * 写入计划中尚未确认的项目；可重复调用以重试，每一项写入前都会重新核对目标。
+ * @param {(done: number, total: number) => void} [onProgress] 开始时、每写完一本世界书、写完整组正则后调用
+ */
+export async function writePending(pkg, plan, location, onProgress = () => {}) {
   const books = plan.books.filter(item => item.状态 !== '已写入');
+  const regexes = plan.regexes.filter(item => item.状态 !== '已写入');
+  const total = books.length + regexes.length;
+  let done = 0;
+  onProgress(done, total);
   for (const book of books) {
     await writeBook(plan, book);
+    onProgress(++done, total);
     if (book.状态 !== '已写入') continue;
     const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
     recordSafely(plan, pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
@@ -447,9 +470,9 @@ export async function writePending(pkg, plan, location) {
       plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
     }
   }
-  const regexes = plan.regexes.filter(item => item.状态 !== '已写入');
   if (regexes.length === 0) return;
   await writeRegexGroup(pkg, plan, regexes, location);
+  onProgress(total, total);
   if (regexes.some(item => item.状态 === '已写入')) await refreshRegexView(plan, location);
 }
 
@@ -470,4 +493,215 @@ async function refreshRegexView(plan, location) {
     return;
   }
   if (location.类型 !== '角色' && parentDocument.querySelector(SELF_SYNCED_REGEX_LIST)) plan.notices.add('正则未出现，请刷新页面');
+}
+
+// ── 导入流程（界面按顺序调用） ──
+
+/**
+ * 读取并校验包文件：大小上限、JSON 解析和包格式，任何一项不合格即整包拒绝。
+ * @param {Blob} file
+ * @returns {Promise<{ok: true, pkg: object} | {ok: false, errors: string[]}>}
+ */
+export async function readPackageFile(file) {
+  if (file.size > MAX_PACKAGE_BYTES) return { ok: false, errors: [`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB 上限，无法导入`] };
+  let text;
+  try {
+    text = await file.text();
+  } catch (error) {
+    return { ok: false, errors: [`读取文件失败：${error.message}`] };
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, errors: [`文件不是合法的 JSON：${error.message}`] };
+  }
+  return validatePackage(raw);
+}
+
+/** 包内有正则时默认放在全局；没有正则时不需要位置。 */
+export const defaultLocation = pkg => (pkg.正则.length > 0 ? currentLocations().全局 : null);
+
+/** 位置在可选位置中的键（全局、预设、角色）；已不可用（如期间换了角色）时为 null。 */
+export const locationKeyOf = (locations, location) =>
+  Object.keys(locations).find(key => locations[key] && sameJson(locations[key], location)) ?? null;
+
+/**
+ * 按服务器上的现状生成整份导入预览：各项计划、被覆盖世界书的现有内容和目标位置的整组正则。
+ * 覆盖时以预览时的内容为准：之后在别处改过的书不会被当作获准覆盖的原版。
+ */
+export async function buildPreview(pkg, location) {
+  const books = planBooks(pkg, await serverWorldNames());
+  for (const item of books.filter(book => book.existing)) item.基线 = await readBook(item.existing);
+  const baseline = location ? await loadRegexes(location) : [];
+  return { pkg, location, books, regexes: planRegexes(pkg, baseline), baseline };
+}
+
+/** 换位置重新预览后，沿用用户对世界书选的改名或覆盖（正则的同名项随位置变化，不沿用）。 */
+export function carryBookChoices(fromBooks, toBooks) {
+  const choices = new Map(fromBooks.map(item => [item.原名, item.choice]));
+  for (const item of toBooks) if (item.rename && choices.has(item.原名)) item.choice = choices.get(item.原名);
+  return toBooks;
+}
+
+/** 核对页的说明：只列与本包有关的。 */
+export function importNotes(preview) {
+  const { pkg, location, books, regexes } = preview;
+  const notes = [];
+  if (pkg.世界书.length > 0) notes.push('世界书只导入，不挂载。');
+  if (pkg.正则.length > 0 && location?.类型 === '全局') notes.push('全局正则对所有聊天生效。');
+  const hasEjs = pkg.世界书.some(book => Object.values(book.内容.entries).some(entry => entry.content?.includes('<%')));
+  if (hasEjs) notes.push('世界书含 EJS 代码，启用提示词模板时会执行。');
+  if ([...books, ...regexes].some(isOverwrite)) notes.push('覆盖后无法通过 GVU 恢复。');
+  return notes;
+}
+
+/** 所选位置尚未允许正则时的提示；已允许或没有位置时为 null。imported 为真时用于导入结果。 */
+export function notAllowedNotice(location, imported = false) {
+  if (!location || isLocationAllowed(location)) return null;
+  return imported ? `正则已导入，但该${location.类型}的正则尚未允许。请在正则面板中允许。` : `该${location.类型}的正则尚未允许，导入后不会生效。请在正则面板中允许。`;
+}
+
+/** 写入前重新读取目标：确认后若有同名世界书出现、被覆盖的目标消失，或目标位置的正则有变化，需重新确认。 */
+async function targetsChanged(plan, location) {
+  const names = new Set((await serverWorldNames()).map(nameKey));
+  const bookChanged = plan.books.some(book => (book.覆盖 ? !names.has(nameKey(book.名称)) : names.has(nameKey(book.名称))));
+  return bookChanged || (location !== null && !sameJson(await loadRegexes(location), plan.regexBaseline));
+}
+
+/**
+ * 写入前的最后核对。可以写入时返回 null；所选位置已不可用时返回 {reason: 'unavailable'}；
+ * 目标在确认后有变化时按最新情况重新预览，位置已不可用时改为全局。
+ * @returns {Promise<null | {reason: 'unavailable'} | {reason: 'changed', preview: object, movedToGlobal: boolean}>}
+ */
+export async function recheckTargets(preview, plan) {
+  const { pkg, location } = preview;
+  const available = () => !location || locationKeyOf(currentLocations(), location) !== null;
+  if (!available()) return { reason: 'unavailable' };
+  if (!(await targetsChanged(plan, location))) return null;
+  const stillAvailable = available();
+  return { reason: 'changed', preview: await buildPreview(pkg, stillAvailable ? location : currentLocations().全局), movedToGlobal: !stillAvailable };
+}
+
+/** 开始写入：先登记导入记录，再写入计划中的全部项目。 */
+export async function startImport(pkg, plan, location, onProgress) {
+  updateRecord(pkg.名称, () => ({ 版本: pkg.版本, 作者: pkg.作者, 时间: new Date().toISOString(), 位置: location, 世界书: {}, 正则: {} }));
+  await writePending(pkg, plan, location, onProgress);
+}
+
+export const isPlanDone = plan => [...plan.books, ...plan.regexes].every(item => item.状态 === '已写入');
+
+// ── 已安装（导入记录） ──
+
+/** 记录位置现有的正则 ID；读取失败时为 null，此时不判断是否已删除。 */
+async function existingRegexIds(location) {
+  if (!location) return new Set();
+  try {
+    return new Set((await loadRegexes(location)).map(script => script.id));
+  } catch (error) {
+    console.warn('[GVU] 读取导入记录的正则位置失败', error);
+    return null;
+  }
+}
+
+/**
+ * 记录卡片的内容：每本世界书及其配对正则、其他正则，各项是否仍存在。未写入的正则按原名列出并视为不存在。
+ * @param {Set<string> | null} bookNames 服务器上的世界书名单；读不到时为 null，不判断世界书是否还在
+ * @param {Set<string> | null} regexIds 记录位置现有的正则 ID；读不到时为 null
+ */
+export function describeRecord(record, bookNames, regexIds) {
+  const regex = original => {
+    const written = record.正则?.[original];
+    if (!written) return { name: original, exists: false, written: false };
+    return { name: written.名称, exists: regexIds === null || regexIds.has(written.id), written: true };
+  };
+  const recordBooks = Object.values(record.世界书 ?? {});
+  const paired = new Set(recordBooks.flatMap(book => book.正则 ?? []));
+  return {
+    books: recordBooks.map(book => ({ name: book.名称, exists: bookNames === null || bookNames.has(book.名称), regexes: (book.正则 ?? []).map(regex) })),
+    others: Object.keys(record.正则 ?? {})
+      .filter(original => !paired.has(original))
+      .map(regex),
+  };
+}
+
+/** 已安装的包，按导入时间从新到旧。世界书名单以服务器为准：页面名单刷新失败时不会报错。 */
+export async function loadInstalled() {
+  const bookNames = await serverWorldNames().then(
+    names => new Set(names),
+    error => {
+      console.warn('[GVU] 读取世界书名单失败', error);
+      return null;
+    },
+  );
+  const records = Object.entries(readIndex()).sort(([, a], [, b]) => String(b.时间).localeCompare(String(a.时间)));
+  const regexIds = await Promise.all(records.map(([, record]) => existingRegexIds(record.位置)));
+  return records.map(([name, record], index) => ({ name, record, ...describeRecord(record, bookNames, regexIds[index]) }));
+}
+
+// ── 新建包 ──
+
+/** 可打包的内容：页面上的世界书名单，以及全局、当前预设和当前角色中的正则（按位置分组）；读取失败的位置列在 errors 中。 */
+export async function packingSources() {
+  const sources = [];
+  const errors = [];
+  for (const location of Object.values(currentLocations()).filter(Boolean)) {
+    try {
+      const scripts = await loadRegexes(location);
+      if (scripts.length > 0) sources.push({ location, scripts });
+    } catch (error) {
+      errors.push(`读取${locationLabel(location)}的正则失败：${error.message}`);
+    }
+  }
+  return { books: st().getWorldInfoNames(), sources, errors };
+}
+
+/**
+ * 每本世界书配对的正则名称。只选了一本世界书时全部配对给它；多本时按每条正则所属的世界书，未选的不配对。
+ * @param {Map<string, string>} owners 正则名称 → 所属世界书
+ * @returns {Map<string, string[]>}
+ */
+export function pairRegexes(bookNames, regexNames, owners) {
+  if (bookNames.length === 1) return new Map([[bookNames[0], [...regexNames]]]);
+  return new Map(bookNames.map(book => [book, regexNames.filter(name => owners.get(name) === book)]));
+}
+
+/** 包名留空时的默认值：第一本世界书或第一条正则的名称。 */
+export const defaultPackageName = (bookNames, regexes) => bookNames[0] ?? regexes[0]?.scriptName ?? '';
+
+/** 导出的文件名：去掉不能用作文件名的字符。 */
+export const packageFileName = name => `${name.replace(UNSAFE_FILE_CHARS, '_')}.json`;
+
+/**
+ * 生成 GVU 包：读取所选世界书的完整内容，组装后用导入时的同一套规则校验。
+ * @param {{名称: string, 版本: string, 作者: string}} meta
+ * @param {string[]} bookNames
+ * @param {object[]} regexes 所选正则的原生对象
+ * @param {Map<string, string>} owners 正则名称 → 所属世界书
+ * @returns {Promise<{ok: true, pkg: object, fileName: string} | {ok: false, errors: string[]}>}
+ */
+export async function makePackage(meta, bookNames, regexes, owners) {
+  const selected = regexes.map(script => structuredClone(script));
+  const pairs = pairRegexes(bookNames, [...new Set(selected.map(script => script.scriptName))], owners);
+  const worldbooks = [];
+  for (const name of bookNames) {
+    const data = await st().loadWorldInfo(name);
+    if (!data) throw new Error(`读取世界书“${name}”失败`);
+    worldbooks.push({ name, data: structuredClone(data), regexNames: pairs.get(name) });
+  }
+  const pkg = buildPackage(meta, worldbooks, selected);
+  const result = validatePackage(pkg);
+  return result.ok ? { ok: true, pkg, fileName: packageFileName(meta.名称) } : result;
+}
+
+/** 下载 JSON 文件：链接用主页面创建，稍后释放地址。 */
+export function downloadJson(fileName, value) {
+  const url = parentWindow.URL.createObjectURL(new parentWindow.Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
+  const link = parentDocument.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  parentDocument.body.append(link);
+  link.click();
+  link.remove();
+  parentWindow.setTimeout(() => parentWindow.URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
 }

@@ -2432,6 +2432,12 @@ function Icon({ name, size = 16, class: className = "" }) {
 
 // src/ui/kit.jsx
 var cx = (...names) => names.filter(Boolean).join(" ");
+function Button({ kind = "", size = "", icon, children, class: className = "", ...rest }) {
+  return /* @__PURE__ */ a3("button", { type: "button", class: cx("btn", kind && `is-${kind}`, size && `is-${size}`, className), ...rest, children: [
+    icon && /* @__PURE__ */ a3(Icon, { name: icon, size: 15 }),
+    children
+  ] });
+}
 function IconButton({ icon, label, class: className = "", ...rest }) {
   return /* @__PURE__ */ a3("button", { type: "button", class: cx("icon-btn", className), "aria-label": label, title: label, ...rest, children: /* @__PURE__ */ a3(Icon, { name: icon }) });
 }
@@ -2516,6 +2522,172 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, c
     })
   ] });
 }
+function usePopover(open2, rootRef, close) {
+  const { pushLayer, root } = usePanel();
+  A2(() => {
+    if (!open2) return void 0;
+    const pop = pushLayer(close);
+    const onPointerDown = (event) => {
+      if (!event.composedPath().includes(rootRef.current)) close();
+    };
+    root.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      pop();
+      root.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [open2]);
+}
+function useListKeys(count, onPick) {
+  const [active, setActive] = d2(-1);
+  const onKeyDown = (event) => {
+    if (count === 0) return;
+    const keys = { ArrowDown: 1, ArrowUp: -1 };
+    if (event.key in keys) {
+      event.preventDefault();
+      setActive((index) => (index + keys[event.key] + count) % count);
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      setActive(event.key === "Home" ? 0 : count - 1);
+    } else if ((event.key === "Enter" || event.key === " ") && active >= 0) {
+      event.preventDefault();
+      onPick(active);
+    }
+  };
+  return { active, setActive, onKeyDown };
+}
+function Dropdown({ value, options, onChange, label, placeholder = "请选择", align, disabled = false, class: className = "" }) {
+  const [open2, setOpen] = d2(false);
+  const root = T2(null);
+  const button = T2(null);
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+  usePopover(open2, root, close);
+  const pick = (index) => {
+    onChange(options[index].value);
+    close();
+  };
+  const keys = useListKeys(options.length, pick);
+  A2(() => {
+    if (open2) keys.setActive(Math.max(0, options.findIndex((option) => option.value === value)));
+  }, [open2]);
+  const current2 = options.find((option) => option.value === value);
+  return /* @__PURE__ */ a3("div", { ref: root, class: cx("dd", open2 && "is-open", className), children: [
+    /* @__PURE__ */ a3(
+      "button",
+      {
+        ref: button,
+        type: "button",
+        class: "dd-btn",
+        "aria-haspopup": "listbox",
+        "aria-expanded": String(open2),
+        "aria-label": label,
+        disabled,
+        onClick: () => setOpen(!open2),
+        onKeyDown: (event) => {
+          if (!open2 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            event.preventDefault();
+            setOpen(true);
+          } else if (open2) keys.onKeyDown(event);
+        },
+        children: [
+          /* @__PURE__ */ a3("span", { class: cx("label", !current2 && "faint"), children: current2 ? current2.label : placeholder }),
+          /* @__PURE__ */ a3(Icon, { name: "chev", size: 15 })
+        ]
+      }
+    ),
+    open2 && /* @__PURE__ */ a3("div", { class: cx("pop", align === "right" && "is-right"), role: "listbox", "aria-label": label, children: options.map((option, index) => /* @__PURE__ */ a3(
+      "button",
+      {
+        type: "button",
+        role: "option",
+        class: cx("pop-item", index === keys.active && "is-active"),
+        "aria-selected": String(option.value === value),
+        onMouseEnter: () => keys.setActive(index),
+        onClick: () => pick(index),
+        children: [
+          /* @__PURE__ */ a3("span", { children: option.label }),
+          option.hint && /* @__PURE__ */ a3("span", { class: "hint", children: option.hint })
+        ]
+      },
+      option.value
+    )) })
+  ] });
+}
+function Menu({ label, icon = "more", title, items, align = "right" }) {
+  const { layout } = usePanel();
+  const [open2, setOpen] = d2(false);
+  const root = T2(null);
+  const button = T2(null);
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+  usePopover(open2, root, close);
+  const actions = items.filter((item) => item !== "-" && !item.disabled);
+  const pick = (item) => {
+    close();
+    item.onSelect();
+  };
+  const keys = useListKeys(actions.length, (index) => pick(actions[index]));
+  A2(() => {
+    if (open2 && layout === "desk") keys.setActive(0);
+  }, [open2]);
+  const list = items.map((item, index) => {
+    if (item === "-") return /* @__PURE__ */ a3("div", { class: "pop-sep", role: "separator" }, `sep${index}`);
+    const actionIndex = actions.indexOf(item);
+    return /* @__PURE__ */ a3(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        class: cx("pop-item", item.danger && "is-danger", actionIndex >= 0 && actionIndex === keys.active && "is-active"),
+        disabled: item.disabled,
+        onMouseEnter: () => keys.setActive(actionIndex),
+        onClick: () => pick(item),
+        children: [
+          item.icon && /* @__PURE__ */ a3(Icon, { name: item.icon, size: 15 }),
+          /* @__PURE__ */ a3("span", { children: item.label }),
+          item.hint && /* @__PURE__ */ a3("span", { class: "hint", children: item.hint })
+        ]
+      },
+      item.label
+    );
+  });
+  return /* @__PURE__ */ a3("div", { ref: root, class: "dd", children: [
+    /* @__PURE__ */ a3(
+      "button",
+      {
+        ref: button,
+        type: "button",
+        class: "icon-btn",
+        "aria-label": label,
+        title: label,
+        "aria-haspopup": "menu",
+        "aria-expanded": String(open2),
+        onClick: () => setOpen(!open2),
+        onKeyDown: (event) => open2 && keys.onKeyDown(event),
+        children: /* @__PURE__ */ a3(Icon, { name: icon })
+      }
+    ),
+    open2 && layout === "desk" && /* @__PURE__ */ a3("div", { class: cx("pop", align === "right" && "is-right"), role: "menu", "aria-label": label, style: { minWidth: "220px" }, children: list }),
+    open2 && layout === "phone" && /* @__PURE__ */ a3("div", { class: "sheet-bg", onClick: (event) => event.target === event.currentTarget && close(), children: /* @__PURE__ */ a3("div", { class: "sheet", role: "menu", "aria-label": label, children: [
+      title && /* @__PURE__ */ a3("div", { class: "sheet-title", children: title }),
+      list
+    ] }) })
+  ] });
+}
+var BANNER_ICONS = { warn: "warn", err: "error", ok: "ok", info: "info" };
+function Banner({ kind = "info", children, actions }) {
+  return /* @__PURE__ */ a3("div", { class: `banner is-${kind}`, role: kind === "err" || kind === "warn" ? "alert" : "status", children: [
+    /* @__PURE__ */ a3(Icon, { name: BANNER_ICONS[kind] }),
+    /* @__PURE__ */ a3("div", { class: "text", children: [
+      children,
+      actions && /* @__PURE__ */ a3("div", { class: "acts", children: actions })
+    ] })
+  ] });
+}
 function Empty({ icon = "db", title, children }) {
   return /* @__PURE__ */ a3("div", { class: "empty", children: [
     /* @__PURE__ */ a3(Icon, { name: icon, size: 28 }),
@@ -2523,6 +2695,7 @@ function Empty({ icon = "db", title, children }) {
     children && /* @__PURE__ */ a3("div", { class: "acts", children })
   ] });
 }
+var Badge = ({ kind = "", children }) => /* @__PURE__ */ a3("span", { class: cx("badge", kind && `is-${kind}`), children });
 function Section({ title, children }) {
   return /* @__PURE__ */ a3("section", { class: "section", children: [
     title && /* @__PURE__ */ a3("h3", { class: "section-title", children: title }),
@@ -2539,15 +2712,1118 @@ function Row({ label, hint, children }) {
     children && /* @__PURE__ */ a3("span", { class: "row-ctl", children })
   ] });
 }
+function SearchField({ value, onInput, placeholder = "搜索", label }) {
+  return /* @__PURE__ */ a3("label", { class: "search", children: [
+    /* @__PURE__ */ a3(Icon, { name: "search", size: 15 }),
+    /* @__PURE__ */ a3("input", { class: "input", type: "search", value, placeholder, "aria-label": label ?? placeholder, onInput: (event) => onInput(event.currentTarget.value) })
+  ] });
+}
+var Spinner = ({ label = "正在加载" }) => /* @__PURE__ */ a3("span", { class: "spinner", role: "status", "aria-label": label });
+function Skeleton({ rows = 4 }) {
+  return /* @__PURE__ */ a3("div", { "aria-hidden": "true", style: { display: "grid", gap: "14px", padding: "6px 2px" }, children: Array.from({ length: rows }, (_3, index) => /* @__PURE__ */ a3("div", { class: "skel", style: { width: `${88 - index * 17 % 40}%` } }, index)) });
+}
 
 // src/ui/pages/data.jsx
 function DataPage() {
   return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Empty, { icon: "db", title: "数据页正在重写" }) });
 }
 
-// src/ui/pages/package.jsx
-function PackagePage() {
-  return /* @__PURE__ */ a3(Page, { crumb: ["包"], children: /* @__PURE__ */ a3(Empty, { icon: "box", title: "包页正在重写" }) });
+// src/package.js
+var PACKAGE_VERSION = 1;
+var MAX_PACKAGE_BYTES = 20 * 1024 * 1024;
+var MAX_ENTRIES_PER_BOOK = 2e4;
+var MAX_JSON_DEPTH = 64;
+var ILLEGAL_FILE_CHARS = /[\/?<>\\:*|"\u0000-\u001f\u0080-\u009f]/;
+var WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+var FILE_NAME_BYTES = 255;
+var RENAME_SUFFIX_BYTES = 4;
+var VALID_PLACEMENTS = /* @__PURE__ */ new Set([1, 2, 3, 5, 6]);
+var REGEX_BOOLEAN_FIELDS = ["disabled", "markdownOnly", "promptOnly", "runOnEdit"];
+var RESERVED_PACKAGE_NAMES = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isNonEmptyString = (value) => typeof value === "string" && value.trim() !== "";
+var nameKey = (name) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+var utf8Bytes = (text) => new TextEncoder().encode(text).length;
+function fileNameProblem(name, { reserveSuffix = true } = {}) {
+  if (ILLEGAL_FILE_CHARS.test(name)) return "含有不能用作文件名的字符";
+  if (/^\.+$/.test(name) || /[. ]$/.test(name)) return "不能以点或空格结尾";
+  if (WINDOWS_RESERVED.test(name)) return "是 Windows 保留的文件名";
+  if (utf8Bytes(`${name}.json`) + (reserveSuffix ? RENAME_SUFFIX_BYTES : 0) > FILE_NAME_BYTES) return "过长";
+  return null;
+}
+function tooDeep(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return true;
+  if (typeof value !== "object" || value === null) return false;
+  return Object.values(value).some((child) => tooDeep(child, depth + 1));
+}
+function buildPackage(meta, worldbooks, regexes) {
+  return {
+    gvu包: PACKAGE_VERSION,
+    名称: meta.名称,
+    版本: meta.版本 ?? "",
+    作者: meta.作者 ?? "",
+    世界书: worldbooks.map(({ name, data, regexNames }) => ({ 名称: name, 正则: regexNames, 内容: data })),
+    正则: regexes
+  };
+}
+function validateRegex(regex, label) {
+  if (!isObject(regex)) return [`${label}不是对象`];
+  const errors = [];
+  if (!isNonEmptyString(regex.scriptName)) errors.push(`${label}缺少名称 scriptName`);
+  if (typeof regex.findRegex !== "string" || regex.findRegex === "") errors.push(`${label}缺少查找正则 findRegex`);
+  if (typeof regex.replaceString !== "string") errors.push(`${label}的替换内容 replaceString 不是字符串`);
+  if (!Array.isArray(regex.placement) || !regex.placement.every((value) => VALID_PLACEMENTS.has(value))) {
+    errors.push(`${label}的作用范围 placement 含有无效的取值`);
+  }
+  for (const field of REGEX_BOOLEAN_FIELDS) {
+    if (regex[field] !== void 0 && typeof regex[field] !== "boolean") errors.push(`${label}的 ${field} 不是布尔值`);
+  }
+  if (regex.trimStrings !== void 0 && !(Array.isArray(regex.trimStrings) && regex.trimStrings.every((item) => typeof item === "string"))) {
+    errors.push(`${label}的 trimStrings 不是字符串数组`);
+  }
+  if (regex.substituteRegex !== void 0 && ![0, 1, 2].includes(regex.substituteRegex)) errors.push(`${label}的 substituteRegex 取值无效`);
+  for (const field of ["minDepth", "maxDepth"]) {
+    const value = regex[field];
+    if (value !== void 0 && value !== null && value !== "" && !Number.isInteger(value)) errors.push(`${label}的 ${field} 不是整数`);
+  }
+  return errors;
+}
+function entryProblem(entry) {
+  if (!isObject(entry)) return "不是对象";
+  if (entry.content !== void 0 && typeof entry.content !== "string") return "的 content 不是字符串";
+  if (entry.comment !== void 0 && typeof entry.comment !== "string") return "的 comment 不是字符串";
+  for (const field of ["key", "keysecondary"]) {
+    if (entry[field] !== void 0 && !(Array.isArray(entry[field]) && entry[field].every((item) => typeof item === "string"))) {
+      return `的 ${field} 不是字符串数组`;
+    }
+  }
+  return null;
+}
+function validateWorldbook(book, label, regexNames, schemaIds) {
+  if (!isObject(book)) return [`${label}不是对象`];
+  const errors = [];
+  if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
+  else if (fileNameProblem(book.名称)) errors.push(`${label}的名称“${book.名称}”${fileNameProblem(book.名称)}`);
+  if (!isObject(book.内容) || !isObject(book.内容.entries)) {
+    errors.push(`${label}的内容不是世界书（缺少 entries）`);
+  } else {
+    const entries = Object.values(book.内容.entries);
+    if (entries.length > MAX_ENTRIES_PER_BOOK) errors.push(`${label}的条目超过 ${MAX_ENTRIES_PER_BOOK} 条`);
+    for (const [index, entry] of entries.entries()) {
+      const problem = entryProblem(entry);
+      if (problem) {
+        errors.push(`${label}的第 ${index + 1} 个条目${problem}`);
+        continue;
+      }
+      const matched = matchEntryComment(entry.comment ?? "");
+      if (matched?.kind !== "structure") continue;
+      const result = parseStructureEntry(entry.content ?? "", matched.id);
+      if (!result.ok) errors.push(`${label}的 ${entry.comment} 不合格：${result.error}`);
+      if (schemaIds.has(matched.id)) errors.push(`${label}的 ${entry.comment} 与包内其他结构条目的 ID 重复`);
+      schemaIds.add(matched.id);
+    }
+  }
+  if (!Array.isArray(book.正则) || !book.正则.every((name) => typeof name === "string")) {
+    errors.push(`${label}的配对正则不是名称列表`);
+  } else {
+    for (const name of book.正则) {
+      if (!regexNames.has(name)) errors.push(`${label}配对的正则“${name}”不在包内`);
+    }
+  }
+  return errors;
+}
+function validatePackage(raw) {
+  if (!isObject(raw)) return { ok: false, errors: ["文件内容不是 GVU 包"] };
+  if (tooDeep(raw)) return { ok: false, errors: [`包内数据嵌套超过 ${MAX_JSON_DEPTH} 层`] };
+  if (!Object.hasOwn(raw, "gvu包")) return { ok: false, errors: ["这不是 GVU 包（缺少 gvu包 字段）"] };
+  if (raw.gvu包 !== PACKAGE_VERSION) return { ok: false, errors: [`包格式版本应为 ${PACKAGE_VERSION}，实际为 ${JSON.stringify(raw.gvu包)}`] };
+  const errors = [];
+  if (!isNonEmptyString(raw.名称)) errors.push("包缺少名称");
+  else if (RESERVED_PACKAGE_NAMES.has(raw.名称)) errors.push(`包名不能是“${raw.名称}”`);
+  for (const field of ["版本", "作者"]) {
+    if (raw[field] !== void 0 && typeof raw[field] !== "string") errors.push(`包的${field}不是字符串`);
+  }
+  if (!Array.isArray(raw.世界书) || !Array.isArray(raw.正则)) {
+    return { ok: false, errors: [...errors, "包缺少世界书或正则列表"] };
+  }
+  if (raw.世界书.length + raw.正则.length === 0) errors.push("包内没有世界书，也没有正则");
+  const regexNames = /* @__PURE__ */ new Set();
+  raw.正则.forEach((regex, index) => {
+    const label = `第 ${index + 1} 条正则`;
+    errors.push(...validateRegex(regex, label));
+    if (!isNonEmptyString(regex?.scriptName)) return;
+    if (regexNames.has(regex.scriptName)) errors.push(`正则名称“${regex.scriptName}”重复，配对无法区分`);
+    regexNames.add(regex.scriptName);
+  });
+  const bookNames = /* @__PURE__ */ new Set();
+  const schemaIds = /* @__PURE__ */ new Set();
+  raw.世界书.forEach((book, index) => {
+    errors.push(...validateWorldbook(book, `第 ${index + 1} 本世界书`, regexNames, schemaIds));
+    if (!isNonEmptyString(book?.名称)) return;
+    if (bookNames.has(nameKey(book.名称))) errors.push(`世界书名称“${book.名称}”重复`);
+    bookNames.add(nameKey(book.名称));
+  });
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, pkg: { ...raw, 世界书: raw.世界书.map(withEntryDefaults), 正则: raw.正则.map(withRegexDefaults) } };
+}
+function withEntryDefaults(book) {
+  const entries = Object.fromEntries(
+    Object.entries(book.内容.entries).map(([uid, entry]) => [uid, { ...entry, key: entry.key ?? [], keysecondary: entry.keysecondary ?? [] }])
+  );
+  return { ...book, 内容: { ...book.内容, entries } };
+}
+function withRegexDefaults(regex) {
+  return { trimStrings: [], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: false, minDepth: null, maxDepth: null, ...regex };
+}
+var MAX_RENAME_NUMBER = 999;
+function claimFreeName(name, taken, usable = () => true) {
+  for (let number = 1; number <= MAX_RENAME_NUMBER; number += 1) {
+    const candidate = number === 1 ? name : `${name}_${number}`;
+    if (taken.has(nameKey(candidate)) || !usable(candidate)) continue;
+    taken.add(nameKey(candidate));
+    return candidate;
+  }
+  return null;
+}
+function regexStage(regex) {
+  if (regex.markdownOnly && regex.promptOnly) return "显示和提示词，不改写正文";
+  if (regex.markdownOnly) return "仅显示";
+  if (regex.promptOnly) return "仅提示词";
+  return "直接改写保存的正文";
+}
+
+// src/package-io.js
+var INDEX_KEY = "导入记录";
+var DOWNLOAD_URL_LIFETIME_MS = 6e4;
+var UNSAFE_FILE_CHARS = /[\\/:*?"<>|\u0000-\u001f]/g;
+var SAVE_CHECK_INTERVAL_MS = 500;
+var SAVE_CHECK_ATTEMPTS = 12;
+var PENDING_SAVE_WAIT_MS = 1500;
+var PRESET_SETTING_KEYS = {
+  openai: ["openai_settings", "openai_setting_names"],
+  textgenerationwebui: ["textgenerationwebui_presets", "textgenerationwebui_preset_names"],
+  kobold: ["koboldai_settings", "koboldai_setting_names"],
+  novel: ["novelai_settings", "novelai_setting_names"]
+};
+function currentLocations() {
+  const ctx = tavern();
+  const presetManager = ctx.getPresetManager();
+  const presetName = presetManager?.getSelectedPresetName();
+  const character = ctx.characterId === void 0 ? null : ctx.characters[ctx.characterId];
+  return {
+    全局: { 类型: "全局" },
+    预设: presetName && isNamedPreset(presetManager, presetName) ? { 类型: "预设", api: presetManager.apiId, 目标: presetName } : null,
+    角色: character ? { 类型: "角色", avatar: character.avatar, 目标: character.name } : null
+  };
+}
+function isNamedPreset(presetManager, name) {
+  const names = presetManager?.getPresetList()?.preset_names;
+  if (!names) return false;
+  return Array.isArray(names) ? names.includes(name) : Object.hasOwn(names, name);
+}
+function locationLabel(location) {
+  if (location.类型 === "全局") return "全局";
+  if (location.类型 === "预设") return `预设 · ${location.目标}`;
+  return `角色 · ${location.目标}`;
+}
+function readRegexes(location) {
+  const ctx = tavern();
+  let scripts;
+  if (location.类型 === "全局") scripts = ctx.extensionSettings.regex;
+  else if (location.类型 === "预设") {
+    scripts = ctx.getPresetManager(location.api)?.readPresetExtensionField({ name: location.目标, path: "regex_scripts" });
+  } else scripts = ctx.characters.find((character) => character.avatar === location.avatar)?.data?.extensions?.regex_scripts;
+  return Array.isArray(scripts) ? scripts : [];
+}
+async function writeRegexes(location, scripts) {
+  const ctx = tavern();
+  if (location.类型 === "全局") {
+    ctx.extensionSettings.regex = scripts;
+    ctx.saveSettingsDebounced();
+    return;
+  }
+  if (location.类型 === "预设") {
+    const presetManager = ctx.getPresetManager(location.api);
+    if (!presetManager) throw new Error(`找不到 ${location.api} 的预设管理`);
+    await presetManager.writePresetExtensionField({ name: location.目标, path: "regex_scripts", value: scripts });
+    return;
+  }
+  const host = hostWindow2.SillyTavern.getContext();
+  const index = host.characters.findIndex((character) => character.avatar === location.avatar);
+  if (index < 0) throw new Error(`找不到角色“${location.目标}”`);
+  await host.writeExtensionField(index, "regex_scripts", scripts);
+}
+async function postJson(url, body) {
+  const response = await hostWindow2.fetch(url, { method: "POST", headers: tavern().getRequestHeaders(), body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(`${url} 返回 ${response.status}`);
+  return response.json();
+}
+async function fetchCharacterRegexes(avatar) {
+  const character = await postJson("/api/characters/get", { avatar_url: avatar });
+  if (!character?.data) throw new Error("读取完整角色卡失败");
+  const scripts = character.data.extensions?.regex_scripts;
+  return Array.isArray(scripts) ? scripts : [];
+}
+async function readSavedRegexes(location) {
+  if (location.类型 === "角色") return fetchCharacterRegexes(location.avatar);
+  const saved = await postJson("/api/settings/get", {});
+  if (location.类型 === "全局") return JSON.parse(saved.settings)?.extension_settings?.regex ?? [];
+  const keys = PRESET_SETTING_KEYS[location.api];
+  if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
+  const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
+  if (index < 0) throw new Error(`服务器上没有预设“${location.目标}”`);
+  const preset = saved[keys[0]][index];
+  const scripts = (typeof preset === "string" ? JSON.parse(preset) : preset)?.extensions?.regex_scripts;
+  return Array.isArray(scripts) ? scripts : [];
+}
+var sameJson = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
+var loadRegexes = (location) => readSavedRegexes(location);
+function pageMatchesServer(location, server) {
+  return location.类型 === "角色" || sameJson(readRegexes(location), server);
+}
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitForSavedRegexes(location, expected) {
+  let saved = [];
+  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
+    saved = await readSavedRegexes(location);
+    if (sameJson(saved, expected)) break;
+    await sleep(SAVE_CHECK_INTERVAL_MS);
+  }
+  return saved;
+}
+function isLocationAllowed(location) {
+  const settings = tavern().extensionSettings;
+  if (location.类型 === "全局") return true;
+  if (location.类型 === "预设") return Boolean(settings.preset_allowed_regex?.[location.api]?.includes(location.目标));
+  return Boolean(settings.character_allowed_regex?.includes(location.avatar));
+}
+function readIndex() {
+  const records = getVariables({ type: "script" })?.[INDEX_KEY];
+  return records && typeof records === "object" ? records : {};
+}
+function updateRecord(packageName, mutate) {
+  updateVariablesWith(
+    (variables) => {
+      const records = { ...variables[INDEX_KEY] ?? {} };
+      records[packageName] = mutate(structuredClone(Object.hasOwn(records, packageName) ? records[packageName] : {}));
+      variables[INDEX_KEY] = records;
+      return variables;
+    },
+    { type: "script" }
+  );
+}
+function removeRecord(packageName) {
+  updateVariablesWith(
+    (variables) => {
+      const records = { ...variables[INDEX_KEY] ?? {} };
+      delete records[packageName];
+      variables[INDEX_KEY] = records;
+      return variables;
+    },
+    { type: "script" }
+  );
+}
+async function serverWorldNames() {
+  const saved = await postJson("/api/settings/get", {});
+  return Array.isArray(saved.world_names) ? saved.world_names : [];
+}
+var readBook = (name) => postJson("/api/worldinfo/get", { name });
+function planBooks(pkg, names) {
+  const existing = new Map(names.map((name) => [nameKey(name), name]));
+  const taken = /* @__PURE__ */ new Set([...existing.keys(), ...pkg.世界书.map((book) => nameKey(book.名称))]);
+  return pkg.世界书.map((book) => {
+    const current2 = existing.get(nameKey(book.名称));
+    const rename = current2 ? claimFreeName(book.名称, taken, (candidate) => !fileNameProblem(candidate, { reserveSuffix: false })) : null;
+    return { 原名: book.名称, 内容: book.内容, 配对: book.正则, existing: current2, rename, choice: current2 && !rename ? "overwrite" : "rename" };
+  });
+}
+function planRegexes(pkg, target) {
+  const taken = /* @__PURE__ */ new Set([...target.map((script) => nameKey(script.scriptName ?? "")), ...pkg.正则.map((regex) => nameKey(regex.scriptName))]);
+  return pkg.正则.map((regex) => {
+    const matches = target.flatMap(
+      (script, index) => script.scriptName === regex.scriptName ? [{ script, position: index + 1, uniqueId: typeof script.id === "string" && script.id !== "" && target.filter((other) => other.id === script.id).length === 1 }] : []
+    );
+    const rename = matches.length > 0 ? claimFreeName(regex.scriptName, taken) : null;
+    return { 原名: regex.scriptName, regex, matches, rename, choice: matches.length > 0 && !rename ? "overwrite" : "rename", matchIndex: 0 };
+  });
+}
+var isOverwrite = (item) => item.choice === "overwrite" && (item.existing || item.matches?.length > 0);
+function finalBookName(item) {
+  if (!item.existing) return item.原名;
+  return item.choice === "overwrite" ? item.existing : item.rename;
+}
+function finalRegexName(item) {
+  if (item.matches.length === 0) return item.原名;
+  return item.choice === "overwrite" ? item.matches[item.matchIndex].script.scriptName : item.rename;
+}
+function toPlan(bookItems, regexItems, regexBaseline) {
+  const ctx = tavern();
+  return {
+    notices: /* @__PURE__ */ new Set(),
+    /** 预览时目标位置的整组正则；写入时目标须仍是这个样子，或是上次写入后的样子 */
+    regexBaseline: structuredClone(regexBaseline),
+    regexWritten: null,
+    books: bookItems.map((item) => ({
+      原名: item.原名,
+      内容: item.内容,
+      覆盖: isOverwrite(item),
+      // 被覆盖的世界书在预览时的内容：写入和重试前据此判断它是否在别处被改过
+      基线: isOverwrite(item) ? item.基线 : void 0,
+      名称: finalBookName(item),
+      状态: "未写入"
+    })),
+    regexes: regexItems.map((item) => {
+      const match = isOverwrite(item) ? item.matches[item.matchIndex] : null;
+      return {
+        原名: item.原名,
+        regex: item.regex,
+        覆盖: Boolean(match),
+        id: match?.uniqueId ? match.script.id : ctx.uuidv4(),
+        original: match ? structuredClone(match.script) : null,
+        position: match ? match.position - 1 : -1,
+        名称: finalRegexName(item),
+        状态: "未写入"
+      };
+    })
+  };
+}
+var mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错误 });
+async function refreshWorldbookPage(plan, name, saved) {
+  try {
+    const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
+    const worldInfo = await new hostWindow2.Function("url", "return import(url)")(moduleUrl);
+    if (saved) {
+      if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
+    } else worldInfo.worldInfoCache?.delete(name);
+    tavern().reloadWorldInfoEditor?.(name);
+  } catch (error) {
+    plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
+  }
+}
+function recordSafely(plan, packageName, mutate) {
+  try {
+    updateRecord(packageName, mutate);
+  } catch (error) {
+    plan.notices.add(`导入记录未能更新：${error.message}`);
+  }
+}
+async function bookOnServer(name) {
+  return (await serverWorldNames()).includes(name) ? readBook(name) : null;
+}
+async function targetState(name) {
+  const names = await serverWorldNames();
+  const current2 = names.includes(name) ? await readBook(name) : null;
+  return { current: current2, clash: !current2 && names.some((other) => nameKey(other) === nameKey(name)) };
+}
+async function writeBook(plan, book) {
+  let current2;
+  let clash;
+  try {
+    ({ current: current2, clash } = await targetState(book.名称));
+  } catch (error) {
+    mark(book, book.状态 === "未确认" ? "未确认" : "未写入", `读取目标失败：${error.message}`);
+    return;
+  }
+  if (clash) {
+    mark(book, "未写入", "已有名称只差大小写或重音的世界书，未写入");
+    return;
+  }
+  if (!(current2 && sameJson(current2, book.内容))) {
+    if (book.覆盖 ? !current2 || !sameJson(current2, book.基线) : current2) {
+      mark(book, "未写入", book.覆盖 ? "目标世界书已在别处修改或删除，未覆盖" : "已有同名世界书，未写入");
+      return;
+    }
+    try {
+      await postJson("/api/worldinfo/edit", { name: book.名称, data: book.内容 });
+    } catch (error) {
+      console.warn("[GVU] 写入世界书的请求失败", error);
+    }
+  }
+  let saved = null;
+  try {
+    saved = await bookOnServer(book.名称);
+    if (saved && sameJson(saved, book.内容) && book.覆盖) {
+      await sleep(PENDING_SAVE_WAIT_MS);
+      saved = await bookOnServer(book.名称);
+    }
+  } catch (error) {
+    mark(book, "未确认", `读回失败：${error.message}`);
+    await refreshWorldbookPage(plan, book.名称, null);
+    return;
+  }
+  if (saved && sameJson(saved, book.内容)) mark(book, "已写入");
+  else mark(book, "未确认", saved ? "服务器上的内容与包内不一致，可能被编辑器中尚未保存的修改覆盖" : "未出现在世界书列表中");
+  await refreshWorldbookPage(plan, book.名称, saved);
+}
+function locateRegex(scripts, item, expected) {
+  const byId = scripts.flatMap((script, index) => script.id === item.id ? [index] : []);
+  if (byId.length > 1) return { error: "目标位置有多条 ID 相同的正则，无法确定写入哪一条" };
+  if (byId.length === 1) {
+    const current2 = scripts[byId[0]];
+    if (sameJson(current2, expected) || item.覆盖 && sameJson(current2, item.original)) return { index: byId[0] };
+    return { error: "该正则已在别处修改，未覆盖" };
+  }
+  if (!item.覆盖) return { index: -1 };
+  if (sameJson(scripts[item.position], item.original)) return { index: item.position };
+  return { error: "要覆盖的正则已被修改或删除" };
+}
+var expectedRegex = (item) => ({ ...structuredClone(item.regex), id: item.id, scriptName: item.名称 });
+async function writeRegexGroup(pkg, plan, pendingItems, location) {
+  let items = pendingItems;
+  let scripts;
+  try {
+    scripts = structuredClone(await loadRegexes(location));
+  } catch (error) {
+    for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", error.message);
+    return;
+  }
+  if (plan.regexWritten && sameJson(scripts, plan.regexWritten)) {
+    for (const item of items) if (scripts.some((script) => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+    items = items.filter((item) => item.状态 !== "已写入");
+    if (items.length === 0) return;
+  }
+  if (!pageMatchesServer(location, scripts)) {
+    for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
+    return;
+  }
+  if (!sameJson(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
+    for (const item of items) {
+      if (scripts.some((script) => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+      else mark(item, "未写入", "目标位置的正则在确认后有变化，无法直接重试，请返回重新选择包导入");
+    }
+    return;
+  }
+  const before = structuredClone(scripts);
+  const writing = [];
+  for (const item of items) {
+    if (!item.名称) {
+      mark(item, "未写入", "没有可用的新名称");
+      continue;
+    }
+    const expected = expectedRegex(item);
+    const found = locateRegex(scripts, item, expected);
+    if (found.error) {
+      mark(item, "未写入", found.error);
+      continue;
+    }
+    if (found.index >= 0) scripts[found.index] = expected;
+    else scripts.push(expected);
+    writing.push([item, expected]);
+  }
+  if (writing.length === 0) return;
+  let writeError = null;
+  try {
+    await writeRegexes(location, structuredClone(scripts));
+  } catch (error) {
+    writeError = error;
+  }
+  plan.regexWritten = structuredClone(scripts);
+  let saved;
+  try {
+    saved = await waitForSavedRegexes(location, scripts);
+  } catch (error) {
+    for (const [item] of writing) mark(item, "未确认", error.message);
+    return;
+  }
+  const othersIntact = sameJson(saved, scripts);
+  for (const [item, expected] of writing) {
+    if (othersIntact && saved.some((script) => sameJson(script, expected))) confirmRegex(pkg, plan, item);
+    else if (writeError && sameJson(saved, before)) mark(item, "未写入", writeError.message);
+    else if (sameJson(saved, before)) mark(item, "未确认", "服务器上的正则还没有变化，保存可能失败或尚未完成，请稍后重试");
+    else mark(item, "未确认", "目标位置的正则与预期不一致");
+  }
+}
+function confirmRegex(pkg, plan, item) {
+  mark(item, "已写入");
+  recordSafely(plan, pkg.名称, (record) => ({ ...record, 正则: { ...record.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
+}
+async function writePending(pkg, plan, location, onProgress = () => {
+}) {
+  const books = plan.books.filter((item) => item.状态 !== "已写入");
+  const regexes = plan.regexes.filter((item) => item.状态 !== "已写入");
+  const total = books.length + regexes.length;
+  let done = 0;
+  onProgress(done, total);
+  for (const book of books) {
+    await writeBook(plan, book);
+    onProgress(++done, total);
+    if (book.状态 !== "已写入") continue;
+    const paired = pkg.世界书.find((item) => item.名称 === book.原名).正则;
+    recordSafely(plan, pkg.名称, (record) => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+  }
+  if (books.length > 0) {
+    try {
+      await tavern().updateWorldInfoList();
+    } catch (error) {
+      plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
+    }
+  }
+  if (regexes.length === 0) return;
+  await writeRegexGroup(pkg, plan, regexes, location);
+  onProgress(total, total);
+  if (regexes.some((item) => item.状态 === "已写入")) await refreshRegexView(plan, location);
+}
+var SELF_SYNCED_REGEX_LIST = ".bai-bai-regex-vue-list";
+async function refreshRegexView(plan, location) {
+  if (hostDocument.body.dataset.generating === "true") {
+    plan.notices.add("正则未出现，请在回复生成结束后刷新页面");
+    return;
+  }
+  try {
+    await tavern().reloadCurrentChat();
+  } catch (error) {
+    console.warn("[GVU] 导入正则后重新载入聊天失败", error);
+    plan.notices.add("正则未出现，请刷新页面");
+    return;
+  }
+  if (location.类型 !== "角色" && hostDocument.querySelector(SELF_SYNCED_REGEX_LIST)) plan.notices.add("正则未出现，请刷新页面");
+}
+async function readPackageFile(file) {
+  if (file.size > MAX_PACKAGE_BYTES) return { ok: false, errors: [`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB 上限，无法导入`] };
+  let text;
+  try {
+    text = await file.text();
+  } catch (error) {
+    return { ok: false, errors: [`读取文件失败：${error.message}`] };
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, errors: [`文件不是合法的 JSON：${error.message}`] };
+  }
+  return validatePackage(raw);
+}
+var defaultLocation = (pkg) => pkg.正则.length > 0 ? currentLocations().全局 : null;
+var locationKeyOf = (locations, location) => Object.keys(locations).find((key) => locations[key] && sameJson(locations[key], location)) ?? null;
+async function buildPreview(pkg, location) {
+  const books = planBooks(pkg, await serverWorldNames());
+  for (const item of books.filter((book) => book.existing)) item.基线 = await readBook(item.existing);
+  const baseline = location ? await loadRegexes(location) : [];
+  return { pkg, location, books, regexes: planRegexes(pkg, baseline), baseline };
+}
+function carryBookChoices(fromBooks, toBooks) {
+  const choices = new Map(fromBooks.map((item) => [item.原名, item.choice]));
+  for (const item of toBooks) if (item.rename && choices.has(item.原名)) item.choice = choices.get(item.原名);
+  return toBooks;
+}
+function importNotes(preview) {
+  const { pkg, location, books, regexes } = preview;
+  const notes = [];
+  if (pkg.世界书.length > 0) notes.push("世界书只导入，不挂载。");
+  if (pkg.正则.length > 0 && location?.类型 === "全局") notes.push("全局正则对所有聊天生效。");
+  const hasEjs = pkg.世界书.some((book) => Object.values(book.内容.entries).some((entry) => entry.content?.includes("<%")));
+  if (hasEjs) notes.push("世界书含 EJS 代码，启用提示词模板时会执行。");
+  if ([...books, ...regexes].some(isOverwrite)) notes.push("覆盖后无法通过 GVU 恢复。");
+  return notes;
+}
+function notAllowedNotice(location, imported = false) {
+  if (!location || isLocationAllowed(location)) return null;
+  return imported ? `正则已导入，但该${location.类型}的正则尚未允许。请在正则面板中允许。` : `该${location.类型}的正则尚未允许，导入后不会生效。请在正则面板中允许。`;
+}
+async function targetsChanged(plan, location) {
+  const names = new Set((await serverWorldNames()).map(nameKey));
+  const bookChanged = plan.books.some((book) => book.覆盖 ? !names.has(nameKey(book.名称)) : names.has(nameKey(book.名称)));
+  return bookChanged || location !== null && !sameJson(await loadRegexes(location), plan.regexBaseline);
+}
+async function recheckTargets(preview, plan) {
+  const { pkg, location } = preview;
+  const available = () => !location || locationKeyOf(currentLocations(), location) !== null;
+  if (!available()) return { reason: "unavailable" };
+  if (!await targetsChanged(plan, location)) return null;
+  const stillAvailable = available();
+  return { reason: "changed", preview: await buildPreview(pkg, stillAvailable ? location : currentLocations().全局), movedToGlobal: !stillAvailable };
+}
+async function startImport(pkg, plan, location, onProgress) {
+  updateRecord(pkg.名称, () => ({ 版本: pkg.版本, 作者: pkg.作者, 时间: (/* @__PURE__ */ new Date()).toISOString(), 位置: location, 世界书: {}, 正则: {} }));
+  await writePending(pkg, plan, location, onProgress);
+}
+var isPlanDone = (plan) => [...plan.books, ...plan.regexes].every((item) => item.状态 === "已写入");
+async function existingRegexIds(location) {
+  if (!location) return /* @__PURE__ */ new Set();
+  try {
+    return new Set((await loadRegexes(location)).map((script) => script.id));
+  } catch (error) {
+    console.warn("[GVU] 读取导入记录的正则位置失败", error);
+    return null;
+  }
+}
+function describeRecord(record, bookNames, regexIds) {
+  const regex = (original) => {
+    const written = record.正则?.[original];
+    if (!written) return { name: original, exists: false, written: false };
+    return { name: written.名称, exists: regexIds === null || regexIds.has(written.id), written: true };
+  };
+  const recordBooks = Object.values(record.世界书 ?? {});
+  const paired = new Set(recordBooks.flatMap((book) => book.正则 ?? []));
+  return {
+    books: recordBooks.map((book) => ({ name: book.名称, exists: bookNames === null || bookNames.has(book.名称), regexes: (book.正则 ?? []).map(regex) })),
+    others: Object.keys(record.正则 ?? {}).filter((original) => !paired.has(original)).map(regex)
+  };
+}
+async function loadInstalled() {
+  const bookNames = await serverWorldNames().then(
+    (names) => new Set(names),
+    (error) => {
+      console.warn("[GVU] 读取世界书名单失败", error);
+      return null;
+    }
+  );
+  const records = Object.entries(readIndex()).sort(([, a4], [, b]) => String(b.时间).localeCompare(String(a4.时间)));
+  const regexIds = await Promise.all(records.map(([, record]) => existingRegexIds(record.位置)));
+  return records.map(([name, record], index) => ({ name, record, ...describeRecord(record, bookNames, regexIds[index]) }));
+}
+async function packingSources() {
+  const sources = [];
+  const errors = [];
+  for (const location of Object.values(currentLocations()).filter(Boolean)) {
+    try {
+      const scripts = await loadRegexes(location);
+      if (scripts.length > 0) sources.push({ location, scripts });
+    } catch (error) {
+      errors.push(`读取${locationLabel(location)}的正则失败：${error.message}`);
+    }
+  }
+  return { books: tavern().getWorldInfoNames(), sources, errors };
+}
+function pairRegexes(bookNames, regexNames, owners) {
+  if (bookNames.length === 1) return /* @__PURE__ */ new Map([[bookNames[0], [...regexNames]]]);
+  return new Map(bookNames.map((book) => [book, regexNames.filter((name) => owners.get(name) === book)]));
+}
+var defaultPackageName = (bookNames, regexes) => bookNames[0] ?? regexes[0]?.scriptName ?? "";
+var packageFileName = (name) => `${name.replace(UNSAFE_FILE_CHARS, "_")}.json`;
+async function makePackage(meta, bookNames, regexes, owners) {
+  const selected = regexes.map((script) => structuredClone(script));
+  const pairs = pairRegexes(bookNames, [...new Set(selected.map((script) => script.scriptName))], owners);
+  const worldbooks = [];
+  for (const name of bookNames) {
+    const data = await tavern().loadWorldInfo(name);
+    if (!data) throw new Error(`读取世界书“${name}”失败`);
+    worldbooks.push({ name, data: structuredClone(data), regexNames: pairs.get(name) });
+  }
+  const pkg = buildPackage(meta, worldbooks, selected);
+  const result = validatePackage(pkg);
+  return result.ok ? { ok: true, pkg, fileName: packageFileName(meta.名称) } : result;
+}
+function downloadJson(fileName, value) {
+  const url = hostWindow2.URL.createObjectURL(new hostWindow2.Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+  const link = hostDocument.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  hostDocument.body.append(link);
+  link.click();
+  link.remove();
+  hostWindow2.setTimeout(() => hostWindow2.URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
+}
+
+// src/ui/pages/package/parts.jsx
+var BackButton = ({ onClick, disabled = false }) => /* @__PURE__ */ a3(Button, { kind: "ghost", icon: "chevLeft", onClick, disabled, children: "返回" });
+function Step({ step, children }) {
+  const ref = T2(null);
+  const last = T2(step);
+  const moved = T2(false);
+  if (last.current !== step) {
+    moved.current = true;
+    last.current = step;
+  }
+  F2(() => {
+    if (moved.current) ref.current?.closest(".body")?.scrollTo(0, 0);
+  }, [step]);
+  return /* @__PURE__ */ a3("div", { ref, class: cx("pk-step", moved.current && "is-enter"), children }, step);
+}
+function PackageHead({ pkg, children }) {
+  const meta = [pkg.版本 && `版本 ${pkg.版本}`, pkg.作者].filter(Boolean).join(" · ");
+  return /* @__PURE__ */ a3("div", { class: "pk-head", children: [
+    /* @__PURE__ */ a3("div", { class: "pk-head-text", children: [
+      /* @__PURE__ */ a3("div", { class: "pk-head-name", children: pkg.名称 }),
+      meta && /* @__PURE__ */ a3("div", { class: "pk-head-meta", children: meta })
+    ] }),
+    children
+  ] });
+}
+
+// src/ui/pages/package/import.jsx
+var CRUMB = ["包", "导入"];
+var REWRITES_TEXT = regexStage({});
+var MATCH_HINT_CHARS = 32;
+var STATUS_KINDS = { 已写入: "ok", 未确认: "warn", 未写入: "err" };
+var shorten = (text) => text.length > MATCH_HINT_CHARS ? `${text.slice(0, MATCH_HINT_CHARS - 1)}…` : text;
+var locationSub = (location) => !location ? "当前没有" : location.类型 === "全局" ? "所有聊天" : location.目标;
+function LocationCards({ locations, value, onChange, disabled }) {
+  return /* @__PURE__ */ a3("div", { class: "pk-locs", role: "radiogroup", "aria-label": "正则放在", children: Object.entries(locations).map(([key, location]) => /* @__PURE__ */ a3(
+    "button",
+    {
+      type: "button",
+      role: "radio",
+      class: "pk-loc",
+      "aria-checked": String(key === value),
+      disabled: disabled || !location,
+      onClick: () => key !== value && onChange(key),
+      children: [
+        /* @__PURE__ */ a3("span", { class: "pk-loc-name", children: key }),
+        /* @__PURE__ */ a3("span", { class: "pk-loc-sub", children: locationSub(location) })
+      ]
+    },
+    key
+  )) });
+}
+function ReviewItem({ icon, name, warn, subs, side, raw }) {
+  const [open2, setOpen] = d2(false);
+  const text = w2(() => open2 ? JSON.stringify(raw, null, 2) : "", [open2, raw]);
+  const shownSubs = subs.filter(Boolean);
+  return /* @__PURE__ */ a3("div", { class: "pk-item", children: [
+    /* @__PURE__ */ a3("div", { class: "pk-item-row", children: [
+      /* @__PURE__ */ a3(Icon, { name: icon, class: "pk-item-icon" }),
+      /* @__PURE__ */ a3("div", { class: "pk-item-text", children: [
+        /* @__PURE__ */ a3("div", { class: "pk-item-name", children: [
+          warn && /* @__PURE__ */ a3("span", { class: "pk-dot", "aria-hidden": "true" }),
+          name
+        ] }),
+        shownSubs.length > 0 && /* @__PURE__ */ a3("div", { class: "pk-item-sub", children: shownSubs })
+      ] }),
+      /* @__PURE__ */ a3("div", { class: "pk-item-side", children: [
+        side,
+        /* @__PURE__ */ a3(Menu, { label: `${name}的更多操作`, title: name, items: [{ label: open2 ? "收起原文" : "查看原文", icon: "braces", onSelect: () => setOpen(!open2) }] })
+      ] })
+    ] }),
+    open2 && /* @__PURE__ */ a3("pre", { class: "pk-raw", children: text })
+  ] });
+}
+var NewMark = () => /* @__PURE__ */ a3("span", { class: "pk-new", children: "新建" });
+function BookItem({ item, regexItems, busy, onChoose }) {
+  const overwrite = isOverwrite(item);
+  const paired = item.配对.map((original) => finalRegexName(regexItems.find((regex) => regex.原名 === original)));
+  const side = item.existing ? /* @__PURE__ */ a3(
+    Segmented,
+    {
+      size: "sm",
+      label: `${item.原名}：改名或覆盖`,
+      options: [
+        { value: "rename", label: "改名", disabled: busy || !item.rename },
+        { value: "overwrite", label: "覆盖", disabled: busy }
+      ],
+      value: item.choice,
+      onChange: (choice) => onChoose(item, choice)
+    }
+  ) : /* @__PURE__ */ a3(NewMark, {});
+  return /* @__PURE__ */ a3(
+    ReviewItem,
+    {
+      icon: "book",
+      name: finalBookName(item),
+      warn: overwrite,
+      subs: [paired.length > 0 && /* @__PURE__ */ a3("span", { children: [
+        "配对：",
+        paired.join("、")
+      ] }, "pair"), overwrite && /* @__PURE__ */ a3("span", { class: "pk-warn-text", children: "将影响已挂载它的聊天" }, "warn")],
+      side,
+      raw: item.内容
+    }
+  );
+}
+function RegexItem({ item, busy, onChoose, onPickMatch }) {
+  const overwrite = isOverwrite(item);
+  const stage = regexStage(item.regex);
+  const count = item.matches.length;
+  const side = count > 0 ? /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(
+      Segmented,
+      {
+        size: "sm",
+        label: `${item.原名}：改名或覆盖`,
+        options: [
+          { value: "rename", label: "改名", disabled: busy || !item.rename },
+          { value: "overwrite", label: count > 1 ? `覆盖（同名 ${count} 条）` : "覆盖", disabled: busy }
+        ],
+        value: item.choice,
+        onChange: (choice) => onChoose(item, choice)
+      }
+    ),
+    count > 1 && overwrite && /* @__PURE__ */ a3(
+      Dropdown,
+      {
+        label: "要覆盖的正则",
+        align: "right",
+        disabled: busy,
+        value: String(item.matchIndex),
+        options: item.matches.map((match, index) => ({ value: String(index), label: `第 ${match.position} 条`, hint: shorten(match.script.findRegex ?? "") })),
+        onChange: (value) => onPickMatch(item, Number(value))
+      }
+    )
+  ] }) : /* @__PURE__ */ a3(NewMark, {});
+  return /* @__PURE__ */ a3(
+    ReviewItem,
+    {
+      icon: "regex",
+      name: finalRegexName(item),
+      warn: overwrite,
+      subs: [
+        /* @__PURE__ */ a3(Badge, { kind: stage === REWRITES_TEXT ? "warn" : "", children: stage }, "stage"),
+        item.regex.disabled && /* @__PURE__ */ a3(Badge, { children: "已停用" }, "off"),
+        overwrite && /* @__PURE__ */ a3("span", { class: "pk-warn-text", children: "将替换现有的同名正则" }, "warn")
+      ],
+      side,
+      raw: item.regex
+    }
+  );
+}
+var ErrorList = ({ errors }) => /* @__PURE__ */ a3("ul", { class: "pk-list", children: errors.map((error, index) => /* @__PURE__ */ a3("li", { children: error }, index)) });
+var progressLabel = (progress) => progress ? `正在导入 ${progress.done}/${progress.total}` : "正在核对";
+var Busy = ({ progress }) => /* @__PURE__ */ a3($2, { children: [
+  /* @__PURE__ */ a3(Spinner, { label: progressLabel(progress) }),
+  progressLabel(progress)
+] });
+function ImportFlow({ file, onPick, onExit, onBusy }) {
+  const [phase, setPhase] = d2("loading");
+  const [errors, setErrors] = d2([]);
+  const [preview, setPreview] = d2(null);
+  const [locations, setLocations] = d2(null);
+  const [notice, setNotice] = d2(null);
+  const [switching, setSwitching] = d2(null);
+  const [busy, setBusyState] = d2(false);
+  const [progress, setProgress] = d2(null);
+  const [outcome, setOutcome] = d2(null);
+  const [, rerender] = _2((count) => count + 1, 0);
+  const seq = T2(0);
+  const alive = T2(true);
+  const isLatest = (number) => alive.current && number === seq.current;
+  const setBusy = (on) => {
+    setBusyState(on);
+    onBusy(on);
+  };
+  const adopt = (next, message) => {
+    setPreview(next);
+    setLocations(currentLocations());
+    setNotice(message);
+    setPhase("review");
+  };
+  const fail = (list) => {
+    setErrors(list);
+    setPhase("error");
+  };
+  A2(() => {
+    const number = ++seq.current;
+    (async () => {
+      const result = await readPackageFile(file);
+      if (!isLatest(number)) return;
+      if (!result.ok) {
+        fail(result.errors);
+        return;
+      }
+      try {
+        const next = await buildPreview(result.pkg, defaultLocation(result.pkg));
+        if (isLatest(number)) adopt(next, null);
+      } catch (error) {
+        if (isLatest(number)) fail([`读取导入目标失败：${error.message}`]);
+      }
+    })();
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const chooseLocation = guarded("切换正则位置", async (key) => {
+    const number = ++seq.current;
+    const shown = preview;
+    setSwitching(key);
+    try {
+      const next = await buildPreview(shown.pkg, locations[key]);
+      if (!isLatest(number)) return;
+      carryBookChoices(shown.books, next.books);
+      adopt(next, null);
+    } finally {
+      if (isLatest(number)) setSwitching(null);
+    }
+  });
+  const choose = (item, choice) => {
+    item.choice = choice;
+    rerender();
+  };
+  const pickMatch = (item, index) => {
+    item.matchIndex = index;
+    rerender();
+  };
+  const write = guarded("导入", async () => {
+    if (busy || switching !== null) return;
+    seq.current += 1;
+    const current2 = preview;
+    const plan = toPlan(current2.books, current2.regexes, current2.baseline);
+    setBusy(true);
+    setProgress(null);
+    let started = false;
+    try {
+      const check = await recheckTargets(current2, plan);
+      if (check?.reason === "unavailable") setLocations(currentLocations());
+      else if (check) adopt(check.preview, check.movedToGlobal ? "目标已在别处被修改，正则位置已改为全局，请再次确认。" : "目标已在别处被修改，已按最新内容更新，请再次确认。");
+      if (check) return;
+      started = true;
+      await startImport(current2.pkg, plan, current2.location, (done, total) => setProgress({ done, total }));
+    } finally {
+      setBusy(false);
+      if (started) {
+        setOutcome({ plan, pkg: current2.pkg, location: current2.location });
+        setPhase("result");
+      }
+    }
+  });
+  const retry = guarded("重试", async () => {
+    if (busy) return;
+    setBusy(true);
+    setProgress(null);
+    try {
+      await writePending(outcome.pkg, outcome.plan, outcome.location, (done, total) => setProgress({ done, total }));
+    } finally {
+      setBusy(false);
+      setOutcome({ ...outcome });
+    }
+  });
+  const back = /* @__PURE__ */ a3(BackButton, { onClick: onExit, disabled: busy });
+  const repick = /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", icon: "refresh", onClick: onPick, disabled: busy, children: "重新选择" });
+  if (phase === "loading" || phase === "error") {
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB, actions: back, children: /* @__PURE__ */ a3(Step, { step: phase, children: phase === "loading" ? /* @__PURE__ */ a3(Skeleton, {}) : /* @__PURE__ */ a3(Banner, { kind: "err", actions: repick, children: [
+      /* @__PURE__ */ a3("strong", { children: "无法导入" }),
+      /* @__PURE__ */ a3(ErrorList, { errors })
+    ] }) }) });
+  }
+  if (phase === "result") {
+    const { plan, pkg: pkg2, location } = outcome;
+    const done = isPlanDone(plan);
+    const rows = [...plan.books.map((item) => ["book", item]), ...plan.regexes.map((item) => ["regex", item])];
+    const warnings = [...plan.notices, plan.regexes.length > 0 && notAllowedNotice(location, true)].filter(Boolean);
+    const footer2 = done ? /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3("span", { class: "foot-info", children: plan.books.length > 0 ? "世界书尚未挂载" : "" }),
+      /* @__PURE__ */ a3(Button, { kind: "primary", onClick: onExit, children: "完成" })
+    ] }) : /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3("span", { class: "foot-info" }),
+      /* @__PURE__ */ a3(Button, { onClick: onExit, disabled: busy, children: "完成" }),
+      /* @__PURE__ */ a3(Button, { kind: "primary", icon: busy ? void 0 : "refresh", onClick: retry, disabled: busy, children: busy ? /* @__PURE__ */ a3(Busy, { progress }) : "重试" })
+    ] });
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB, actions: back, footer: footer2, children: /* @__PURE__ */ a3(Step, { step: "result", children: [
+      /* @__PURE__ */ a3(PackageHead, { pkg: pkg2 }),
+      /* @__PURE__ */ a3(Section, { title: done ? "已全部导入" : "部分项目未完成", children: /* @__PURE__ */ a3("div", { class: "group pk-items", children: rows.map(([icon, item], index) => /* @__PURE__ */ a3("div", { class: "pk-item", children: /* @__PURE__ */ a3("div", { class: "pk-item-row", children: [
+        /* @__PURE__ */ a3(Icon, { name: icon, class: "pk-item-icon" }),
+        /* @__PURE__ */ a3("div", { class: "pk-item-text", children: [
+          /* @__PURE__ */ a3("div", { class: "pk-item-name", children: item.名称 ?? item.原名 }),
+          item.错误 && /* @__PURE__ */ a3("div", { class: "pk-item-sub", children: item.错误 })
+        ] }),
+        /* @__PURE__ */ a3(Badge, { kind: STATUS_KINDS[item.状态], children: item.状态 })
+      ] }) }, index)) }) }),
+      warnings.length > 0 && /* @__PURE__ */ a3("div", { class: "pk-banners", children: warnings.map((warning, index) => /* @__PURE__ */ a3(Banner, { kind: "warn", children: warning }, index)) })
+    ] }) });
+  }
+  const { pkg } = preview;
+  const locationKey = preview.location ? locationKeyOf(locations, preview.location) : null;
+  const unavailable = Boolean(preview.location) && locationKey === null;
+  const allowNotice = switching === null && !unavailable ? notAllowedNotice(preview.location) : null;
+  const notes = importNotes(preview);
+  const counts = [preview.books.length > 0 && `${preview.books.length} 本世界书`, preview.regexes.length > 0 && `${preview.regexes.length} 条正则`].filter(Boolean).join(" · ");
+  const footer = /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3("span", { class: "foot-info", children: counts }),
+    /* @__PURE__ */ a3(Button, { kind: "primary", icon: busy ? void 0 : "in", onClick: write, disabled: busy || switching !== null || unavailable, children: busy ? /* @__PURE__ */ a3(Busy, { progress }) : "导入" })
+  ] });
+  return /* @__PURE__ */ a3(Page, { crumb: CRUMB, actions: back, footer, children: /* @__PURE__ */ a3(Step, { step: "review", children: [
+    /* @__PURE__ */ a3(PackageHead, { pkg, children: repick }),
+    (notice || unavailable) && /* @__PURE__ */ a3("div", { class: "pk-banners", children: [
+      notice && /* @__PURE__ */ a3(Banner, { kind: "warn", children: notice }),
+      unavailable && /* @__PURE__ */ a3(Banner, { kind: "warn", children: "所选位置已不可用，请重新选择。" })
+    ] }),
+    pkg.正则.length > 0 && /* @__PURE__ */ a3(Section, { title: "正则放在", children: [
+      /* @__PURE__ */ a3(LocationCards, { locations, value: switching ?? locationKey, onChange: chooseLocation, disabled: busy }),
+      allowNotice && /* @__PURE__ */ a3("div", { class: "pk-loc-warn", children: /* @__PURE__ */ a3(Banner, { kind: "warn", children: allowNotice }) })
+    ] }),
+    /* @__PURE__ */ a3(Section, { title: "将要写入", children: /* @__PURE__ */ a3("div", { class: "group pk-items", children: [
+      preview.books.map((item) => /* @__PURE__ */ a3(BookItem, { item, regexItems: preview.regexes, busy, onChoose: choose }, `b:${item.原名}`)),
+      preview.regexes.map((item) => /* @__PURE__ */ a3(RegexItem, { item, busy, onChoose: choose, onPickMatch: pickMatch }, `r:${item.原名}`))
+    ] }) }),
+    notes.length > 0 && /* @__PURE__ */ a3("ul", { class: "pk-notes", children: notes.map((note) => /* @__PURE__ */ a3("li", { children: note }, note)) })
+  ] }) });
+}
+
+// src/ui/pages/package/installed.jsx
+function formatTime(iso) {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+}
+function Chips({ items }) {
+  return /* @__PURE__ */ a3("div", { class: "pk-chips", children: items.map((item, index) => {
+    const reason = item.written ? "已不存在" : "未写入";
+    return /* @__PURE__ */ a3("span", { class: cx("pk-chip", !item.exists && "is-gone"), title: item.exists ? void 0 : reason, children: [
+      item.name,
+      !item.exists && /* @__PURE__ */ a3("span", { class: "sr", children: [
+        "（",
+        reason,
+        "）"
+      ] })
+    ] }, index);
+  }) });
+}
+function PackageCard({ card, onRemove }) {
+  const { record } = card;
+  const meta = [record.版本, record.作者].filter(Boolean).join(" · ");
+  return /* @__PURE__ */ a3("article", { class: "pk-card", children: [
+    /* @__PURE__ */ a3("header", { class: "pk-card-head", children: [
+      /* @__PURE__ */ a3("div", { class: "pk-card-title", children: [
+        /* @__PURE__ */ a3("span", { class: "pk-card-name", children: card.name }),
+        meta && /* @__PURE__ */ a3("span", { class: "pk-card-meta", children: meta })
+      ] }),
+      /* @__PURE__ */ a3("span", { class: "pk-card-time num", children: formatTime(record.时间) }),
+      /* @__PURE__ */ a3(Menu, { label: `${card.name}的更多操作`, title: card.name, items: [{ label: "从记录中移除", icon: "trash", danger: true, onSelect: onRemove }] })
+    ] }),
+    /* @__PURE__ */ a3("ul", { class: "pk-lines", children: [
+      card.books.map((book) => /* @__PURE__ */ a3("li", { class: "pk-line", children: [
+        /* @__PURE__ */ a3(Icon, { name: "book" }),
+        /* @__PURE__ */ a3("div", { children: [
+          /* @__PURE__ */ a3("span", { class: cx(!book.exists && "is-gone"), children: book.name }),
+          !book.exists && /* @__PURE__ */ a3("span", { class: "pk-gone-tag", children: "已不存在" }),
+          book.regexes.length > 0 && /* @__PURE__ */ a3(Chips, { items: book.regexes })
+        ] })
+      ] }, book.name)),
+      card.others.length > 0 && /* @__PURE__ */ a3("li", { class: "pk-line", children: [
+        /* @__PURE__ */ a3(Icon, { name: "regex" }),
+        /* @__PURE__ */ a3("div", { children: [
+          /* @__PURE__ */ a3("span", { class: "pk-line-label", children: "其他正则" }),
+          /* @__PURE__ */ a3(Chips, { items: card.others })
+        ] })
+      ] })
+    ] }),
+    record.位置 && /* @__PURE__ */ a3("div", { class: "pk-card-foot", children: [
+      "正则位置：",
+      locationLabel(record.位置)
+    ] })
+  ] });
+}
+function InstalledView({ onImport, onCreate }) {
+  const { confirm } = usePanel();
+  const [cards, setCards] = d2(null);
+  const [failure, setFailure] = d2(null);
+  A2(() => {
+    let alive = true;
+    loadInstalled().then(
+      (list) => alive && setCards(list),
+      (error) => alive && setFailure(error.message)
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const remove = guarded("移除记录", async (name) => {
+    const ok = await confirm({ title: `从记录中移除“${name}”？`, body: "世界书和正则不会被删除。", confirmLabel: "移除", danger: true });
+    if (!ok) return;
+    removeRecord(name);
+    setCards((list) => list.filter((card) => card.name !== name));
+  });
+  const actions = /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(Button, { icon: "plus", onClick: onCreate, children: "新建包" }),
+    /* @__PURE__ */ a3(Button, { kind: "primary", icon: "in", onClick: onImport, children: "导入" })
+  ] });
+  let content;
+  if (failure) content = /* @__PURE__ */ a3(Banner, { kind: "err", children: [
+    "导入记录读取失败：",
+    failure
+  ] });
+  else if (!cards) content = /* @__PURE__ */ a3(Skeleton, {});
+  else if (cards.length === 0) content = /* @__PURE__ */ a3(Empty, { icon: "box", title: "尚未导入 GVU 包" });
+  else content = cards.map((card) => /* @__PURE__ */ a3(PackageCard, { card, onRemove: () => remove(card.name) }, card.name));
+  return /* @__PURE__ */ a3(Page, { crumb: ["包"], actions, children: content });
 }
 
 // src/ui/themes.js
@@ -2656,6 +3932,278 @@ function luminance(hex) {
   return 0.2126 * r3 + 0.7152 * g3 + 0.0722 * b;
 }
 
+// src/ui/prefs.js
+var PREF_THEME = "gvu_theme";
+var PREF_PAGE = "gvu_page";
+var DARK_LUMINANCE = 0.3;
+function readPref(key, fallback) {
+  return getVariables({ type: "script" })?.[key] ?? fallback;
+}
+function writePref(key, value) {
+  updateVariablesWith(
+    (variables) => {
+      variables[key] = value;
+      return variables;
+    },
+    { type: "script" }
+  );
+}
+function hostIsDark() {
+  const probe = hostDocument.createElement("div");
+  probe.style.color = "var(--SmartThemeBlurTintColor, rgb(23, 23, 23))";
+  hostDocument.body.append(probe);
+  const color = hostWindow2.getComputedStyle(probe).color;
+  probe.remove();
+  const numbers = (color.match(/[\d.]+/g) ?? []).map(Number);
+  const channels = color.startsWith("color(") ? numbers.slice(0, 3).map((value) => value * 255) : numbers.slice(0, 3);
+  if (channels.length < 3) return true;
+  const hex = `#${channels.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+  return luminance(hex) < DARK_LUMINANCE;
+}
+function resolveTheme(pref) {
+  if (Object.hasOwn(THEMES, pref)) return pref;
+  return hostIsDark() ? AUTO_THEME.dark : AUTO_THEME.light;
+}
+
+// src/ui/pages/package/pack.jsx
+var CRUMB2 = ["包", "新建包"];
+var PREF_AUTHOR = "gvu_pack_author";
+var DEFAULT_VERSION = "1.0.0";
+var LIST_TABS = [
+  { value: "books", label: "世界书" },
+  { value: "regexes", label: "正则" }
+];
+var toggled = (set, key) => {
+  const next = new Set(set);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+};
+function PickList({ title, groups, selected, onToggle, emptyText }) {
+  const [query, setQuery] = d2("");
+  const needle = query.trim().toLowerCase();
+  const total = groups.reduce((sum, group) => sum + group.items.length, 0);
+  const shown = groups.map((group) => ({ ...group, items: group.items.filter((item) => needle === "" || item.name.toLowerCase().includes(needle)) })).filter((group) => group.items.length > 0);
+  if (total === 0) return /* @__PURE__ */ a3("div", { class: "pk-none", children: emptyText });
+  return /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(SearchField, { value: query, onInput: setQuery, placeholder: `搜索${title}` }),
+    shown.length === 0 && /* @__PURE__ */ a3("div", { class: "pk-none", children: "无匹配项" }),
+    shown.map((group) => /* @__PURE__ */ a3("div", { class: "pk-group", children: [
+      group.label && /* @__PURE__ */ a3("div", { class: "pk-group-label", children: group.label }),
+      group.items.map((item) => /* @__PURE__ */ a3(
+        "button",
+        {
+          type: "button",
+          role: "checkbox",
+          class: "pk-pick",
+          "aria-checked": String(selected.has(item.key)),
+          title: item.name,
+          onClick: () => onToggle(item.key),
+          children: [
+            /* @__PURE__ */ a3("span", { class: "pk-box", children: /* @__PURE__ */ a3(Icon, { name: "check", size: 12 }) }),
+            /* @__PURE__ */ a3("span", { class: "pk-pick-name", children: item.name })
+          ]
+        },
+        item.key
+      ))
+    ] }, group.label))
+  ] });
+}
+var Field = ({ label, children }) => /* @__PURE__ */ a3("label", { class: "pk-field", children: [
+  /* @__PURE__ */ a3("span", { class: "pk-field-label", children: label }),
+  children
+] });
+function PackFlow({ onExit }) {
+  const { layout } = usePanel();
+  const [source, setSource] = d2(null);
+  const [failure, setFailure] = d2(null);
+  const [step, setStep] = d2("select");
+  const [tab, setTab] = d2("books");
+  const [books, setBooks] = d2(() => /* @__PURE__ */ new Set());
+  const [regexKeys, setRegexKeys] = d2(() => /* @__PURE__ */ new Set());
+  const [meta, setMeta] = d2(() => ({ 名称: "", 版本: DEFAULT_VERSION, 作者: readPref(PREF_AUTHOR, "") }));
+  const [owners, setOwners] = d2(() => /* @__PURE__ */ new Map());
+  const [errors, setErrors] = d2([]);
+  const [exporting, setExporting] = d2(false);
+  A2(() => {
+    let alive = true;
+    packingSources().then(
+      (result) => {
+        if (!alive) return;
+        for (const error of result.errors) notifier2?.warning(error, "GVU");
+        setSource(result);
+      },
+      (error) => alive && setFailure(error.message)
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const back = /* @__PURE__ */ a3(BackButton, { onClick: onExit });
+  if (!source) {
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, actions: back, children: failure ? /* @__PURE__ */ a3(Banner, { kind: "err", children: [
+      "读取世界书和正则失败：",
+      failure
+    ] }) : /* @__PURE__ */ a3(Skeleton, {}) });
+  }
+  const bookGroups = [{ label: "", items: source.books.map((name) => ({ key: name, name })) }];
+  const regexGroups = source.sources.map((group, groupIndex) => ({
+    label: locationLabel(group.location),
+    items: group.scripts.map((script, index) => ({ key: `${groupIndex}:${index}`, name: script.scriptName ?? "", script }))
+  }));
+  const bookList = source.books.filter((name) => books.has(name));
+  const scripts = regexGroups.flatMap((group) => group.items.filter((item) => regexKeys.has(item.key)).map((item) => item.script));
+  const regexNames = [...new Set(scripts.map((script) => script.scriptName))];
+  const ownerOf = (name) => bookList.includes(owners.get(name)) ? owners.get(name) : "";
+  const fallbackName = defaultPackageName(bookList, scripts);
+  const picked = [bookList.length > 0 && `${bookList.length} 本世界书`, scripts.length > 0 && `${scripts.length} 条正则`].filter(Boolean).join(" · ");
+  const setField = (field) => (event) => {
+    const { value } = event.currentTarget;
+    setMeta((current2) => ({ ...current2, [field]: value }));
+  };
+  const exportPackage = guarded("导出", async () => {
+    setErrors([]);
+    setExporting(true);
+    try {
+      const author = meta.作者.trim();
+      const result = await makePackage({ 名称: meta.名称.trim() || fallbackName, 版本: meta.版本.trim(), 作者: author }, bookList, scripts, owners);
+      if (!result.ok) {
+        setErrors(result.errors);
+        return;
+      }
+      downloadJson(result.fileName, result.pkg);
+      writePref(PREF_AUTHOR, author);
+      notifier2?.success(`已导出 ${result.fileName}`, "GVU");
+    } finally {
+      setExporting(false);
+    }
+  });
+  if (step === "select") {
+    const bookPicker = /* @__PURE__ */ a3(PickList, { title: "世界书", groups: bookGroups, selected: books, onToggle: (key) => setBooks((current2) => toggled(current2, key)), emptyText: "没有世界书" });
+    const regexPicker = /* @__PURE__ */ a3(PickList, { title: "正则", groups: regexGroups, selected: regexKeys, onToggle: (key) => setRegexKeys((current2) => toggled(current2, key)), emptyText: "没有可用的正则" });
+    const footer2 = /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3("span", { class: "foot-info", children: picked ? `已选 ${picked}` : "选择世界书和正则" }),
+      /* @__PURE__ */ a3(Button, { kind: "primary", disabled: !picked, onClick: () => setStep("info"), children: "下一步" })
+    ] });
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, actions: back, footer: footer2, children: /* @__PURE__ */ a3(Step, { step, children: layout === "desk" ? /* @__PURE__ */ a3("div", { class: "pk-cols", children: [
+      /* @__PURE__ */ a3(Section, { title: "世界书", children: bookPicker }),
+      /* @__PURE__ */ a3(Section, { title: "正则", children: regexPicker })
+    ] }) : /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3(Segmented, { class: "pk-tabs", tabs: true, label: "列表", options: LIST_TABS, value: tab, onChange: setTab }),
+      tab === "books" ? bookPicker : regexPicker
+    ] }) }) });
+  }
+  const footer = /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(
+      Button,
+      {
+        kind: "ghost",
+        icon: "chevLeft",
+        onClick: () => {
+          setErrors([]);
+          setStep("select");
+        },
+        disabled: exporting,
+        children: "上一步"
+      }
+    ),
+    /* @__PURE__ */ a3("span", { class: "foot-info" }),
+    /* @__PURE__ */ a3(Button, { kind: "primary", icon: "out", onClick: exportPackage, disabled: exporting, children: "导出" })
+  ] });
+  return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, actions: back, footer, children: /* @__PURE__ */ a3(Step, { step, children: [
+    /* @__PURE__ */ a3(Section, { title: "信息", children: /* @__PURE__ */ a3("div", { class: "pk-form", children: [
+      /* @__PURE__ */ a3(Field, { label: "包名", children: /* @__PURE__ */ a3("input", { class: "input", value: meta.名称, placeholder: fallbackName, onInput: setField("名称") }) }),
+      /* @__PURE__ */ a3(Field, { label: "版本", children: /* @__PURE__ */ a3("input", { class: "input", value: meta.版本, onInput: setField("版本") }) }),
+      /* @__PURE__ */ a3(Field, { label: "作者", children: /* @__PURE__ */ a3("input", { class: "input", value: meta.作者, onInput: setField("作者") }) })
+    ] }) }),
+    bookList.length > 1 && regexNames.length > 0 && /* @__PURE__ */ a3(Section, { title: "所属世界书", children: /* @__PURE__ */ a3("div", { class: "group", children: regexNames.map((name) => /* @__PURE__ */ a3(Row, { label: name, children: /* @__PURE__ */ a3(
+      Dropdown,
+      {
+        label: `${name}所属的世界书`,
+        align: "right",
+        value: ownerOf(name),
+        options: [{ value: "", label: "不配对" }, ...bookList.map((book) => ({ value: book, label: book }))],
+        onChange: (value) => setOwners((current2) => new Map(current2).set(name, value))
+      }
+    ) }, name)) }) }),
+    errors.length > 0 && /* @__PURE__ */ a3("div", { class: "pk-banners", children: /* @__PURE__ */ a3(Banner, { kind: "err", children: [
+      /* @__PURE__ */ a3("strong", { children: "无法导出" }),
+      /* @__PURE__ */ a3("ul", { class: "pk-list", children: errors.map((error, index) => /* @__PURE__ */ a3("li", { children: error }, index)) })
+    ] }) })
+  ] }) });
+}
+
+// src/ui/pages/package.jsx
+var hasFiles = (event) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
+function PackagePage() {
+  const { layout, setLeaveGuard } = usePanel();
+  const [flow, setFlow] = d2({ kind: "installed" });
+  const [dragging, setDragging] = d2(false);
+  const fileInput = T2(null);
+  const busy = T2(false);
+  const dragDepth = T2(0);
+  const fileCount = T2(0);
+  const home = () => setFlow({ kind: "installed" });
+  const openFile = (file) => {
+    if (!busy.current) setFlow({ kind: "import", file, id: ++fileCount.current });
+  };
+  const pickFile = () => {
+    if (!busy.current) fileInput.current?.click();
+  };
+  const onBusy = (on) => {
+    busy.current = on;
+    setLeaveGuard(
+      on ? async () => {
+        notifier2?.info("正在导入，请稍候", "GVU");
+        return false;
+      } : null
+    );
+  };
+  const acceptsDrop = () => !busy.current && flow.kind !== "pack";
+  const dropHandlers = layout === "desk" ? {
+    onDragEnter: (event) => {
+      if (!hasFiles(event) || !acceptsDrop()) return;
+      dragDepth.current += 1;
+      setDragging(true);
+    },
+    onDragLeave: () => {
+      if (dragDepth.current === 0) return;
+      dragDepth.current -= 1;
+      if (dragDepth.current === 0) setDragging(false);
+    },
+    onDragOver: (event) => {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = hasFiles(event) && acceptsDrop() ? "copy" : "none";
+    },
+    onDrop: (event) => {
+      dragDepth.current = 0;
+      setDragging(false);
+      const file = event.dataTransfer?.files?.[0];
+      if (file && acceptsDrop()) openFile(file);
+    }
+  } : {};
+  let view;
+  if (flow.kind === "import") view = /* @__PURE__ */ a3(ImportFlow, { file: flow.file, onPick: pickFile, onExit: home, onBusy }, flow.id);
+  else if (flow.kind === "pack") view = /* @__PURE__ */ a3(PackFlow, { onExit: home });
+  else view = /* @__PURE__ */ a3(InstalledView, { onImport: pickFile, onCreate: () => setFlow({ kind: "pack" }) });
+  return /* @__PURE__ */ a3("div", { class: cx("pk-root", dragging && "is-drop"), ...dropHandlers, children: [
+    view,
+    /* @__PURE__ */ a3(
+      "input",
+      {
+        ref: fileInput,
+        type: "file",
+        accept: ".json,application/json",
+        hidden: true,
+        onChange: (event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) openFile(file);
+        }
+      }
+    )
+  ] });
+}
+
 // src/ui/pages/settings.jsx
 function Swatch({ theme }) {
   return /* @__PURE__ */ a3("span", { class: "theme-swatch", style: { background: theme.bg }, "aria-hidden": "true", children: [
@@ -2720,39 +4268,6 @@ function SettingsPage() {
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.2.0" }) }) }) })
   ] });
-}
-
-// src/ui/prefs.js
-var PREF_THEME = "gvu_theme";
-var PREF_PAGE = "gvu_page";
-var DARK_LUMINANCE = 0.3;
-function readPref(key, fallback) {
-  return getVariables({ type: "script" })?.[key] ?? fallback;
-}
-function writePref(key, value) {
-  updateVariablesWith(
-    (variables) => {
-      variables[key] = value;
-      return variables;
-    },
-    { type: "script" }
-  );
-}
-function hostIsDark() {
-  const probe = hostDocument.createElement("div");
-  probe.style.color = "var(--SmartThemeBlurTintColor, rgb(23, 23, 23))";
-  hostDocument.body.append(probe);
-  const color = hostWindow2.getComputedStyle(probe).color;
-  probe.remove();
-  const numbers = (color.match(/[\d.]+/g) ?? []).map(Number);
-  const channels = color.startsWith("color(") ? numbers.slice(0, 3).map((value) => value * 255) : numbers.slice(0, 3);
-  if (channels.length < 3) return true;
-  const hex = `#${channels.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
-  return luminance(hex) < DARK_LUMINANCE;
-}
-function resolveTheme(pref) {
-  if (Object.hasOwn(THEMES, pref)) return pref;
-  return hostIsDark() ? AUTO_THEME.dark : AUTO_THEME.light;
 }
 
 // src/ui/panel.jsx
@@ -2995,7 +4510,94 @@ function Panel({ initial, root, layers, onClosed, expose }) {
 var DATA_PAGE_CSS = ``;
 
 // src/ui/pages/package-style.js
-var PACKAGE_PAGE_CSS = ``;
+var PACKAGE_PAGE_CSS = `
+/* 外层只接收拖放，不参与布局 */
+.pk-root { display: contents; }
+.pk-root.is-drop .body { outline: 2px dashed var(--accent); outline-offset: -8px; border-radius: var(--r-card); }
+.pk-step.is-enter { animation: gvu-fade var(--t-mid) ease both; }
+.pk-banners { margin-bottom: 18px; }
+.pk-list { margin: 4px 0 0; padding-left: 1.2em; }
+.pk-list li + li { margin-top: 2px; }
+
+/* 已安装：每个包一张卡片 */
+.pk-card { padding: 12px 10px 12px 16px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
+.pk-card + .pk-card { margin-top: 12px; }
+.pk-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pk-card-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; flex: 1; min-width: 0; }
+.pk-card-name { font-weight: 600; overflow-wrap: anywhere; }
+.pk-card-meta, .pk-card-time, .pk-card-foot { color: var(--muted); font-size: 0.86em; }
+.pk-card-time { white-space: nowrap; }
+.pk-lines { display: grid; gap: 10px; margin: 10px 0 0; padding: 0 6px 0 0; list-style: none; }
+.pk-line { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.pk-line > .gvu-ico { margin-top: 3px; color: var(--faint); }
+.pk-line-label { color: var(--muted); font-size: 0.9em; }
+.pk-gone-tag { margin-left: 8px; color: var(--faint); font-size: 0.86em; }
+.pk-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pk-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 1px 8px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: 0.86em; }
+.pk-card .is-gone { color: var(--faint); text-decoration: line-through; }
+.pk-card-foot { margin-top: 10px; padding-left: 26px; }
+
+/* 子流程顶部的包名 */
+.pk-head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.pk-head-text { flex: 1; min-width: 0; }
+.pk-head-name { font-size: 1.12em; font-weight: 650; overflow-wrap: anywhere; }
+.pk-head-meta { color: var(--muted); font-size: 0.88em; }
+
+/* 导入：正则位置 */
+.pk-locs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.pk-loc { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); color: var(--fg); text-align: left; transition: border-color var(--t-fast), box-shadow var(--t-fast); }
+.pk-loc:hover:not(:disabled) { border-color: var(--line-strong); }
+.pk-loc[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.pk-loc:disabled { opacity: 0.45; }
+.pk-loc-name { font-weight: 560; }
+.pk-loc-sub { max-width: 100%; overflow: hidden; color: var(--muted); font-size: 0.86em; text-overflow: ellipsis; white-space: nowrap; }
+.pk-loc-warn { margin-top: 10px; }
+
+/* 导入：将要写入的项目 */
+.pk-item { position: relative; }
+.pk-item + .pk-item::before { content: ""; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid var(--line); }
+.pk-item-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 52px; padding: 8px 8px 8px 14px; }
+.pk-item-icon { color: var(--faint); }
+.pk-item-text { flex: 1; min-width: 160px; }
+.pk-item-name { display: flex; align-items: center; gap: 7px; font-weight: 550; overflow-wrap: anywhere; }
+.pk-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 2px; color: var(--muted); font-size: 0.86em; overflow-wrap: anywhere; }
+.pk-item-side { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.pk-new { padding: 0 4px; color: var(--faint); font-size: 0.86em; }
+.pk-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.pk-warn-text { color: var(--warn); }
+.pk-raw { max-height: 320px; overflow: auto; margin: 0 8px 10px 40px; padding: 10px 12px; border-radius: var(--r); background: var(--sunken); font-family: var(--mono); font-size: 0.82em; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
+.pk-notes { margin: 14px 0 0; padding: 0 4px 0 1.4em; color: var(--muted); font-size: 0.88em; }
+.pk-notes li + li { margin-top: 3px; }
+
+/* 新建包：选择列表 */
+.pk-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+.pk-cols > .section + .section { margin-top: 0; }
+.pk-tabs { display: flex; margin-bottom: 12px; }
+.pk-tabs button { flex: 1; }
+.pk-group { margin-top: 8px; }
+.pk-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.82em; }
+.pk-pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 4px 10px; border: 0; border-radius: var(--r); background: none; color: var(--fg); text-align: left; transition: background var(--t-fast); }
+.pk-pick:hover { background: var(--hover); }
+.pk-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-box { display: grid; place-items: center; flex: none; width: 16px; height: 16px; border: 1.5px solid var(--line-strong); border-radius: 4px; color: var(--on-accent); transition: background var(--t-fast), border-color var(--t-fast); }
+.pk-box .gvu-ico { opacity: 0; stroke-width: 2.6; }
+.pk-pick[aria-checked="true"] .pk-box { border-color: var(--accent); background: var(--accent); }
+.pk-pick[aria-checked="true"] .pk-box .gvu-ico { opacity: 1; }
+.pk-none { padding: 24px 10px; color: var(--muted); text-align: center; }
+
+/* 新建包：信息 */
+.pk-form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.pk-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pk-field-label { color: var(--muted); font-size: 0.86em; }
+.pk-step > .section + .pk-banners { margin-top: 18px; }
+
+.is-phone .pk-form { grid-template-columns: minmax(0, 1fr); }
+
+@media (pointer: coarse) {
+  .pk-loc { min-height: 56px; }
+  .pk-pick { min-height: 44px; }
+}
+`;
 
 // src/ui/style.js
 var toVar = (key) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;

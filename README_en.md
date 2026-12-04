@@ -8,7 +8,7 @@ Lets global worldbooks keep their own floor variables, without interfering with 
 
 [中文](README.md) · [Release notes](NOTICE.md) (Chinese) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
 
-![version](https://img.shields.io/badge/version-0.2.0_dev-4c6ef5)
+![version](https://img.shields.io/badge/version-0.3.0_dev-4c6ef5)
 ![license](https://img.shields.io/badge/license-MIT-2f9e44)
 ![runs on](https://img.shields.io/badge/runs_on-SillyTavern_%2B_Tavern_Helper-868e96)
 
@@ -62,7 +62,7 @@ try {
 }
 ```
 
-If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. The script always loads the latest release, possibly a few days late. To stay on one minor version, replace latest in the addresses with that version (such as 0.1); you will then only receive its fixes automatically.
+If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. The script always loads the latest release, possibly a few days late. To stay on one minor version, replace latest in the addresses with that version (such as 0.3); you will then only receive its fixes automatically.
 
 ## Usage
 

@@ -1,4 +1,4 @@
-// GlobalVarUpdate（GVU）0.2.0：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
+// GlobalVarUpdate（GVU）0.3.0：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -3932,7 +3932,7 @@ var levelLabel = (level) => level === "error" ? "错误" : "警告";
 var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}`;
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
-  const lines = [`GVU ${"0.2.0"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
+  const lines = [`GVU ${"0.3.0"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
   if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
   else {
     lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
@@ -4018,7 +4018,7 @@ function DebugPage() {
   ] });
   return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
     /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
-      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.2.0" }) }),
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.3.0" }) }),
       /* @__PURE__ */ a3(Row, { label: "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
       /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
     ] }) }),
@@ -5574,7 +5574,7 @@ function SettingsPage() {
     ) }) }) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "调试", children: /* @__PURE__ */ a3(DebugSwitch, {}) }),
-    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.2.0" }) }) }) })
+    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.3.0" }) }) }) })
   ] });
 }
 
@@ -6501,4 +6501,27 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/
+/*! 打包的 preact 的许可证：
+The MIT License (MIT)
+
+Copyright (c) 2015-present Jason Miller
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 */

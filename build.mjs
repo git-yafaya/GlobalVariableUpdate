@@ -1,4 +1,4 @@
-// 从 src/index.js 起按 import 打包（含 fast-json-patch），生成不依赖外部地址、可直接粘贴进酒馆助手的 dist/gvu.js。
+// 从 src/index.js 起按 import 打包（含 Preact 与 fast-json-patch），生成不依赖外部地址、可直接粘贴进酒馆助手的 dist/gvu.js。
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -10,10 +10,11 @@ const REPO = 'git-yafaya/GlobalVariableUpdate';
 const { version } = JSON.parse(await readFile(`${ROOT}package.json`, 'utf8'));
 // MIT 要求随副本附带许可证全文
 const jsonPatchLicense = await readFile(`${ROOT}node_modules/fast-json-patch/LICENSE.txt`, 'utf8');
+const preactLicense = await readFile(`${ROOT}node_modules/preact/LICENSE`, 'utf8');
 
 await build({
   entryPoints: [`${ROOT}src/index.js`],
-  // 界面用 Preact 的 JSX；版本号写进设置页
+  // 界面用 Preact 的 JSX；版本号写进设置页和调试页
   jsx: 'automatic',
   jsxImportSource: 'preact',
   define: { __GVU_VERSION__: JSON.stringify(version) },
@@ -22,7 +23,9 @@ await build({
   charset: 'utf8',
   outfile: OUTFILE,
   banner: { js: `// GlobalVarUpdate（GVU）${version}：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。` },
-  footer: { js: `/*! 打包的 fast-json-patch 的许可证：\n${jsonPatchLicense.trim()}\n*/` },
+  footer: {
+    js: `/*! 打包的 fast-json-patch 的许可证：\n${jsonPatchLicense.trim()}\n*/\n/*! 打包的 preact 的许可证：\n${preactLicense.trim()}\n*/`,
+  },
   logLevel: 'warning',
 });
 console.log(`已生成 dist/gvu.js（${(await stat(OUTFILE)).size} 字节）`);

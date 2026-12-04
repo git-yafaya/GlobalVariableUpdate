@@ -1066,8 +1066,6 @@ var OPEN_ANALYSIS_ERROR = "<analysis> 未闭合，已忽略";
 var IN_OPEN_ANALYSIS_ERROR = "位于未闭合的 <analysis> 中，已忽略";
 var BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/i;
 var ANALYSIS_TAGS = /<(\/?)analysis>/gi;
-var MANUAL_ANALYSIS = "<analysis>手动修改</analysis>";
-var MANUAL_START = /^\s*<analysis>\s*手动修改\s*<\/analysis>/i;
 function analysisCloseAfter(source, from) {
   let depth = 0;
   for (const match of source.slice(from).matchAll(ANALYSIS_TAGS)) {
@@ -1084,8 +1082,7 @@ function readBlock(source, block, readPatch) {
     start: block.start,
     end: block.end,
     operations: null,
-    error: block.error,
-    manual: block.bodyStart !== void 0 && MANUAL_START.test(source.slice(block.bodyStart, block.bodyEnd))
+    error: block.error
   };
   if (result.error) return result;
   const body = source.slice(block.bodyStart, block.bodyEnd).replace(ANALYSIS_PATTERN, "");
@@ -1245,34 +1242,39 @@ function diffNode(node, base, desired, origins, from, to, out) {
   }
 }
 var STATUS_PLACEHOLDER_ID = /<GlobalStatusPlaceHolderImpl_([a-z][a-z0-9_]{0,31})\/>/g;
-var isOwnManualBlock = (block, id) => block.id === id && block.manual && !block.error;
-function manualBlockText(id, ops) {
-  const lines = ops.map((op) => `  ${JSON.stringify(op)}`).join(",\n");
-  return `<GlobalUpdateVariable_${id}>
-${MANUAL_ANALYSIS}
-<GVUJSONPatch>
+var lastSettlingBlock = (blocks, id) => blocks.findLast((block) => block.id === id && !block.error);
+function patchText(ops) {
+  if (ops.length === 0) return "<GVUJSONPatch>\n[]\n</GVUJSONPatch>";
+  return `<GVUJSONPatch>
 [
-${lines}
+${ops.map((op) => `  ${JSON.stringify(op)}`).join(",\n")}
 ]
-</GVUJSONPatch>
-</GlobalUpdateVariable_${id}>`;
+</GVUJSONPatch>`;
 }
-function withManualBlock(text, id, ops) {
+function replaceBlockPatch(blockText, replacement) {
+  const analyses = [...blockText.matchAll(ANALYSIS_PATTERN)].map((match) => [match.index, match.index + match[0].length]);
+  const patches = [...blockText.matchAll(PATCH_PATTERN)].filter((match) => !analyses.some(([from, to]) => match.index >= from && match.index < to));
+  if (patches.length !== 1) throw new Error("无法定位更新块中的 GVUJSONPatch");
+  const [patch] = patches;
+  return blockText.slice(0, patch.index) + replacement + blockText.slice(patch.index + patch[0].length);
+}
+function withEditedPatch(text, id, ops, readPatch = JSON.parse) {
   const source = String(text ?? "");
+  const target = lastSettlingBlock(extractBlocks(source, readPatch), id);
+  if (target) return source.slice(0, target.start) + replaceBlockPatch(source.slice(target.start, target.end), patchText(ops)) + source.slice(target.end);
+  if (ops.length === 0) return source;
   const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map((match) => match[1]);
-  let body = stripStatusPlaceholders(source);
-  const manual = extractBlocks(body, String).filter((block) => isOwnManualBlock(block, id));
-  if (manual.length === 0 && ops.length === 0) return source;
-  for (const block of manual.reverse()) body = body.slice(0, block.start).trimEnd() + body.slice(block.end);
-  body = body.trimEnd();
-  if (ops.length > 0) body = `${body}
+  const body = `${stripStatusPlaceholders(source).trimEnd()}
 
-${manualBlockText(id, ops)}`;
+<GlobalUpdateVariable_${id}>
+${patchText(ops)}
+</GlobalUpdateVariable_${id}>`;
   return withStatusPlaceholders(body, placeholders);
 }
-function manualPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
-  const blocks = extractBlocks(stripStatusPlaceholders(String(text ?? "")), readPatch).filter((block) => !isOwnManualBlock(block, decl.id));
-  const base = settleBlocks(decl, parentData, blocks).data;
+function editPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
+  const blocks = extractBlocks(String(text ?? ""), readPatch);
+  const target = lastSettlingBlock(blocks, decl.id);
+  const base = settleBlocks(decl, parentData, blocks.filter((block) => block !== target)).data;
   const result = applyPatch2(decl.schema, base, diffData(decl.schema, base, desired, origins));
   return { ops: result.applied, data: result.data, rejected: result.rejected, adjusted: !sameData(result.data, desired) };
 }
@@ -2003,7 +2005,6 @@ async function readDataPage() {
         schema: decl.schema,
         defaults: decl.defaultData,
         data: foreign ? null : latestData(decl, floor, blocks),
-        manual: blocks.some((block) => block.id === decl.id && block.manual && !block.error),
         blocker: foreign ? FOREIGN_MESSAGE : floor < 0 ? "收到第一条回复后可修改" : null
       };
     });
@@ -2015,7 +2016,6 @@ async function readDataPage() {
         schema: null,
         defaults: null,
         data: findParentRecord(entry.id, lastMessageId() + 1)?.data ?? null,
-        manual: false,
         blocker: !ready ? "世界书尚未读取完成，请稍后再试" : entry.active ? "结构未能加载，只能查看" : "未挂载，只能查看"
       });
     }
@@ -2042,8 +2042,8 @@ function prepareManualWrite(id, snapshot) {
   if (isEditingFloor(target.floor)) throw new Error(`第 ${target.floor} 楼正在编辑，请先完成编辑`);
   return target;
 }
-async function writeManualBlock({ decl, floor, text, message }, ops) {
-  const next = withManualBlock(text, decl.id, ops);
+async function writeEdit({ decl, floor, text, message }, ops) {
+  const next = withEditedPatch(text, decl.id, ops, readJsonOrYaml);
   if (next !== text) await setChatMessages([{ message_id: floor, message: next }], { refresh: "affected" });
   if (tavernContext().chat[floor] !== message) throw staleError();
   withFloorCache(() => {
@@ -2056,18 +2056,13 @@ async function writeManualBlock({ decl, floor, text, message }, ops) {
 async function saveManualEdit(id, desired, snapshot, origins) {
   const target = prepareManualWrite(id, snapshot);
   const { decl, floor, text } = target;
-  const edit = withFloorCache(() => manualPatch(decl, parentBase(decl, floor), text, desired, { origins, readPatch: readJsonOrYaml }));
+  const edit = withFloorCache(() => editPatch(decl, parentBase(decl, floor), text, desired, { origins, readPatch: readJsonOrYaml }));
   if (edit.rejected.length > 0) {
     const { operation, reason } = edit.rejected[0];
     throw new Error(`修改未通过校验：${reason.startsWith("/") ? reason : `${operation?.path}：${reason}`}`);
   }
-  await writeManualBlock(target, edit.ops);
+  await writeEdit(target, edit.ops);
   return { floor, data: edit.data, adjusted: edit.adjusted };
-}
-async function revertManualEdit(id, snapshot) {
-  const target = prepareManualWrite(id, snapshot);
-  await writeManualBlock(target, []);
-  return { floor: target.floor };
 }
 function ensureStyle() {
   if ($(`#${STYLE_ID}`).length > 0) return;
@@ -3702,25 +3697,6 @@ function DataPage() {
       setBusy(false);
     }
   };
-  const revert = async () => {
-    const ok = await confirm({
-      title: "还原手动修改？",
-      body: `第 ${page.floor} 楼的 ${item.id} 将回到模型结算的结果。${dirtyRef.current ? "未保存的修改也将放弃。" : ""}`,
-      confirmLabel: "还原"
-    });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      await revertManualEdit(item.id, page.snapshot);
-      notifier2?.success(`已还原 ${item.id}`, "GVU");
-    } catch (error) {
-      console.warn("[GVU] 还原失败", error);
-      notifier2?.[error.stale ? "warning" : "error"](error.message, "GVU");
-    } finally {
-      setBusy(false);
-      await refresh();
-    }
-  };
   const clearId = async () => {
     const id = item.id;
     const ok = await confirm({ title: `清除 ${id} 的数据？`, body: `本聊天所有楼层中的 ${id} 数据将被删除，无法恢复。`, confirmLabel: "清除", danger: true });
@@ -3826,11 +3802,6 @@ function DataPage() {
         !item && /* @__PURE__ */ a3(Empty, { title: "当前聊天没有 GVU 数据", children: /* @__PURE__ */ a3(Button, { onClick: () => navigate("package"), children: "导入 GVU 包" }) }),
         item?.blocker && /* @__PURE__ */ a3(Banner, { kind: "info", children: item.blocker }),
         item && generating && currentMode !== "view" && /* @__PURE__ */ a3(Banner, { kind: "info", children: GENERATING_NOTICE }),
-        item?.manual && /* @__PURE__ */ a3("div", { class: "data-manual", children: [
-          /* @__PURE__ */ a3("span", { children: "已手动修改" }),
-          /* @__PURE__ */ a3("span", { "aria-hidden": "true", children: "·" }),
-          /* @__PURE__ */ a3("button", { type: "button", class: "data-link", disabled: busy, onClick: revert, children: "还原" })
-        ] }),
         item && /* @__PURE__ */ a3("div", { class: "data-content", children: [
           currentMode === "view" && (item.data === null ? /* @__PURE__ */ a3(Empty, { title: "没有数据" }) : /* @__PURE__ */ a3(ViewTree, { id: item.id, value: item.data, schema: item.schema }, item.id)),
           currentMode === "edit" && /* @__PURE__ */ a3(
@@ -5636,18 +5607,14 @@ function Panel({ initial, root, layers, onClosed, expose }) {
 
 // src/ui/pages/data-style.js
 var DATA_PAGE_CSS = `
-/* 数据页：工具条、视图切换、手动修改提示 */
+/* 数据页：工具条、视图切换 */
 .data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
 .data-toolbar .dd { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
 .data-toolbar .dd-btn { width: 100%; }
 .is-phone .data-modes { display: flex; margin: 0 0 14px; }
 .is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }
-.banner + .data-content, .banner + .data-manual, .banner + .empty { margin-top: 12px; }
-.data-manual { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; padding-left: 10px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 0.92em; }
-.data-link { height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); font-weight: 560; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
-.data-link:hover:not(:disabled) { background: var(--hover); text-decoration-color: var(--fg); }
-.data-link:disabled { opacity: 0.45; }
+.banner + .data-content, .banner + .empty { margin-top: 12px; }
 
 /* 数据树：层级靠缩进和左侧细线 */
 .dv { --dv-key: 34%; }
@@ -5744,7 +5711,6 @@ var DATA_PAGE_CSS = `
   .dv-tag { height: 34px; }
   .dv-tag button { width: 30px; height: 30px; }
   .dv-tag-add { height: 34px; }
-  .data-link { height: 40px; padding: 0 10px; }
 }
 `;
 

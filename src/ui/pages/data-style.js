@@ -1,17 +1,13 @@
 // 数据页的样式，由 ../style.js 并入面板样式。只用主题变量（--bg、--surface、--fg、--accent 等），不写死颜色。
 export const DATA_PAGE_CSS = `
-/* 数据页：工具条、视图切换、手动修改提示 */
+/* 数据页：工具条、视图切换 */
 .data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
 .data-toolbar .dd { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
 .data-toolbar .dd-btn { width: 100%; }
 .is-phone .data-modes { display: flex; margin: 0 0 14px; }
 .is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }
-.banner + .data-content, .banner + .data-manual, .banner + .empty { margin-top: 12px; }
-.data-manual { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; padding-left: 10px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 0.92em; }
-.data-link { height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); font-weight: 560; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
-.data-link:hover:not(:disabled) { background: var(--hover); text-decoration-color: var(--fg); }
-.data-link:disabled { opacity: 0.45; }
+.banner + .data-content, .banner + .empty { margin-top: 12px; }
 
 /* 数据树：层级靠缩进和左侧细线 */
 .dv { --dv-key: 34%; }
@@ -108,6 +104,5 @@ export const DATA_PAGE_CSS = `
   .dv-tag { height: 34px; }
   .dv-tag button { width: 30px; height: 30px; }
   .dv-tag-add { height: 34px; }
-  .data-link { height: 40px; padding: 0 10px; }
 }
 `;

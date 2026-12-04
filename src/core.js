@@ -487,10 +487,6 @@ const BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/i;
 
 const ANALYSIS_TAGS = /<(\/?)analysis>/gi;
 
-/** 面板手动修改时写入的更新块，分析段固定为这段文字，基座据此认出自己写的块。 */
-export const MANUAL_ANALYSIS = '<analysis>手动修改</analysis>';
-const MANUAL_START = /^\s*<analysis>\s*手动修改\s*<\/analysis>/i;
-
 /** from 之后第一个没有与之后新开的分析段配对的 </analysis> 的位置；没有时为 -1。 */
 function analysisCloseAfter(source, from) {
   let depth = 0;
@@ -513,7 +509,6 @@ function readBlock(source, block, readPatch) {
     end: block.end,
     operations: null,
     error: block.error,
-    manual: block.bodyStart !== undefined && MANUAL_START.test(source.slice(block.bodyStart, block.bodyEnd)),
   };
   if (result.error) return result;
   // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
@@ -540,8 +535,7 @@ function readBlock(source, block, readPatch) {
  * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块；其后未闭合的分析标签与它隔着文字时同样只是提及
  *   （如规划段写“输出 <…_ID>，先写 <analysis>”），紧跟在它后面时才视为块写到分析段就断了。
  * @param {(text: string) => any} [readPatch] 解析补丁文本；运行时与 MVU 一样在 JSON 失败后改用 YAML
- * @returns {{id: string, start: number, end: number, operations: any, error: string | null, manual: boolean}[]}
- * manual 为真表示块体以 MANUAL_ANALYSIS 开头，是面板写入的手动修改块
+ * @returns {{id: string, start: number, end: number, operations: any, error: string | null}[]}
  */
 export function extractBlocks(text, readPatch = JSON.parse) {
   const source = String(text ?? '');
@@ -671,7 +665,7 @@ export function renderData(node, value) {
   return dataEntries(node, value).map(([path, leaf]) => `${path}: ${valueText(leaf)}`);
 }
 
-// ── 手动修改：面板把修改写成本楼正文末尾的一个更新块，数据仍按正文结算 ──
+// ── 面板修改：改写本楼更新块的补丁，数据仍按正文结算 ──
 
 /** 两份数据是否相同；对象不计键的顺序，数组按顺序比较。 */
 export function sameData(a, b) {
@@ -728,44 +722,54 @@ function diffNode(node, base, desired, origins, from, to, out) {
 
 const STATUS_PLACEHOLDER_ID = /<GlobalStatusPlaceHolderImpl_([a-z][a-z0-9_]{0,31})\/>/g;
 
-const isOwnManualBlock = (block, id) => block.id === id && block.manual && !block.error;
+/** 本楼中该 ID 最后一个能结算的块：面板修改数据时改写它的补丁。 */
+const lastSettlingBlock = (blocks, id) => blocks.findLast(block => block.id === id && !block.error);
 
-function manualBlockText(id, ops) {
-  const lines = ops.map(op => `  ${JSON.stringify(op)}`).join(',\n');
-  return `<GlobalUpdateVariable_${id}>\n${MANUAL_ANALYSIS}\n<GVUJSONPatch>\n[\n${lines}\n]\n</GVUJSONPatch>\n</GlobalUpdateVariable_${id}>`;
+/** 补丁标签及其内容，一行一条指令。 */
+function patchText(ops) {
+  if (ops.length === 0) return '<GVUJSONPatch>\n[]\n</GVUJSONPatch>';
+  return `<GVUJSONPatch>\n[\n${ops.map(op => `  ${JSON.stringify(op)}`).join(',\n')}\n]\n</GVUJSONPatch>`;
+}
+
+/** 把块中分析段之外的 <GVUJSONPatch> 换成 replacement；能结算的块恰有一个这样的补丁。 */
+function replaceBlockPatch(blockText, replacement) {
+  const analyses = [...blockText.matchAll(ANALYSIS_PATTERN)].map(match => [match.index, match.index + match[0].length]);
+  const patches = [...blockText.matchAll(PATCH_PATTERN)].filter(match => !analyses.some(([from, to]) => match.index >= from && match.index < to));
+  if (patches.length !== 1) throw new Error('无法定位更新块中的 GVUJSONPatch');
+  const [patch] = patches;
+  return blockText.slice(0, patch.index) + replacement + blockText.slice(patch.index + patch[0].length);
 }
 
 /**
- * 去掉正文中该 ID 的手动修改块；ops 非空时在正文末尾、状态栏占位符之前追加新块。每楼每个 ID 至多一块。
- * 没有手动块且 ops 为空时原样返回。
+ * 把面板中的修改写进正文：改写本楼该 ID 最后一个能结算的块的补丁，分析段和其他文字不动；
+ * 本楼没有这样的块时，在正文末尾、状态栏占位符之前追加一块（不带分析段），ops 为空时原样返回。
+ * @param {(text: string) => any} [readPatch] 须与 editPatch 所用的相同，两边才会选中同一块
  */
-export function withManualBlock(text, id, ops) {
+export function withEditedPatch(text, id, ops, readPatch = JSON.parse) {
   const source = String(text ?? '');
+  const target = lastSettlingBlock(extractBlocks(source, readPatch), id);
+  if (target) return source.slice(0, target.start) + replaceBlockPatch(source.slice(target.start, target.end), patchText(ops)) + source.slice(target.end);
+  if (ops.length === 0) return source;
   const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map(match => match[1]);
-  let body = stripStatusPlaceholders(source);
-  // 只看结构，不解析补丁：手动块的补丁写坏了也照样认出、替换
-  const manual = extractBlocks(body, String).filter(block => isOwnManualBlock(block, id));
-  if (manual.length === 0 && ops.length === 0) return source;
-  for (const block of manual.reverse()) body = body.slice(0, block.start).trimEnd() + body.slice(block.end);
-  body = body.trimEnd();
-  if (ops.length > 0) body = `${body}\n\n${manualBlockText(id, ops)}`;
+  const body = `${stripStatusPlaceholders(source).trimEnd()}\n\n<GlobalUpdateVariable_${id}>\n${patchText(ops)}\n</GlobalUpdateVariable_${id}>`;
   return withStatusPlaceholders(body, placeholders);
 }
 
 /**
- * 求手动修改块的补丁：以“上一版数据 + 本楼除该 ID 手动块以外的全部块”的结算结果为基准，求到 desired 的差异并按结构预演。
- * 这样手动块始终是“模型结果 → 想要的结果”的差，再次修改时合并成一块，删掉它即还原。
+ * 求面板修改后本楼该 ID 最后一个能结算的块应有的补丁：以“上一版数据 + 本楼在它之前的块”的结算结果为基准，求到 desired 的差异并按结构预演。
+ * 这样模型在这一块里的改动和用户的修改合成一份补丁，再次修改时同样改写这一块，不会越写越多。
  * @param {{id: string, schema: object}} decl
  * @param {object} parentData 上一版数据
  * @param {string} text 本楼当前正文
  * @param {object} desired 想要的本楼数据
  * @param {{origins?: object, readPatch?: (text: string) => any}} [options] origins 见 diffData
  * @returns {{ops: object[], data: object, rejected: {operation: any, reason: string}[], adjusted: boolean}}
- * ops 只含预演通过的指令（值已按结构整理），写成块后结算不会再被撤销；adjusted 表示结果与 desired 不同（如越界取了边界）
+ * ops 只含预演通过的指令（值已按结构整理），写入后结算不会再被撤销；adjusted 表示结果与 desired 不同（如越界取了边界）
  */
-export function manualPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
-  const blocks = extractBlocks(stripStatusPlaceholders(String(text ?? '')), readPatch).filter(block => !isOwnManualBlock(block, decl.id));
-  const base = settleBlocks(decl, parentData, blocks).data;
+export function editPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
+  const blocks = extractBlocks(String(text ?? ''), readPatch);
+  const target = lastSettlingBlock(blocks, decl.id);
+  const base = settleBlocks(decl, parentData, blocks.filter(block => block !== target)).data;
   const result = applyPatch(decl.schema, base, diffData(decl.schema, base, desired, origins));
   return { ops: result.applied, data: result.data, rejected: result.rejected, adjusted: !sameData(result.data, desired) };
 }

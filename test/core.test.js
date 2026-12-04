@@ -2,7 +2,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MANUAL_ANALYSIS,
   applyPatch,
   clearRegisteredIds,
   countRegisteredIds,
@@ -10,14 +9,14 @@ import {
   diffData,
   extractBlocks,
   leafError,
-  manualPatch,
+  editPatch,
   matchEntryComment,
   parseStructureEntry,
   renderData,
   sameData,
   settleBlocks,
   stripStatusPlaceholders,
-  withManualBlock,
+  withEditedPatch,
   withStatusPlaceholders,
 } from '../src/core.js';
 
@@ -342,86 +341,79 @@ test('状态栏占位符补在回复末尾，续写后挪回末尾', () => {
   assert.equal(stripStatusPlaceholders('正文\n\n<StatusPlaceHolderImpl/>'), '正文\n\n<StatusPlaceHolderImpl/>', 'MVU 的占位符不动');
 });
 
-// ── 手动修改块 ──
+// ── 面板修改：改写本楼更新块的补丁 ──
 
-const MANUAL_SCHEMA = JSON.stringify({ hp: 'int 0..100', 状态: 'enum 正常|受伤', 包: 'str[] ≤3', 成员: { '*': { 好感: 'int', 标签: 'str[]' } } });
+const EDIT_SCHEMA = JSON.stringify({ hp: 'int 0..100', 状态: 'enum 正常|受伤', 包: 'str[] ≤3', 成员: { '*': { 好感: 'int', 标签: 'str[]' } } });
 
-function manualDecl() {
-  const parsed = parseStructureEntry(MANUAL_SCHEMA, 'demo', JSON.stringify({ hp: 50, 成员: { 阿青: { 好感: 5 } } }));
+function editDecl() {
+  const parsed = parseStructureEntry(EDIT_SCHEMA, 'demo', JSON.stringify({ hp: 50, 成员: { 阿青: { 好感: 5 } } }));
   assert.equal(parsed.ok, true, parsed.error);
   return parsed.decl;
 }
 
 const modelBlock = (id, operations) => `<GlobalUpdateVariable_${id}><analysis>模型</analysis><GVUJSONPatch>${JSON.stringify(operations)}</GVUJSONPatch></GlobalUpdateVariable_${id}>`;
-const manualBlocksOf = (text, id = 'demo') => extractBlocks(text).filter(block => block.id === id && block.manual);
+const blocksOf = (text, id = 'demo') => extractBlocks(text).filter(block => block.id === id);
 const settleText = (decl, text) => settleBlocks(decl, decl.defaultData, extractBlocks(text)).data;
 
-/** 在 text 上做一次手动修改：求补丁并写成块。 */
+/** 在 text 上做一次面板修改：求补丁并写进正文。 */
 function editText(decl, text, desired, origins) {
-  const edit = manualPatch(decl, decl.defaultData, text, desired, { origins });
-  return { ...edit, text: withManualBlock(text, decl.id, edit.ops) };
+  const edit = editPatch(decl, decl.defaultData, text, desired, { origins });
+  return { ...edit, text: withEditedPatch(text, decl.id, edit.ops) };
 }
 
-test('手动修改块：分析段为固定文字时标为 manual，其他块不是', () => {
-  const text = `${withManualBlock('正文', 'demo', [{ op: 'replace', path: '/hp', value: 1 }])}${modelBlock('demo', [])}<GlobalUpdateVariable_demo><GVUJSONPatch>[]</GVUJSONPatch></GlobalUpdateVariable_demo>`;
-  assert.ok(text.includes(MANUAL_ANALYSIS));
-  assert.deepEqual(extractBlocks(text).map(block => block.manual), [true, false, false]);
-});
-
-test('手动修改块：写在正文末尾、占位符之前；再次写入时替换，补丁为空时删除，不动其他块和正文中的提及', () => {
+test('面板修改写进正文：只改写该 ID 最后一个能结算的块的补丁，分析段、其他块和正文中的提及不动；没有块时在占位符之前追加', () => {
+  const first = modelBlock('demo', [{ op: 'replace', path: '/hp', value: 40 }]);
+  const last = `<GlobalUpdateVariable_demo><analysis>例如 <GVUJSONPatch>[]</GVUJSONPatch></analysis><GVUJSONPatch>[{"op":"replace","path":"/hp","value":45}]</GVUJSONPatch></GlobalUpdateVariable_demo>`;
+  const broken = '<GlobalUpdateVariable_demo><GVUJSONPatch>[坏</GVUJSONPatch></GlobalUpdateVariable_demo>';
   const other = modelBlock('other', [{ op: 'replace', path: '/x', value: 1 }]);
-  const own = modelBlock('demo', [{ op: 'replace', path: '/hp', value: 40 }]);
-  const original = withStatusPlaceholders(`提到 <GlobalUpdateVariable_demo> 标签。${own}\n${other}`, ['demo', 'other']);
-  const first = withManualBlock(original, 'demo', [{ op: 'replace', path: '/hp', value: 1 }]);
-  assert.match(first, /<\/GlobalUpdateVariable_demo>\n\n<GlobalStatusPlaceHolderImpl_demo\/>\n<GlobalStatusPlaceHolderImpl_other\/>$/);
-  const second = withManualBlock(first, 'demo', [{ op: 'replace', path: '/hp', value: 2 }]);
-  assert.equal(manualBlocksOf(second).length, 1, '不叠加');
-  assert.equal(extractBlocks(second)[2].operations[0].value, 2);
-  assert.equal(withManualBlock(second, 'demo', []), original, '删除后回到原文');
-  assert.equal(withManualBlock(original, 'demo', []), original, '没有手动块时不改正文');
-  assert.equal(withManualBlock(second, 'other', []), second, '其他 ID 没有手动块');
+  const original = withStatusPlaceholders(`提到 <GlobalUpdateVariable_demo> 标签。${first}${last}${broken}\n${other}`, ['demo', 'other']);
+  const ops = [{ op: 'replace', path: '/hp', value: 1 }];
+  const rewritten = last.replace('[{"op":"replace","path":"/hp","value":45}]</GVUJSONPatch>', '\n[\n  {"op":"replace","path":"/hp","value":1}\n]\n</GVUJSONPatch>');
+  assert.equal(withEditedPatch(original, 'demo', ops), original.replace(last, rewritten), '分析段里举例的补丁和写坏的块都不动');
+  assert.equal(withEditedPatch(original, 'demo', []), original.replace(last, last.replace('[{"op":"replace","path":"/hp","value":45}]</GVUJSONPatch>', '\n[]\n</GVUJSONPatch>')));
+
+  const plain = withStatusPlaceholders('正文', ['demo']);
+  assert.equal(withEditedPatch(plain, 'demo', ops), '正文\n\n<GlobalUpdateVariable_demo>\n<GVUJSONPatch>\n[\n  {"op":"replace","path":"/hp","value":1}\n]\n</GVUJSONPatch>\n</GlobalUpdateVariable_demo>\n\n<GlobalStatusPlaceHolderImpl_demo/>');
+  assert.equal(withEditedPatch(plain, 'demo', []), plain, '没有块且没有修改时不改正文');
 });
 
-test('手动修改：以模型结果为基准求最小补丁，写成块后按正文结算得到想要的数据', () => {
-  const decl = manualDecl();
-  const model = modelBlock('demo', [{ op: 'replace', path: '/hp', value: 40 }]);
-  let text = `正文${model}`;
-  const desired = { ...settleText(decl, text), hp: 77, 包: ['刀', '盾'], 成员: { 阿青: { 好感: 5, 标签: [] }, 石头: { 好感: 3, 标签: ['新'] } } };
+test('面板修改：以本楼在这一块之前的结算结果为基准，模型的改动和用户的修改合成一份补丁', () => {
+  const decl = editDecl();
+  let text = `正文${modelBlock('demo', [{ op: 'replace', path: '/hp', value: 40 }])}`;
+  const desired = { ...settleText(decl, text), 包: ['刀', '盾'], 成员: { 阿青: { 好感: 5, 标签: [] }, 石头: { 好感: 3, 标签: ['新'] } } };
   let edit = editText(decl, text, desired);
   assert.deepEqual(edit.ops, [
     { op: 'add', path: '/成员/石头', value: { 好感: 3, 标签: ['新'] } },
-    { op: 'replace', path: '/hp', value: 77 },
+    { op: 'replace', path: '/hp', value: 40 },
     { op: 'replace', path: '/包', value: ['刀', '盾'] },
   ]);
   assert.equal(edit.adjusted, false);
-  text = edit.text;
-  assert.ok(sameData(settleText(decl, text), desired));
+  assert.equal(blocksOf(edit.text).length, 1, '不另加块');
+  assert.match(edit.text, /<analysis>模型<\/analysis>/);
+  assert.ok(sameData(settleText(decl, edit.text), desired));
 
-  // 再改一次：块仍只有一个，补丁仍相对模型结果
-  edit = editText(decl, text, { ...settleText(decl, text), hp: 40 });
-  assert.equal(manualBlocksOf(edit.text).length, 1);
-  assert.equal(edit.ops.some(op => op.path === '/hp'), false, '改回模型的值时不再写这一项');
+  // 再改一次：仍改写这一块；与上一版相同的值不写
   text = edit.text;
+  edit = editText(decl, text, { ...settleText(decl, text), hp: 50 });
+  assert.equal(blocksOf(edit.text).length, 1);
+  assert.equal(edit.ops.some(op => op.path === '/hp'), false);
 
-  // 续写后模型又输出一块：手动块在前，新块在后照常生效
-  text += `续写${modelBlock('demo', [{ op: 'replace', path: '/hp', value: 12 }])}`;
+  // 续写后模型又输出一块：之后的修改改写最新的这一块
+  text = `${edit.text}续写${modelBlock('demo', [{ op: 'replace', path: '/hp', value: 12 }])}`;
   assert.equal(settleText(decl, text).hp, 12);
-
-  // 改回模型结果：补丁为空，块被删除
-  const model2 = settleBlocks(decl, decl.defaultData, extractBlocks(text).filter(block => !block.manual)).data;
-  edit = editText(decl, text, model2);
-  assert.deepEqual(edit.ops, []);
-  assert.equal(manualBlocksOf(edit.text).length, 0);
+  edit = editText(decl, text, { ...settleText(decl, text), hp: 13 });
+  assert.deepEqual(blocksOf(edit.text)[1].operations, [{ op: 'replace', path: '/hp', value: 13 }]);
+  assert.equal(settleText(decl, edit.text).hp, 13);
 });
 
-test('手动修改：改名用 move，互换名字时改为删除再添加；越界取边界并标出 adjusted，非法值被拒', () => {
-  const decl = manualDecl();
+test('面板修改：改名用 move，互换名字时改为删除再添加；越界取边界并标出 adjusted，非法值被拒', () => {
+  const decl = editDecl();
   const start = { ...decl.defaultData, 成员: { 甲: { 好感: 1, 标签: [] }, 乙: { 好感: 2, 标签: [] } } };
-  const text = withManualBlock('正文', 'demo', manualPatch(decl, decl.defaultData, '正文', start).ops);
+  const text = withEditedPatch('正文', 'demo', editPatch(decl, decl.defaultData, '正文', start).ops);
   assert.ok(sameData(settleText(decl, text), start));
 
   let edit = editText(decl, text, { ...start, 成员: { 甲: { 好感: 1, 标签: [] }, 丙: { 好感: 9, 标签: [] } } }, { '/成员': { 丙: '乙' } });
-  // 基准是模型结果（没有甲、乙），所以都按新增处理
+  // 基准是这一块之前的结果（没有甲、乙），所以都按新增处理
   assert.deepEqual(
     edit.ops.map(op => [op.op, op.path]),
     [
@@ -432,8 +424,8 @@ test('手动修改：改名用 move，互换名字时改为删除再添加；越
   );
   assert.ok(sameData(settleText(decl, edit.text), edit.data));
 
-  // 基准里已有成员时：改名生成 move，成员内的修改用新名字
-  const model = `正文${modelBlock('demo', [{ op: 'add', path: '/成员/甲', value: { 好感: 1 } }, { op: 'add', path: '/成员/乙', value: { 好感: 2 } }])}`;
+  // 基准里已有成员时（前一块写入，改写的是最后一块）：改名生成 move，成员内的修改用新名字
+  const model = `正文${modelBlock('demo', [{ op: 'add', path: '/成员/甲', value: { 好感: 1 } }, { op: 'add', path: '/成员/乙', value: { 好感: 2 } }])}${modelBlock('demo', [])}`;
   edit = editText(decl, model, { ...settleText(decl, model), 成员: { 阿青: { 好感: 5, 标签: [] }, 甲: { 好感: 1, 标签: [] }, 丙: { 好感: 8, 标签: [] } } }, { '/成员': { 丙: '乙' } });
   assert.deepEqual(edit.ops, [
     { op: 'move', from: '/成员/乙', path: '/成员/丙' },
@@ -474,7 +466,7 @@ test('sameData 不计键的顺序；leafError 与结算的宽容规则一致', (
   assert.equal(sameData({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 }), true);
   assert.equal(sameData({ a: [1, 2] }, { a: [2, 1] }), false);
   assert.equal(sameData({ a: 1 }, { a: 1, b: undefined }), false);
-  const leaf = manualDecl().schema.children.hp;
+  const leaf = editDecl().schema.children.hp;
   assert.equal(leafError(leaf, 999), null, '越界取边界，不算错误');
   assert.equal(leafError(leaf, '12'), null);
   assert.equal(leafError(leaf, 1.5), '应为整数');

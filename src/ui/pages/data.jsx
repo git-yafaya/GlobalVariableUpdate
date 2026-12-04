@@ -1,8 +1,8 @@
-// 数据页：查看当前聊天各 ID 的数据，修改最新一楼（写成该楼正文中的手动修改块再重算），以及对标 MVU 的维护操作。
+// 数据页：查看当前聊天各 ID 的数据，修改最新一楼（改写该楼正文中更新块的补丁再重算），以及对标 MVU 的维护操作。
 // 电脑端：侧栏列出各 ID，底栏列出修改差异；手机端：顶部 ID 下拉，卡片，底栏全宽保存。
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { hostWindow, notifier } from '../../host.js';
-import { clearStoredIds, isGenerating, readDataPage, readJsonOrYaml, retryClearSave, revertManualEdit, saveManualEdit } from '../../runtime.js';
+import { clearStoredIds, isGenerating, readDataPage, readJsonOrYaml, retryClearSave, saveManualEdit } from '../../runtime.js';
 import { diffData } from '../../core.js';
 import { usePanel } from '../context.js';
 import { Badge, Banner, Button, Dropdown, Empty, Menu, Segmented, Skeleton, Spinner, cx } from '../kit.jsx';
@@ -212,26 +212,6 @@ export function DataPage() {
     }
   };
 
-  const revert = async () => {
-    const ok = await confirm({
-      title: '还原手动修改？',
-      body: `第 ${page.floor} 楼的 ${item.id} 将回到模型结算的结果。${dirtyRef.current ? '未保存的修改也将放弃。' : ''}`,
-      confirmLabel: '还原',
-    });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      await revertManualEdit(item.id, page.snapshot);
-      notifier?.success(`已还原 ${item.id}`, 'GVU');
-    } catch (error) {
-      console.warn('[GVU] 还原失败', error);
-      notifier?.[error.stale ? 'warning' : 'error'](error.message, 'GVU');
-    } finally {
-      setBusy(false);
-      await refresh();
-    }
-  };
-
   const clearId = async () => {
     const id = item.id;
     const ok = await confirm({ title: `清除 ${id} 的数据？`, body: `本聊天所有楼层中的 ${id} 数据将被删除，无法恢复。`, confirmLabel: '清除', danger: true });
@@ -377,15 +357,6 @@ export function DataPage() {
       )}
       {item?.blocker && <Banner kind="info">{item.blocker}</Banner>}
       {item && generating && currentMode !== 'view' && <Banner kind="info">{GENERATING_NOTICE}</Banner>}
-      {item?.manual && (
-        <div class="data-manual">
-          <span>已手动修改</span>
-          <span aria-hidden="true">·</span>
-          <button type="button" class="data-link" disabled={busy} onClick={revert}>
-            还原
-          </button>
-        </div>
-      )}
       {item && (
         <div class="data-content">
           {currentMode === 'view' &&

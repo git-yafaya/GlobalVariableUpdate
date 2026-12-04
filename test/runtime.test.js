@@ -934,8 +934,7 @@ test('重演楼层前重新读取世界书：已卸载的 ID 不再写入', asyn
 
 // ── 数据页：修改最新一楼 ──
 
-const MANUAL_MARK = '<analysis>手动修改</analysis>';
-const manualCount = text => text.split(MANUAL_MARK).length - 1;
+const blockCount = text => (text.match(/<GlobalUpdateVariable_aaa>/g) ?? []).length;
 
 /** 最新一楼是 AI 回复，其后是带复制来的数据的用户楼；变量按候选槽位存放。 */
 async function manualSetup(extra = {}) {
@@ -945,16 +944,17 @@ async function manualSetup(extra = {}) {
   return setup({ chat: [origin(), slotted(floor), slotted(copy)] });
 }
 
-test('数据页修改最新一楼：写成正文末尾的手动块，刷新其后用户楼的副本；重算、切换、编辑后仍是修改后的值', async () => {
+test('数据页修改最新一楼：改写本楼更新块的补丁，刷新其后用户楼的副本；重算、切换、编辑后仍是修改后的值', async () => {
   const env = await manualSetup();
   const page = await env.runtime.readDataPage();
   assert.equal(page.floor, 1);
   const [item] = page.items;
-  assert.deepEqual([item.id, item.mounted, item.manual, item.blocker, item.data], ['aaa', true, false, null, { x: 7, 列表: [] }]);
+  assert.deepEqual([item.id, item.mounted, item.blocker, item.data], ['aaa', true, null, { x: 7, 列表: [] }]);
   const saved = env.saved;
   const result = await env.runtime.saveManualEdit('aaa', { x: 42, 列表: ['手动'] }, page.snapshot);
   assert.deepEqual(result, { floor: 1, data: { x: 42, 列表: ['手动'] }, adjusted: false });
-  assert.match(env.chat[1].message, /^回复<GlobalUpdateVariable_aaa>[\s\S]*<analysis>手动修改<\/analysis>[\s\S]*<\/GlobalUpdateVariable_aaa>\n\n<GlobalStatusPlaceHolderImpl_aaa\/>$/);
+  assert.match(env.chat[1].message, /^回复<GlobalUpdateVariable_aaa>[\s\S]*"value":42[\s\S]*<\/GlobalUpdateVariable_aaa>\n\n<GlobalStatusPlaceHolderImpl_aaa\/>$/);
+  assert.equal(blockCount(env.chat[1].message), 1, '改写原有的块，不另加');
   assert.equal(valueOf(env, 1), 42);
   assert.deepEqual(listOf(env, 1), ['手动']);
   assert.equal(valueOf(env, 2), 42, '其后用户楼的副本已刷新');
@@ -965,27 +965,17 @@ test('数据页修改最新一楼：写成正文末尾的手动块，刷新其�
   await env.runtime.replayFloors(0);
   assert.equal(valueOf(env, 1), 42);
   assert.deepEqual(listOf(env, 1), ['手动']);
-  assert.equal((await env.runtime.readDataPage()).items[0].manual, true);
 });
 
-test('数据页再次修改时合并为一块，改回模型结果时删除；还原后回到模型结果', async () => {
+test('数据页再次修改时仍改写同一块；改回原值后数据与修改前相同', async () => {
   const env = await manualSetup();
-  // 先按正文结算一次，补上状态栏占位符
-  await env.emit('MESSAGE_UPDATED', 1);
-  const original = env.chat[1].message;
   await env.runtime.saveManualEdit('aaa', { x: 42, 列表: ['手动'] }, (await env.runtime.readDataPage()).snapshot);
   await env.runtime.saveManualEdit('aaa', { x: 7, 列表: ['手动'] }, (await env.runtime.readDataPage()).snapshot);
-  assert.equal(manualCount(env.chat[1].message), 1);
-  assert.doesNotMatch(env.chat[1].message.split(MANUAL_MARK)[1], /"path":"\/x"/, '与模型结果相同的项不写');
-  assert.equal(valueOf(env, 1), 7);
+  assert.equal(blockCount(env.chat[1].message), 1);
+  assert.deepEqual([valueOf(env, 1), listOf(env, 1)], [7, ['手动']]);
   await env.runtime.saveManualEdit('aaa', { x: 7, 列表: [] }, (await env.runtime.readDataPage()).snapshot);
-  assert.equal(env.chat[1].message, original, '差异为空时删除手动块');
-
-  await env.runtime.saveManualEdit('aaa', { x: 99, 列表: [] }, (await env.runtime.readDataPage()).snapshot);
-  assert.deepEqual(await env.runtime.revertManualEdit('aaa', (await env.runtime.readDataPage()).snapshot), { floor: 1 });
-  assert.equal(env.chat[1].message, original);
-  assert.equal(valueOf(env, 1), 7);
-  assert.equal(valueOf(env, 2), 7, '还原后副本同步');
+  assert.equal(blockCount(env.chat[1].message), 1);
+  assert.deepEqual([valueOf(env, 1), listOf(env, 1), valueOf(env, 2)], [7, [], 7]);
 });
 
 test('数据页修改：生成中、快照过时、正在编辑、校验不通过时拒绝，正文和变量都不变', async () => {
@@ -1004,11 +994,10 @@ test('数据页修改：生成中、快照过时、正在编辑、校验不通�
   assert.deepEqual(env.chat, before);
   env.chat[1].message += '用户改了正文';
   await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 1, 列表: [] }, page.snapshot), error => error.stale === true && /回复已变化/.test(error.message));
-  await assert.rejects(env.runtime.revertManualEdit('aaa', page.snapshot), error => error.stale === true);
   assert.equal(valueOf(env, 1), 7);
 });
 
-test('数据页修改后续写：手动块先生效，模型的新块后生效', async () => {
+test('数据页修改后续写：改写过的块先生效，模型的新块后生效', async () => {
   const env = await manualSetup();
   env.chat.pop();
   await env.runtime.saveManualEdit('aaa', { x: 42, 列表: ['手动'] }, (await env.runtime.readDataPage()).snapshot);

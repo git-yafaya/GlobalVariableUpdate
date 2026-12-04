@@ -9,6 +9,16 @@ GlobalVarUpdate（简称 GVU）是一个酒馆助手脚本（下称“基座”�
 
 本 skill 是[作者协议](../../../docs/作者协议.md)的工作版。按下面的流程编写，写具体条目时查 `references/`；只有遇到这里没有覆盖的细节，才去读协议原文。在仓库之外使用时，协议见 <https://github.com/git-yafaya/GlobalVariableUpdate/blob/main/docs/作者协议.md>。
 
+| 文件 | 何时查 |
+| --- | --- |
+| [references/example.md](references/example.md) | 要一套可照抄的完整世界书，或要看 MVU 改造前后的对照 |
+| [references/recipes.md](references/recipes.md) | 做人物关系、时间与场景、物品与货币、任务、角色状态这类常见世界书 |
+| [references/syntax.md](references/syntax.md) | 写 ID、结构、初始变量、更新块 |
+| [references/rules.md](references/rules.md) | 写条例 |
+| [references/regex-and-statusbar.md](references/regex-and-statusbar.md) | 配隐藏正则和状态栏 |
+| [references/advanced.md](references/advanced.md) | 与角色卡的 MVU 共存、用 EJS 按数据加载内容、只在局部场景生效的世界书 |
+| [references/testing.md](references/testing.md) | 试跑与排错 |
+
 ## 先认清与 MVU 的差别
 
 模型和作者大多带着 MVU 的习惯来写，下表中的差别是出错的主要来源，动笔前先对照一遍：
@@ -46,7 +56,7 @@ ID 是数据的根名，由作者决定，基座不分配也不改名。只用�
 
 ### 3. 先列字段表，再写条目
 
-结构、初始变量、条例、状态栏都从同一份字段设计派生，先用一张表定下来，改动时也先改表再同步各条目：
+结构、初始变量、条例、状态栏都从同一份字段设计派生，先用一张表定下来，改动时也先改表再同步各条目。常见类型先从 [references/recipes.md](references/recipes.md) 挑最接近的方案再增删：
 
 | 路径 | 类型与范围 | 初始值及依据 | 谁读 | 何时变化 / 何时不变 | 写法要点 |
 | --- | --- | --- | --- | --- | --- |
@@ -69,7 +79,7 @@ ID 是数据的根名，由作者决定，基座不分配也不改名。只用�
 
 ### 5. 写条例条目
 
-条例要让模型知道当前数据、更新块格式和每个字段的维护边界，并要求模型每轮都输出更新块、先写 `<analysis>` 再写指令。不分析时，模型容易漏更新、重复结算、写错路径或越界，基座又不检查有没有分析，所以分析要求必须写进条例。字段较多时，按频率拆成常驻的日常条例和关键词触发的按需条例，按主题分组写边界，新成员建档一次写全。模板、分析要求、字段边界和组织方式、防跑偏句见 [references/rules.md](references/rules.md)。
+条例要让模型知道当前数据、更新块格式和每个字段的维护边界，并要求模型每轮都输出更新块、先写 `<analysis>` 再写指令。不分析时，模型容易漏更新、重复结算、写错路径或越界，基座又不检查有没有分析，所以分析要求必须写进条例。字段较多时，按频率拆成常驻的日常条例和关键词触发的按需条例，按主题分组写边界，新成员建档一次写全。模板、分析要求、字段边界和组织方式、防跑偏句见 [references/rules.md](references/rules.md)。只在战斗、商店等局部场景生效的世界书，条例改用关键词触发，完整配置见 [references/advanced.md](references/advanced.md) 第三部分。
 
 ### 6. 配正则
 
@@ -85,7 +95,7 @@ ID 是数据的根名，由作者决定，基座不分配也不改名。只用�
 
 ## 从 MVU 改造
 
-把角色卡中的 MVU 变量改成 GVU 全局世界书时，按下表翻译 zod 结构：
+把角色卡中的 MVU 变量改成 GVU 全局世界书时，按下表翻译 zod 结构。改造前后的完整对照见 [references/example.md](references/example.md) 第二部分。
 
 | zod 写法 | GVU 写法 |
 | --- | --- |
@@ -108,6 +118,7 @@ ID 是数据的根名，由作者决定，基座不分配也不改名。只用�
 2. 条例中把 `<UpdateVariable>` / `<JSONPatch>` 换成本 ID 的标签，路径改为从本 ID 的根开始，删掉 `_.set` 的用法（`delta`、`insert` 仍能识别，但建议改为四种标准操作），当前数据改用 `{{format_message_variable::ID}}`。条目标题中的 `[mvu_update]` 一并改掉：角色卡的 MVU 采用额外模型解析时，会从主回复的请求中删去全局世界书里标题含它的条目。
 3. 状态栏改为匹配 `<GlobalStatusPlaceHolderImpl_ID/>`，并从 `getVariables(...)['ID']` 读数据。
 4. `registerMvuSchema`、`Mvu` 事件等脚本写法都不能用：基座不执行世界书中的任何代码。
+5. 改造后仍与带 MVU 的角色卡一起使用时，按 [references/advanced.md](references/advanced.md) 第一部分处理共存，角色卡已经记录的状态不要再记一份。
 
 ## 交付给用户的格式
 
@@ -116,15 +127,15 @@ ID 是数据的根名，由作者决定，基座不分配也不改名。只用�
 ## 自检清单
 
 - [ ] ID 合规且不是保留名；所有条目标题、更新块标签、正则中的 ID 一致
-- [ ] `[GSchema_ID]`、`[GInitVar_ID]` 条目已关闭，标题含标记；所有条目标题不含 `[mvu_update]`
+- [ ] `[GSchema_ID]`、`[GInitVar_ID]` 条目已关闭，标题含标记；所有条目标题不含 `[mvu_update]` 或 `[mvu_plot]`
 - [ ] 结构 JSON 合法：英文双引号、无末尾逗号、无注释；范围写全上下限
 - [ ] 初始变量中的路径都已在结构中声明，值的类型相符
 - [ ] 条例用 `{{format_message_variable::ID}}` 列出当前数据，写明格式规则、示例块和逐字段的维护边界；路径从根开始且不含 ID
 - [ ] 条例要求每轮都输出更新块，先写 `<analysis>` 再写 `<GVUJSONPatch>`，无变化时补丁写 `[]`；分析中的变化与指令一一对应
 - [ ] 合理初值不是空值、下限或枚举第一项的动态枝字段，条例已要求 `add` 时写全
-- [ ] 需与角色卡 MVU 共存时，条例已写明两种更新块各自独立输出、不嵌套；禁令限定在本块内，没有写成禁止输出 `<JSONPatch>` 的全局禁令
+- [ ] 需与角色卡 MVU 共存时，条例已写明两种更新块各自独立输出、不嵌套；禁令限定在本块内，没有写成禁止输出 `<JSONPatch>` 的全局禁令；没有重复记录角色卡已有的状态
 - [ ] 隐藏正则两个“仅影响”都已勾选，最小深度为 `0`，只匹配本 ID
 - [ ] 配了状态栏时，两条正则都只匹配本 ID 的占位符，替换成状态栏的那条包在 ```` ```html ```` 代码块中
 - [ ] 已在测试聊天中试跑一轮：无加载报错，更新块已隐藏，控制台没有意外的撤销警告
 
-完整的最小示例（ID 为 `demo_rel`，含四个条目与正则，可直接照抄）见作者协议第十七节。
+完整的最小示例（ID 为 `demo_rel`，含结构、初始变量、条例、隐藏正则和状态栏，可直接照抄）见 [references/example.md](references/example.md) 第一部分。

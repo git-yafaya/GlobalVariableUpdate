@@ -215,7 +215,7 @@ async function scanWorldbooks() {
 }
 
 /** 聊天中最后一个楼层号；空聊天为 -1。不用酒馆助手的末楼函数：它会跳过正在生成的候选。 */
-function lastMessageId() {
+export function lastMessageId() {
   return tavernContext().chat.length - 1;
 }
 

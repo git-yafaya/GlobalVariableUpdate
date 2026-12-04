@@ -11,6 +11,7 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "fast-json-patch": "3.1.1"
+    "fast-json-patch": "3.1.1",
+    "preact": "11.2.0"
   }
 }

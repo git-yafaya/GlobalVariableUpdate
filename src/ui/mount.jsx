@@ -1,0 +1,130 @@
+// 把面板挂到酒馆页面上：在主页面 body 里放一个宿主元素，面板渲染进它的 Shadow DOM，酒馆和其他扩展的样式进不来。
+// 这里还负责键盘（Esc 分层关闭、Tab 不离开面板）、焦点归还和拖放拦截。
+import { render } from 'preact';
+import { hostDocument, hostWindow } from '../host.js';
+import { Panel } from './panel.jsx';
+import { PANEL_CSS } from './style.js';
+
+const HOST_ID = 'gvu-panel-host';
+// 与旧面板相同，盖在酒馆界面之上；酒馆的确认框是 <dialog>，在顶层显示，仍在面板之上
+const HOST_Z_INDEX = 9999;
+const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** @type {{close: () => void, navigate: (page: string, params?: object) => void, teardown: () => void} | null} */
+let current = null;
+
+const isInHostDialog = event => event.composedPath().some(node => node.tagName === 'DIALOG');
+
+/**
+ * 打开面板；已打开时跳到指定页。
+ * @param {{page?: string, params?: object}} [initial]
+ */
+export function openPanel(initial = {}) {
+  if (current) {
+    if (initial.page) current.navigate(initial.page, initial.params);
+    return;
+  }
+  hostDocument.getElementById(HOST_ID)?.remove();
+  const host = hostDocument.createElement('div');
+  host.id = HOST_ID;
+  host.style.cssText = `position: fixed; inset: 0; z-index: ${HOST_Z_INDEX};`;
+  const root = host.attachShadow({ mode: 'open' });
+  const style = hostDocument.createElement('style');
+  style.textContent = PANEL_CSS;
+  root.append(style);
+  hostDocument.body.append(host);
+
+  const previousFocus = hostDocument.activeElement;
+  /** 打开的浮层（下拉、菜单、确认框），Esc 先关最上层 */
+  const layers = [];
+  const pushLayer = onEscape => {
+    const entry = { onEscape };
+    layers.push(entry);
+    return () => {
+      const index = layers.indexOf(entry);
+      if (index >= 0) layers.splice(index, 1);
+    };
+  };
+  const panelElement = () => root.querySelector('.panel');
+  /** Tab 循环的范围：有确认框或底部菜单时只在它里面 */
+  const trapScope = () => [...root.querySelectorAll('.dialog, .sheet')].at(-1) ?? panelElement();
+
+  const onKeyDown = event => {
+    // 酒馆自己的弹窗在面板之上，按键交给它
+    if (isInHostDialog(event)) return;
+    if (event.key === 'Tab') trapTab(event);
+    if (event.key !== 'Escape' || event.isComposing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const top = layers.at(-1);
+    if (top) top.onEscape();
+    // 先离开输入框，再按一次才关闭：误按 Esc 不会丢掉已填内容
+    else if (root.activeElement?.matches?.('input, textarea')) panelElement()?.focus();
+    else api.close();
+  };
+  const trapTab = event => {
+    const scope = trapScope();
+    if (!scope) return;
+    const items = [...scope.querySelectorAll(FOCUSABLE)].filter(element => element.getClientRects().length > 0);
+    const active = root.activeElement;
+    if (items.length === 0) {
+      event.preventDefault();
+      scope.focus();
+      return;
+    }
+    const outside = !active || !scope.contains(active) || active === scope;
+    if (event.shiftKey && (outside || active === items[0])) {
+      event.preventDefault();
+      items.at(-1).focus();
+    } else if (!event.shiftKey && (outside || active === items.at(-1))) {
+      event.preventDefault();
+      items[0].focus();
+    }
+  };
+  // 面板是模态的：焦点跑到面板外（点了背后的页面、其他脚本抢焦点）时拉回来
+  const onFocusIn = event => {
+    if (!event.composedPath().includes(host) && !isInHostDialog(event)) (trapScope() ?? panelElement())?.focus();
+  };
+  // 酒馆在 body 上监听拖放，把拖入的文件当作角色卡导入：拖到面板任何位置都不能传上去
+  const blockDrop = event => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  hostDocument.addEventListener('keydown', onKeyDown, true);
+  hostDocument.addEventListener('focusin', onFocusIn, true);
+  host.addEventListener('dragover', blockDrop);
+  host.addEventListener('drop', blockDrop);
+
+  const api = {
+    close: () => {},
+    navigate: () => {},
+    teardown: () => {
+      hostDocument.removeEventListener('keydown', onKeyDown, true);
+      hostDocument.removeEventListener('focusin', onFocusIn, true);
+      render(null, root);
+      host.remove();
+      current = null;
+      if (previousFocus instanceof hostWindow.HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    },
+  };
+  current = api;
+  render(
+    <Panel
+      initial={initial}
+      root={root}
+      layers={{ push: pushLayer }}
+      onClosed={() => api.teardown()}
+      expose={({ close, navigate }) => {
+        api.close = close;
+        api.navigate = navigate;
+      }}
+    />,
+    root,
+  );
+  hostWindow.requestAnimationFrame(() => panelElement()?.focus());
+}
+
+/** 立即移除面板（脚本重载时）：不播动画，不询问未保存的修改。 */
+export function destroyPanel() {
+  current?.teardown();
+}

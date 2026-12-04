@@ -22,7 +22,7 @@ ${themeRules}
 .gvu {
   all: initial;
   display: block;
-  position: fixed; inset: 0;
+  position: absolute; inset: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   font-size: 14px; line-height: 1.5; color: var(--fg);
   -webkit-font-smoothing: antialiased;

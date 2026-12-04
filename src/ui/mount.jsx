@@ -27,7 +27,8 @@ export function openPanel(initial = {}) {
   hostDocument.getElementById(HOST_ID)?.remove();
   const host = hostDocument.createElement('div');
   host.id = HOST_ID;
-  host.style.cssText = `position: fixed; inset: 0; z-index: ${HOST_Z_INDEX};`;
+  // 不用 inset: 0：酒馆或扩展给 <html> 加了 transform 时，fixed 元素以高度为 0 的 <html> 为参照，面板会被压扁到页面顶端
+  host.style.cssText = `position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: ${HOST_Z_INDEX};`;
   const root = host.attachShadow({ mode: 'open' });
   const style = hostDocument.createElement('style');
   style.textContent = PANEL_CSS;

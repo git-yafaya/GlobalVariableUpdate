@@ -5852,7 +5852,7 @@ ${themeRules}
 .gvu {
   all: initial;
   display: block;
-  position: fixed; inset: 0;
+  position: absolute; inset: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   font-size: 14px; line-height: 1.5; color: var(--fg);
   -webkit-font-smoothing: antialiased;
@@ -6095,7 +6095,7 @@ function openPanel(initial = {}) {
   hostDocument.getElementById(HOST_ID)?.remove();
   const host = hostDocument.createElement("div");
   host.id = HOST_ID;
-  host.style.cssText = `position: fixed; inset: 0; z-index: ${HOST_Z_INDEX};`;
+  host.style.cssText = `position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: ${HOST_Z_INDEX};`;
   const root = host.attachShadow({ mode: "open" });
   const style = hostDocument.createElement("style");
   style.textContent = PANEL_CSS;

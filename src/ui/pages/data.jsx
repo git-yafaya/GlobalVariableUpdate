@@ -1,6 +1,7 @@
 // 数据页：查看当前聊天各 ID 的数据，修改最新一楼（改写该楼正文中更新块的补丁再重算），以及对标 MVU 的维护操作。
 // 电脑端：侧栏列出各 ID，底栏列出修改差异；手机端：顶部 ID 下拉，卡片，底栏全宽保存。
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { logWarn } from '../../debug-log.js';
 import { hostWindow, notifier } from '../../host.js';
 import { clearStoredIds, isGenerating, readDataPage, readJsonOrYaml, retryClearSave, saveManualEdit } from '../../runtime.js';
 import { diffData } from '../../core.js';
@@ -84,6 +85,9 @@ function SourceEditor({ text, onInput, error, disabled }) {
   );
 }
 
+/** 侧栏里 ID 列表的各项；外壳在变量页之外也用它显示 ID。 */
+export const idNavItems = items => items.map(entry => ({ key: entry.id, label: entry.id, meta: entry.mounted ? undefined : '未挂载' }));
+
 export function DataPage() {
   const { layout, params, confirm, ask, navigate, setLeaveGuard, setSubNav } = usePanel();
   const [load, setLoad] = useState({ status: 'loading' });
@@ -123,7 +127,7 @@ export function DataPage() {
     try {
       setLoad({ status: 'ready', page: await readDataPage() });
     } catch (error) {
-      console.warn('[GVU] 读取数据失败', error);
+      logWarn('读取数据失败', error);
       setLoad({ status: 'error', message: error.message });
     }
   };
@@ -173,7 +177,7 @@ export function DataPage() {
       setSubNav(null);
       return;
     }
-    setSubNav({ items: items.map(entry => ({ key: entry.id, label: entry.id, meta: entry.mounted ? undefined : '未挂载' })), current: item.id, onSelect: select });
+    setSubNav({ items: idNavItems(items), current: item.id, onSelect: select });
   }, [layout, page, item?.id]);
 
   /** 执行一项会改数据的操作：先问未保存的修改，完成后重新读取。错误以提示告知。 */
@@ -203,7 +207,7 @@ export function DataPage() {
         notifier?.warning(error.message, 'GVU');
         await refresh();
       } else {
-        console.warn('[GVU] 保存修改失败', error);
+        logWarn('保存修改失败', error);
         setSaveError(error.message);
         notifier?.error(error.message, 'GVU');
       }

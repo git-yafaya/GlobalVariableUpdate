@@ -1,4 +1,5 @@
 // GVU 包的导入、导出与正则读写：读取包文件、正则位置、导入预览与计划、写入与服务器核对、导入记录、新建包。不涉及界面。
+import { logWarn } from './debug-log.js';
 import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKey, validatePackage } from './package.js';
 import { hostDocument as parentDocument, hostWindow as parentWindow, tavern as st } from './host.js';
 
@@ -327,7 +328,7 @@ async function writeBook(plan, book) {
       await postJson('/api/worldinfo/edit', { name: book.名称, data: book.内容 });
     } catch (error) {
       // 回执丢失时服务器可能已经写入，交给下面的读回判断
-      console.warn('[GVU] 写入世界书的请求失败', error);
+      logWarn('写入世界书的请求失败', error);
     }
   }
   let saved = null;
@@ -488,7 +489,7 @@ async function refreshRegexView(plan, location) {
   try {
     await st().reloadCurrentChat();
   } catch (error) {
-    console.warn('[GVU] 导入正则后重新载入聊天失败', error);
+    logWarn('导入正则后重新载入聊天失败', error);
     plan.notices.add('正则未出现，请刷新页面');
     return;
   }
@@ -599,7 +600,7 @@ async function existingRegexIds(location) {
   try {
     return new Set((await loadRegexes(location)).map(script => script.id));
   } catch (error) {
-    console.warn('[GVU] 读取导入记录的正则位置失败', error);
+    logWarn('读取导入记录的正则位置失败', error);
     return null;
   }
 }
@@ -630,7 +631,7 @@ export async function loadInstalled() {
   const bookNames = await serverWorldNames().then(
     names => new Set(names),
     error => {
-      console.warn('[GVU] 读取世界书名单失败', error);
+      logWarn('读取世界书名单失败', error);
       return null;
     },
   );

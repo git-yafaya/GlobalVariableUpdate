@@ -1,5 +1,6 @@
 // 面板样式：放进 Shadow DOM，酒馆的全局样式进不来。主题色由 themes.js 生成为 CSS 变量，其余尺寸、圆角、动效在这里统一。
 import { DATA_PAGE_CSS } from './pages/data-style.js';
+import { DEBUG_PAGE_CSS } from './pages/debug-style.js';
 import { PACKAGE_PAGE_CSS } from './pages/package-style.js';
 import { THEMES } from './themes.js';
 
@@ -77,6 +78,8 @@ ${themeRules}
 .nav-item .meta { margin-left: auto; color: var(--faint); font-size: 0.82em; font-weight: 400; }
 /* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
 /* 两个类名：要压过 .gvu button 的 margin: 0 */
+/* 变量下的 ID 列表：最多显示约 6 个，多了在列表内滚动 */
+.nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .nav-item.nav-sub { height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
 .nav-sub::before { content: ""; position: absolute; left: -9px; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
 .nav-sub span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -246,6 +249,7 @@ ${themeRules}
 /* 各页自己的样式 */
 ${DATA_PAGE_CSS}
 ${PACKAGE_PAGE_CSS}
+${DEBUG_PAGE_CSS}
 
 /* 系统开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {

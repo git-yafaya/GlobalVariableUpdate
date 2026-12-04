@@ -73,6 +73,18 @@ function ScriptButtons() {
   );
 }
 
+/** 打开后，侧栏和页签在“GVU 包”之后多一个“调试”页。 */
+function DebugSwitch() {
+  const { debug, setDebug } = usePanel();
+  return (
+    <Group>
+      <Row label="显示调试页">
+        <Switch label="显示调试页" checked={debug} onChange={setDebug} />
+      </Row>
+    </Group>
+  );
+}
+
 export function SettingsPage() {
   const [display, setDisplay] = useState(isDataDisplayOn);
   return (
@@ -96,6 +108,9 @@ export function SettingsPage() {
       </Section>
       <Section title="输入框上方的按钮">
         <ScriptButtons />
+      </Section>
+      <Section title="调试">
+        <DebugSwitch />
       </Section>
       <Section title="关于">
         <Group>

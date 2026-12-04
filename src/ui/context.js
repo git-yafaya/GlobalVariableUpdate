@@ -18,6 +18,8 @@ import { useContext } from 'preact/hooks';
  * @property {string} theme 实际使用的主题 ID
  * @property {string} themePref 用户的选择：auto 或主题 ID
  * @property {(pref: string) => void} setThemePref
+ * @property {boolean} debug 是否显示调试页
+ * @property {(on: boolean) => void} setDebug
  */
 
 export const PanelContext = createContext(/** @type {PanelApi | null} */ (null));

@@ -1,4 +1,5 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
+import { logError, logWarn } from './debug-log.js';
 import {
   PROTOCOL_VERSION,
   REGISTRY_KEY,
@@ -13,6 +14,7 @@ import {
   stripStatusPlaceholders,
   withStatusPlaceholders,
   renderData,
+  applyPatch,
   settleBlocks,
   withEditedPatch,
 } from './core.js';
@@ -101,7 +103,7 @@ const MAX_REJECTION_LINES = 3;
 /** 被撤销的指令合并成一条提示：同一楼的同一条只提示一次，重演多个楼层时也只弹一次。 */
 function reportRejections(id, messageId, rejected) {
   for (const { operation, reason } of rejected) {
-    console.warn(`[GVU] ${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
+    logWarn(`${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
     const path = typeof operation?.path === 'string' ? ` ${operation.path}` : '';
     const line = `${id} 第 ${messageId} 楼${path}：${reason}`;
     const key = `${currentChatKey()}\n${line}`;
@@ -125,7 +127,7 @@ function report(problems) {
     if (state.reported.has(problem)) continue;
     state.reported.add(problem);
     notifier?.warning(problem, 'GVU');
-    console.warn('[GVU]', problem);
+    logWarn(problem);
   }
 }
 
@@ -340,7 +342,7 @@ function placeStatusPlaceholders(messageId) {
   const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
   setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' }).catch(error => {
-    console.error(`[GVU] 第 ${messageId} 楼补充状态栏占位符失败`, error);
+    logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
     notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, 'GVU');
   });
 }
@@ -695,7 +697,7 @@ async function readMentionedIds() {
       for (const entry of await getWorldbook(name)) note(entry.name);
     } catch (error) {
       failed.push(name);
-      console.warn(`[GVU] 读取世界书“${name}”失败`, error);
+      logWarn(`读取世界书“${name}”失败`, error);
     }
   }
   return { names, mentioned, failed };
@@ -754,7 +756,7 @@ async function saveClearedChat(chatKey, locator, ids) {
       lastError = error;
     }
   }
-  if (lastError) console.warn('[GVU] 清除后保存聊天失败', lastError);
+  if (lastError) logWarn('清除后保存聊天失败', lastError);
   return false;
 }
 
@@ -959,6 +961,31 @@ export async function readDataPage() {
   });
 }
 
+/**
+ * 调试页的内容：已挂载的 ID 及其世界书、本次载入以来报告过的结构问题，以及最新 AI 楼各更新块的结算情况（逐块列出执行的条数和被撤销的指令）。
+ * @returns {{chat: false} | {chat: true, ready: boolean, floor: number, ids: {id: string, worldbook: string}[], problems: string[],
+ *   blocks: {id: string, error: string | null, applied: number, rejected: {path: string | null, reason: string}[]}[]}}
+ */
+export function readDebugInfo() {
+  const chatKey = currentChatKey();
+  if (!chatKey) return { chat: false };
+  return withFloorCache(() => {
+    const ready = state.declsChat === chatKey;
+    const floor = latestAssistantFloor();
+    const dataById = new Map();
+    const blocks = (floor >= 0 ? blocksIn(isAssistantFloor(floor).message) : []).map(block => {
+      const decl = ready ? state.decls.get(block.id) : undefined;
+      if (block.error || !decl) return { id: block.id, error: block.error ?? '当前聊天没有挂载这个 ID', applied: 0, rejected: [] };
+      const result = applyPatch(decl.schema, dataById.get(block.id) ?? parentBase(decl, floor), block.operations);
+      dataById.set(block.id, result.data);
+      const rejected = result.rejected.map(({ operation, reason }) => ({ path: typeof operation?.path === 'string' ? operation.path : null, reason }));
+      return { id: block.id, error: null, applied: result.applied.length, rejected };
+    });
+    const ids = ready ? [...state.decls.values()].map(decl => ({ id: decl.id, worldbook: decl.worldbook })) : [];
+    return { chat: true, ready, floor, ids, problems: [...state.reported], blocks };
+  });
+}
+
 /** 该楼是否正在酒馆的编辑框里编辑：编辑框“完成”时会用框内旧文本整条覆盖正文（SillyTavern 8172dcd public/script.js:8212 建立 #curEditTextarea）。 */
 const isEditingFloor = floor => $(`#chat .mes[mesid="${floor}"] #curEditTextarea`).length > 0;
 
@@ -1084,7 +1111,7 @@ export function guarded(name, handler) {
     try {
       await handler(...args);
     } catch (error) {
-      console.error(`[GVU] ${name}失败`, error);
+      logError(`${name}失败`, error);
       notifier?.error(`${name}失败：${error.message}`, 'GVU');
     }
   };

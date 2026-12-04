@@ -1,4 +1,5 @@
 // 面板的公共组件：按钮、开关、分段、下拉、菜单、提示条、空状态、分组卡片。页面只用这些拼界面，样式见 style.js。
+import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { hostWindow } from '../host.js';
 import { usePanel } from './context.js';
@@ -39,7 +40,7 @@ export function Switch({ checked, onChange, label, disabled = false }) {
 }
 
 /** 让子元素的位置在首次显示后再带过渡：首次显示不播动画。 */
-function useReadyAfterFirstPaint(trigger) {
+export function useReadyAfterFirstPaint(trigger) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || !trigger) return undefined;
@@ -115,14 +116,18 @@ export function Segmented({ options, value, onChange, label, size = '', tabs = f
   );
 }
 
-/** 浮层打开期间：Esc 先关它，点到浮层外面也关。 */
-export function usePopover(open, rootRef, close) {
+/**
+ * 浮层打开期间：Esc 先关它，点到浮层外面也关。
+ * @param {object | object[]} insideRefs 算作浮层内部的元素；渲染到别处的底部菜单要一并传入
+ */
+export function usePopover(open, insideRefs, close) {
   const { pushLayer, root } = usePanel();
   useEffect(() => {
     if (!open) return undefined;
     const pop = pushLayer(close);
     const onPointerDown = event => {
-      if (!event.composedPath().includes(rootRef.current)) close();
+      const path = event.composedPath();
+      if (![insideRefs].flat().some(ref => ref.current && path.includes(ref.current))) close();
     };
     root.addEventListener('pointerdown', onPointerDown, true);
     return () => {
@@ -222,15 +227,17 @@ export function Dropdown({ value, options, onChange, label, placeholder = '请�
  * @param {{label: string, icon?: string, title?: string, items: ({label: string, icon?: string, onSelect: () => void, danger?: boolean, disabled?: boolean, hint?: string} | '-')[]}} props
  */
 export function Menu({ label, icon = 'more', title, items, align = 'right' }) {
-  const { layout } = usePanel();
+  const panel = usePanel();
+  const { layout } = panel;
   const [open, setOpen] = useState(false);
   const root = useRef(null);
+  const sheet = useRef(null);
   const button = useRef(null);
   const close = () => {
     setOpen(false);
     button.current?.focus();
   };
-  usePopover(open, root, close);
+  usePopover(open, [root, sheet], close);
   const actions = items.filter(item => item !== '-' && !item.disabled);
   const pick = item => {
     close();
@@ -279,14 +286,18 @@ export function Menu({ label, icon = 'more', title, items, align = 'right' }) {
           {list}
         </div>
       )}
-      {open && layout === 'phone' && (
-        <div class="sheet-bg" onClick={event => event.target === event.currentTarget && close()}>
-          <div class="sheet" role="menu" aria-label={label}>
-            {title && <div class="sheet-title">{title}</div>}
-            {list}
-          </div>
-        </div>
-      )}
+      {/* 底部菜单铺满整个面板，渲染到面板根上：留在按钮旁会被按钮所在的小容器框住 */}
+      {open &&
+        layout === 'phone' &&
+        createPortal(
+          <div class="sheet-bg" onClick={event => event.target === event.currentTarget && close()}>
+            <div ref={sheet} class="sheet" role="menu" aria-label={label}>
+              {title && <div class="sheet-title">{title}</div>}
+              {list}
+            </div>
+          </div>,
+          panel.root.querySelector('.gvu'),
+        )}
     </div>
   );
 }

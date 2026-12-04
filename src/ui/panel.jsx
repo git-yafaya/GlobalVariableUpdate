@@ -1,14 +1,17 @@
 // 面板外壳：电脑端是“侧栏 + 主区”的控制台，手机端是顶部页签 + 卡片的纸页。负责页面切换、主题、确认框和关闭流程；各页内容在 pages/ 下。
 import { Fragment } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { logWarn } from '../debug-log.js';
 import { hostWindow, reducedMotion } from '../host.js';
 import { PanelContext, usePanel } from './context.js';
 import { Icon } from './icons.jsx';
-import { IconButton, Segmented, cx, useSlidingPill } from './kit.jsx';
-import { DataPage } from './pages/data.jsx';
+import { readDataPage } from '../runtime.js';
+import { IconButton, Segmented, cx, useReadyAfterFirstPaint, useSlidingPill } from './kit.jsx';
+import { DataPage, idNavItems } from './pages/data.jsx';
+import { DebugPage } from './pages/debug.jsx';
 import { PackagePage } from './pages/package.jsx';
 import { SettingsPage } from './pages/settings.jsx';
-import { PREF_PAGE, PREF_THEME, readPref, resolveTheme, writePref } from './prefs.js';
+import { PREF_DEBUG, PREF_PAGE, PREF_THEME, readPref, resolveTheme, writePref } from './prefs.js';
 
 export const PANEL_TITLE = 'GlobalVarUpdate';
 export const PANEL_CLOSE_MS = 200;
@@ -17,9 +20,12 @@ const PHONE_QUERY = '(max-width: 720px)';
 const PAGES = [
   { id: 'data', label: '变量', icon: 'db', Component: DataPage },
   { id: 'package', label: 'GVU 包', icon: 'box', Component: PackagePage },
+  // 设置里打开调试后才显示
+  { id: 'debug', label: '调试', icon: 'bug', Component: DebugPage },
   { id: 'settings', label: '设置', icon: 'gear', Component: SettingsPage },
 ];
-const pageOf = id => PAGES.find(page => page.id === id) ?? PAGES[0];
+const pagesFor = debug => PAGES.filter(page => debug || page.id !== 'debug');
+const pageOf = (pages, id) => pages.find(page => page.id === id) ?? pages[0];
 
 function useMedia(query) {
   const media = useMemo(() => hostWindow.matchMedia(query), [query]);
@@ -87,53 +93,66 @@ export function Page({ crumb, badge, onBack, backDisabled = false, actions, foot
   );
 }
 
-/** 电脑端侧栏：页面与当前页的子项（如各个 ID），选中背景滑动。 */
-function SideNav({ page, subNav, navigate }) {
+/**
+ * 变量下的各个 ID：常驻在侧栏里，切到别的页也不收起，下面一级项的位置就不会跳；超过约 6 个时在列表内滚动。
+ * 列表自带一条选中背景：ID 之间切换时在列表内滑动，随列表一起滚动。
+ */
+function IdNav({ nav, active, onPick }) {
   const ref = useRef(null);
-  const subKey = subNav?.current;
-  const pill = useSlidingPill(ref, '[data-on="true"]', [page, subKey, subNav?.items.map(item => item.key).join('\n')]);
-  const [ready, setReady] = useState(false);
+  const current = active ? nav.current : null;
+  const pill = useSlidingPill(ref, '[data-on="true"]', [current, nav.items.map(item => item.key).join('\n')]);
   useEffect(() => {
-    if (ready || !pill) return undefined;
-    const frame = hostWindow.requestAnimationFrame(() => setReady(true));
-    return () => hostWindow.cancelAnimationFrame(frame);
-  }, [pill, ready]);
+    ref.current?.querySelector('[data-on="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [current]);
+  return (
+    <div class="nav-subs" ref={ref}>
+      {pill && <span class="nav-pill" style={{ width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` }} />}
+      {nav.items.map(sub => (
+        <button
+          type="button"
+          key={sub.key}
+          class="nav-item nav-sub"
+          aria-current={sub.key === current ? 'true' : undefined}
+          data-on={String(sub.key === current)}
+          onClick={() => onPick(sub.key)}
+        >
+          <span>{sub.label}</span>
+          {sub.meta && <span class="meta">{sub.meta}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** 电脑端侧栏：一级页面，变量下常驻各个 ID。一级项之间切换时选中背景滑动。 */
+function SideNav({ pages, page, subNav, navigate }) {
+  const ref = useRef(null);
+  const ids = subNav?.items ?? [];
+  const onId = page === 'data' && ids.some(sub => sub.key === subNav.current);
+  const pill = useSlidingPill(ref, ':scope > [data-on="true"]', [page, onId, pages.length, ids.map(item => item.key).join('\n')]);
+  const ready = useReadyAfterFirstPaint(pill);
+  // 在变量页时交给页面切换（它会先问未保存的修改），在别的页时跳过去并选中
+  const pickId = key => (page === 'data' ? subNav.onSelect(key) : navigate('data', { id: key }));
   return (
     <aside class={cx('side', ready && 'is-ready')}>
       <div class="side-title">{PANEL_TITLE}</div>
       <nav class="nav" ref={ref} aria-label="页面">
         {pill && <span class="nav-pill" style={{ width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` }} />}
-        {PAGES.map(item => {
-          const current = item.id === page;
-          const subs = current && subNav ? subNav.items : [];
-          return (
-            <Fragment key={item.id}>
-              <button
-                type="button"
-                class={cx('nav-item', item.id === 'settings' && 'is-bottom')}
-                aria-current={current ? 'page' : undefined}
-                data-on={String(current && !subs.some(sub => sub.key === subKey))}
-                onClick={() => navigate(item.id)}
-              >
-                <Icon name={item.icon} />
-                {item.label}
-              </button>
-              {subs.map(sub => (
-                <button
-                  type="button"
-                  key={`${item.id}:${sub.key}`}
-                  class="nav-item nav-sub"
-                  aria-current={sub.key === subKey ? 'true' : undefined}
-                  data-on={String(sub.key === subKey)}
-                  onClick={() => subNav.onSelect(sub.key)}
-                >
-                  <span>{sub.label}</span>
-                  {sub.meta && <span class="meta mono">{sub.meta}</span>}
-                </button>
-              ))}
-            </Fragment>
-          );
-        })}
+        {pages.map(item => (
+          <Fragment key={item.id}>
+            <button
+              type="button"
+              class={cx('nav-item', item.id === 'settings' && 'is-bottom')}
+              aria-current={item.id === page ? 'page' : undefined}
+              data-on={String(item.id === page && !(item.id === 'data' && onId))}
+              onClick={() => navigate(item.id)}
+            >
+              <Icon name={item.icon} />
+              {item.label}
+            </button>
+            {item.id === 'data' && ids.length > 0 && <IdNav nav={subNav} active={page === 'data'} onPick={pickId} />}
+          </Fragment>
+        ))}
       </nav>
     </aside>
   );
@@ -201,7 +220,9 @@ function Dialog({ dialog, finish }) {
 export function Panel({ initial, root, layers, onClosed, expose }) {
   const layout = useMedia(PHONE_QUERY) ? 'phone' : 'desk';
   const [open, setOpen] = useState(false);
-  const [route, setRoute] = useState(() => ({ page: pageOf(initial.page ?? readPref(PREF_PAGE, 'data')).id, params: initial.params ?? {} }));
+  const [debug, setDebugState] = useState(() => readPref(PREF_DEBUG, false) === true);
+  const pages = pagesFor(debug);
+  const [route, setRoute] = useState(() => ({ page: pageOf(pages, initial.page ?? readPref(PREF_PAGE, 'data')).id, params: initial.params ?? {} }));
   const [subNav, setSubNav] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [themePref, setThemePrefState] = useState(() => readPref(PREF_THEME, 'auto'));
@@ -216,6 +237,15 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
     return () => hostWindow.cancelAnimationFrame(frame);
   }, []);
 
+  // 侧栏的 ID 列表常驻：从别的页打开面板时也先读一次，变量页载入后再由它更新
+  useEffect(() => {
+    if (layout !== 'desk' || routeRef.current.page === 'data') return;
+    readDataPage().then(
+      page => page.chat && setSubNav(nav => nav ?? { items: idNavItems(page.items), current: null, onSelect: () => {} }),
+      error => logWarn('读取 ID 列表失败', error),
+    );
+  }, [layout]);
+
   const confirm = options => new Promise(resolve => setDialog({ ...options, input: null, resolve }));
   const ask = ({ value = '', type = 'text', label, ...options }) => new Promise(resolve => setDialog({ ...options, input: { value, type, label }, resolve }));
   const finishDialog = result => {
@@ -225,12 +255,11 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
   const mayLeave = async () => (leaveGuard.current ? leaveGuard.current() : true);
 
   const navigate = async (page, params = {}) => {
-    const target = pageOf(page).id;
+    const target = pageOf(pages, page).id;
     const changing = target !== routeRef.current.page;
     if (changing && !(await mayLeave())) return;
     if (changing) {
       leaveGuard.current = null;
-      setSubNav(null);
       writePref(PREF_PAGE, target);
     }
     setRoute({ page: target, params });
@@ -264,9 +293,14 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
       setThemePrefState(pref);
       writePref(PREF_THEME, pref);
     },
+    debug,
+    setDebug: on => {
+      setDebugState(on);
+      writePref(PREF_DEBUG, on);
+    },
   };
 
-  const { Component } = pageOf(route.page);
+  const { Component } = pageOf(pages, route.page);
   const content = <Component key={route.page} />;
   return (
     <PanelContext.Provider value={api}>
@@ -278,7 +312,7 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
           <div class={cx('panel', layout === 'desk' ? 'is-desk' : 'is-phone')} role="dialog" aria-modal="true" aria-label={PANEL_TITLE} tabIndex={-1}>
             {layout === 'desk' ? (
               <>
-                <SideNav page={route.page} subNav={subNav} navigate={navigate} />
+                <SideNav pages={pages} page={route.page} subNav={subNav} navigate={navigate} />
                 <div class="main">{content}</div>
               </>
             ) : (
@@ -287,7 +321,7 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
                   <Segmented
                     tabs
                     label="页面"
-                    options={PAGES.map(item => ({ value: item.id, label: item.label }))}
+                    options={pages.map(item => ({ value: item.id, label: item.label }))}
                     value={route.page}
                     onChange={navigate}
                   />

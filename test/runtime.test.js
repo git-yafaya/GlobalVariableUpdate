@@ -1035,3 +1035,33 @@ test('数据页：还没有 AI 楼层时只读，数据取最近的记录；没�
   env.chatId = null;
   assert.deepEqual(await env.runtime.readDataPage(), { chat: false });
 });
+
+// ── 调试页 ──
+
+test('调试信息：列出已挂载的 ID，逐块给出最新一楼的结算情况；警告进入调试记录', async () => {
+  const text = `回复${set('aaa', 5)}${set('aaa', '文字')}<GlobalUpdateVariable_aaa><GVUJSONPatch>[坏</GVUJSONPatch></GlobalUpdateVariable_aaa>${set('zzz', 1)}`;
+  const env = await setup({ chat: [origin(), settledFloor(text, { x: 5, 列表: [] })] });
+  const info = env.runtime.readDebugInfo();
+  assert.deepEqual(
+    info.ids.map(({ id }) => id),
+    ['aaa'],
+  );
+  assert.deepEqual(
+    info.blocks.map(block => [block.id, block.error === null, block.applied, block.rejected.length]),
+    [
+      ['aaa', true, 1, 0],
+      ['aaa', true, 0, 1],
+      ['aaa', false, 0, 0],
+      ['zzz', false, 0, 0],
+    ],
+  );
+  assert.equal(info.blocks[1].rejected[0].path, '/x');
+  assert.match(info.blocks[3].error, /没有挂载/);
+
+  const { clearDebugLog, debugEntries } = await import('../src/debug-log.js');
+  clearDebugLog();
+  await env.emit('MESSAGE_UPDATED', 1);
+  assert.ok(debugEntries().some(entry => entry.level === 'warn' && /指令被撤销/.test(entry.message)), '被撤销的指令记入调试记录');
+  env.chatId = null;
+  assert.deepEqual(env.runtime.readDebugInfo(), { chat: false });
+});

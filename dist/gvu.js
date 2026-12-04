@@ -5,6 +5,43 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
+// src/debug-log.js
+var MAX_ENTRIES = 200;
+var entries = [];
+var listeners = /* @__PURE__ */ new Set();
+var describe = (detail) => {
+  if (detail === void 0 || detail === null) return null;
+  if (detail instanceof Error) return detail.stack ?? detail.message;
+  if (typeof detail === "string") return detail;
+  try {
+    return JSON.stringify(detail);
+  } catch {
+    return String(detail);
+  }
+};
+function record(level, message, detail) {
+  entries.push({ time: Date.now(), level, message, detail: describe(detail) });
+  if (entries.length > MAX_ENTRIES) entries.shift();
+  for (const listener of listeners) listener();
+}
+function logWarn(message, detail) {
+  console.warn(`[GVU] ${message}`, ...detail === void 0 ? [] : [detail]);
+  record("warn", message, detail);
+}
+function logError(message, detail) {
+  console.error(`[GVU] ${message}`, ...detail === void 0 ? [] : [detail]);
+  record("error", message, detail);
+}
+var debugEntries = () => [...entries];
+function clearDebugLog() {
+  entries.length = 0;
+  for (const listener of listeners) listener();
+}
+function onDebugLog(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 // node_modules/fast-json-patch/index.mjs
 var fast_json_patch_exports = {};
 __export(fast_json_patch_exports, {
@@ -1190,9 +1227,9 @@ var EMPTY_DYNAMIC = /* @__PURE__ */ Symbol("空的动态枝");
 function dataEntries(node, value, prefix = "") {
   if (node.kind === "leaf") return [[prefix, value]];
   if (node.kind === "dynamic") {
-    const entries = Object.entries(value ?? {});
-    if (entries.length === 0) return [[prefix, EMPTY_DYNAMIC]];
-    return entries.flatMap(([key, member]) => dataEntries(node.item, member, `${prefix}/${escapeSegment(key)}`));
+    const entries2 = Object.entries(value ?? {});
+    if (entries2.length === 0) return [[prefix, EMPTY_DYNAMIC]];
+    return entries2.flatMap(([key, member]) => dataEntries(node.item, member, `${prefix}/${escapeSegment(key)}`));
   }
   return Object.entries(node.children).flatMap(([key, child]) => dataEntries(child, value?.[key], `${prefix}/${escapeSegment(key)}`));
 }
@@ -1377,7 +1414,7 @@ var blocksIn = (text) => extractBlocks(text, readJsonOrYaml);
 var MAX_REJECTION_LINES = 3;
 function reportRejections(id, messageId, rejected) {
   for (const { operation, reason } of rejected) {
-    console.warn(`[GVU] ${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
+    logWarn(`${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
     const path = typeof operation?.path === "string" ? ` ${operation.path}` : "";
     const line = `${id} 第 ${messageId} 楼${path}：${reason}`;
     const key = `${currentChatKey()}
@@ -1400,7 +1437,7 @@ function report(problems) {
     if (state.reported.has(problem)) continue;
     state.reported.add(problem);
     notifier?.warning(problem, "GVU");
-    console.warn("[GVU]", problem);
+    logWarn(problem);
   }
 }
 function isGenerating() {
@@ -1435,20 +1472,20 @@ async function scanWorldbooks() {
   const problems = [];
   const failed = [];
   for (const name of activeWorldbookNames()) {
-    let entries;
+    let entries2;
     try {
-      entries = await getWorldbook(name);
+      entries2 = await getWorldbook(name);
     } catch (error) {
       failed.push(name);
       problems.push(`读取世界书“${name}”失败：${error.message}`);
       continue;
     }
     const inits = /* @__PURE__ */ new Map();
-    for (const entry of entries) {
+    for (const entry of entries2) {
       const matched = matchEntryComment(entry.name);
       if (matched?.kind === "init") inits.set(matched.id, [...inits.get(matched.id) ?? [], entry.content]);
     }
-    for (const entry of entries) {
+    for (const entry of entries2) {
       const matched = matchEntryComment(entry.name);
       if (matched?.kind !== "structure") continue;
       mentioned.add(matched.id);
@@ -1499,10 +1536,10 @@ function ownRecord(variables, id) {
 function findParentRecord(id, beforeFloor) {
   let userFloorRecord = null;
   for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
-    const record = ownRecord(readFloorVariables(floor), id);
-    if (!record) continue;
-    if (isAssistantFloor(floor)) return record;
-    userFloorRecord ??= record;
+    const record2 = ownRecord(readFloorVariables(floor), id);
+    if (!record2) continue;
+    if (isAssistantFloor(floor)) return record2;
+    userFloorRecord ??= record2;
   }
   return userFloorRecord;
 }
@@ -1561,7 +1598,7 @@ function placeStatusPlaceholders(messageId) {
   const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
   setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" }).catch((error) => {
-    console.error(`[GVU] 第 ${messageId} 楼补充状态栏占位符失败`, error);
+    logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
     notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, "GVU");
   });
 }
@@ -1827,7 +1864,7 @@ async function readMentionedIds() {
       for (const entry of await getWorldbook(name)) note(entry.name);
     } catch (error) {
       failed.push(name);
-      console.warn(`[GVU] 读取世界书“${name}”失败`, error);
+      logWarn(`读取世界书“${name}”失败`, error);
     }
   }
   return { names, mentioned, failed };
@@ -1875,7 +1912,7 @@ async function saveClearedChat(chatKey, locator, ids) {
       lastError = error;
     }
   }
-  if (lastError) console.warn("[GVU] 清除后保存聊天失败", lastError);
+  if (lastError) logWarn("清除后保存聊天失败", lastError);
   return false;
 }
 async function clearStoredIds(ids, chatKey) {
@@ -1979,8 +2016,8 @@ function latestAssistantFloor() {
   return -1;
 }
 function latestData(decl, floor, blocks) {
-  const record = floor >= 0 ? ownRecord(readFloorVariables(floor), decl.id) : findParentRecord(decl.id, lastMessageId() + 1);
-  if (record) return conformData(decl.schema, record.data, decl.defaultData);
+  const record2 = floor >= 0 ? ownRecord(readFloorVariables(floor), decl.id) : findParentRecord(decl.id, lastMessageId() + 1);
+  if (record2) return conformData(decl.schema, record2.data, decl.defaultData);
   return floor >= 0 ? settleBlocks(decl, parentBase(decl, floor), blocks).data : structuredClone(decl.defaultData);
 }
 async function readDataPage() {
@@ -2021,6 +2058,25 @@ async function readDataPage() {
     }
     const json = Object.fromEntries(items.filter((item) => item.mounted && item.data !== null).map((item) => [item.id, JSON.stringify(item.data)]));
     return { chat: true, ready, floor, blocked, unsaved, items, snapshot: { chatKey, floor, message, swipeId: message?.swipe_id ?? 0, text, json } };
+  });
+}
+function readDebugInfo() {
+  const chatKey = currentChatKey();
+  if (!chatKey) return { chat: false };
+  return withFloorCache(() => {
+    const ready = state.declsChat === chatKey;
+    const floor = latestAssistantFloor();
+    const dataById = /* @__PURE__ */ new Map();
+    const blocks = (floor >= 0 ? blocksIn(isAssistantFloor(floor).message) : []).map((block) => {
+      const decl = ready ? state.decls.get(block.id) : void 0;
+      if (block.error || !decl) return { id: block.id, error: block.error ?? "当前聊天没有挂载这个 ID", applied: 0, rejected: [] };
+      const result = applyPatch2(decl.schema, dataById.get(block.id) ?? parentBase(decl, floor), block.operations);
+      dataById.set(block.id, result.data);
+      const rejected = result.rejected.map(({ operation, reason }) => ({ path: typeof operation?.path === "string" ? operation.path : null, reason }));
+      return { id: block.id, error: null, applied: result.applied.length, rejected };
+    });
+    const ids = ready ? [...state.decls.values()].map((decl) => ({ id: decl.id, worldbook: decl.worldbook })) : [];
+    return { chat: true, ready, floor, ids, problems: [...state.reported], blocks };
   });
 }
 var isEditingFloor = (floor) => $(`#chat .mes[mesid="${floor}"] #curEditTextarea`).length > 0;
@@ -2082,8 +2138,8 @@ function renderDisplay(messageId) {
   const variables = readFloorVariables(messageId);
   const sections = [];
   for (const decl of state.decls.values()) {
-    const record = ownRecord(variables, decl.id);
-    if (record) sections.push([`[${decl.id}]`, ...renderData(decl.schema, record.data)].join("\n"));
+    const record2 = ownRecord(variables, decl.id);
+    if (record2) sections.push([`[${decl.id}]`, ...renderData(decl.schema, record2.data)].join("\n"));
   }
   if (sections.length === 0) return;
   ensureStyle();
@@ -2112,7 +2168,7 @@ function guarded(name, handler) {
     try {
       await handler(...args);
     } catch (error) {
-      console.error(`[GVU] ${name}失败`, error);
+      logError(`${name}失败`, error);
       notifier?.error(`${name}失败：${error.message}`, "GVU");
     }
   };
@@ -2216,7 +2272,7 @@ function runMaintenance(task) {
     try {
       await task(...args);
     } catch (error) {
-      console.warn("[GVU] 维护操作未完成", error);
+      logWarn("维护操作未完成", error);
       notifier2?.error(error.message, "GVU");
     }
   };
@@ -2492,6 +2548,12 @@ function U(n2) {
     return n3.children(t4);
   }).contextType = t3, t3;
 }
+function W(n2) {
+  return n2.children;
+}
+function X(n2, t3) {
+  return m(W, { __P: t3, children: n2 });
+}
 n = { __e: function(n2, t3, r3, u3) {
   for (var i3, o4, e3; t3 = t3.__; ) if ((i3 = t3.__c) && !(1 & i3.__g)) {
     i3.__g |= 4;
@@ -2719,6 +2781,8 @@ var PATHS = {
   book: "M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2zM5 18a2 2 0 0 1 2-2h12",
   regex: "M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  bug: "M8 10a4 4 0 0 1 8 0v4a4 4 0 0 1-8 0zM12 10v8M4 12h4M16 12h4M5 7l3 2M19 7l-3 2M5 19l3-2M19 19l-3-2M10 6L9 4M14 6l1-2",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   braces: "M8 4H7a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-1",
   palette: "M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3.5 3H15a2 2 0 0 0-1.4 3.4c.6.6.4 2.6-1.6 2.6zM7.5 11h.01M10 7h.01M15 7h.01M17.5 11h.01",
@@ -2820,13 +2884,14 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, c
     })
   ] });
 }
-function usePopover(open2, rootRef, close) {
+function usePopover(open2, insideRefs, close) {
   const { pushLayer, root } = usePanel();
   A2(() => {
     if (!open2) return void 0;
     const pop = pushLayer(close);
     const onPointerDown = (event) => {
-      if (!event.composedPath().includes(rootRef.current)) close();
+      const path = event.composedPath();
+      if (![insideRefs].flat().some((ref) => ref.current && path.includes(ref.current))) close();
     };
     root.addEventListener("pointerdown", onPointerDown, true);
     return () => {
@@ -2914,15 +2979,17 @@ function Dropdown({ value, options, onChange, label, placeholder = "请选择", 
   ] });
 }
 function Menu({ label, icon = "more", title, items, align = "right" }) {
-  const { layout } = usePanel();
+  const panel = usePanel();
+  const { layout } = panel;
   const [open2, setOpen] = d2(false);
   const root = T2(null);
+  const sheet = T2(null);
   const button = T2(null);
   const close = () => {
     setOpen(false);
     button.current?.focus();
   };
-  usePopover(open2, root, close);
+  usePopover(open2, [root, sheet], close);
   const actions = items.filter((item) => item !== "-" && !item.disabled);
   const pick = (item) => {
     close();
@@ -2970,10 +3037,13 @@ function Menu({ label, icon = "more", title, items, align = "right" }) {
       }
     ),
     open2 && layout === "desk" && /* @__PURE__ */ a3("div", { class: cx("pop", align === "right" && "is-right"), role: "menu", "aria-label": label, style: { minWidth: "220px" }, children: list }),
-    open2 && layout === "phone" && /* @__PURE__ */ a3("div", { class: "sheet-bg", onClick: (event) => event.target === event.currentTarget && close(), children: /* @__PURE__ */ a3("div", { class: "sheet", role: "menu", "aria-label": label, children: [
-      title && /* @__PURE__ */ a3("div", { class: "sheet-title", children: title }),
-      list
-    ] }) })
+    open2 && layout === "phone" && X(
+      /* @__PURE__ */ a3("div", { class: "sheet-bg", onClick: (event) => event.target === event.currentTarget && close(), children: /* @__PURE__ */ a3("div", { ref: sheet, class: "sheet", role: "menu", "aria-label": label, children: [
+        title && /* @__PURE__ */ a3("div", { class: "sheet-title", children: title }),
+        list
+      ] }) }),
+      panel.root.querySelector(".gvu")
+    )
   ] });
 }
 var BANNER_ICONS = { warn: "warn", err: "error", ok: "ok", info: "info" };
@@ -3583,6 +3653,7 @@ function SourceEditor({ text, onInput, error, disabled }) {
     )
   ] });
 }
+var idNavItems = (items) => items.map((entry) => ({ key: entry.id, label: entry.id, meta: entry.mounted ? void 0 : "未挂载" }));
 function DataPage() {
   const { layout, params, confirm, ask, navigate, setLeaveGuard, setSubNav } = usePanel();
   const [load, setLoad] = d2({ status: "loading" });
@@ -3619,7 +3690,7 @@ function DataPage() {
     try {
       setLoad({ status: "ready", page: await readDataPage() });
     } catch (error) {
-      console.warn("[GVU] 读取数据失败", error);
+      logWarn("读取数据失败", error);
       setLoad({ status: "error", message: error.message });
     }
   };
@@ -3662,7 +3733,7 @@ function DataPage() {
       setSubNav(null);
       return;
     }
-    setSubNav({ items: items.map((entry) => ({ key: entry.id, label: entry.id, meta: entry.mounted ? void 0 : "未挂载" })), current: item.id, onSelect: select });
+    setSubNav({ items: idNavItems(items), current: item.id, onSelect: select });
   }, [layout, page, item?.id]);
   const run = (task) => async () => {
     if (!await mayDiscard()) return;
@@ -3689,7 +3760,7 @@ function DataPage() {
         notifier2?.warning(error.message, "GVU");
         await refresh();
       } else {
-        console.warn("[GVU] 保存修改失败", error);
+        logWarn("保存修改失败", error);
         setSaveError(error.message);
         notifier2?.error(error.message, "GVU");
       }
@@ -3826,6 +3897,134 @@ function DataPage() {
   );
 }
 
+// src/ui/pages/debug.jsx
+var UNKNOWN = "未知";
+async function hostVersions() {
+  const read = async (getter) => {
+    try {
+      return await getter?.() || UNKNOWN;
+    } catch (error) {
+      logWarn("读取版本失败", error);
+      return UNKNOWN;
+    }
+  };
+  const [tavern2, helper] = await Promise.all([read(globalThis.getTavernVersion), read(globalThis.getTavernHelperVersion)]);
+  return { tavern: tavern2, helper };
+}
+function readInfo() {
+  try {
+    return readDebugInfo();
+  } catch (error) {
+    logWarn("读取调试信息失败", error);
+    return { chat: false, error: error.message };
+  }
+}
+var timeOf = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
+var levelLabel = (level) => level === "error" ? "错误" : "警告";
+var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}`;
+var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
+function reportText(versions, info, entries2) {
+  const lines = [`GVU ${"0.2.0"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
+  if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
+  else {
+    lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
+    if (info.problems.length > 0) lines.push("", "结构问题：", ...info.problems.map((problem) => `- ${problem}`));
+    lines.push("", info.floor >= 0 ? `第 ${info.floor} 楼的更新块：` : "还没有 AI 回复");
+    if (info.floor >= 0 && info.blocks.length === 0) lines.push("- 无");
+    for (const block of info.blocks) {
+      lines.push(`- ${block.id}：${blockState(block)}`);
+      if (block.error) lines.push(`  ${block.error}`);
+      lines.push(...block.rejected.map((rejection) => `  ${rejectionLine(rejection)}`));
+    }
+  }
+  lines.push("", "警告与错误：");
+  if (entries2.length === 0) lines.push("- 无");
+  for (const entry of entries2) {
+    lines.push(`- [${timeOf(entry.time)}] ${levelLabel(entry.level)}：${entry.message}`);
+    if (entry.detail) lines.push(...entry.detail.split("\n").map((line) => `    ${line}`));
+  }
+  return lines.join("\n");
+}
+function copyBySelection(text, container) {
+  const area = hostDocument.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.cssText = "position: absolute; left: -9999px; opacity: 0;";
+  container.append(area);
+  area.focus();
+  area.select();
+  const copied = hostDocument.execCommand("copy");
+  area.remove();
+  return copied;
+}
+async function copyText(text, container) {
+  try {
+    await hostWindow2.navigator.clipboard.writeText(text);
+  } catch (error) {
+    if (copyBySelection(text, container)) return;
+    throw new Error("浏览器不允许复制", { cause: error });
+  }
+}
+function BlockRows({ info }) {
+  if (info.floor < 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "还没有 AI 回复" });
+  if (info.blocks.length === 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "这一楼没有 GVU 更新块" });
+  return /* @__PURE__ */ a3(Group, { children: info.blocks.map((block, index) => /* @__PURE__ */ a3("div", { class: "row", children: [
+    /* @__PURE__ */ a3("span", { class: "row-label", children: /* @__PURE__ */ a3("span", { class: "mono", children: block.id }) }),
+    /* @__PURE__ */ a3(Badge, { kind: block.error ? "err" : block.rejected.length > 0 ? "warn" : "ok", children: blockState(block) }),
+    (block.error || block.rejected.length > 0) && /* @__PURE__ */ a3("ul", { class: "dbg-lines", children: block.error ? /* @__PURE__ */ a3("li", { children: block.error }) : block.rejected.map((rejection, line) => /* @__PURE__ */ a3("li", { children: rejectionLine(rejection) }, line)) })
+  ] }, index)) });
+}
+function LogRows({ entries: entries2 }) {
+  if (entries2.length === 0) return /* @__PURE__ */ a3(Empty, { icon: "ok", title: "没有警告或错误" });
+  return /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(Group, { children: entries2.map((entry, index) => ({ entry, index })).reverse().map(({ entry, index }) => /* @__PURE__ */ a3("div", { class: "row", children: [
+      /* @__PURE__ */ a3(Badge, { kind: entry.level === "error" ? "err" : "warn", children: levelLabel(entry.level) }),
+      /* @__PURE__ */ a3("span", { class: "dbg-msg", children: entry.message }),
+      /* @__PURE__ */ a3("span", { class: "muted num dbg-time", children: timeOf(entry.time) }),
+      entry.detail && /* @__PURE__ */ a3("pre", { class: "dbg-detail mono", children: entry.detail })
+    ] }, index)) }),
+    /* @__PURE__ */ a3("div", { class: "dbg-acts", children: /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", onClick: clearDebugLog, children: "清空" }) })
+  ] });
+}
+function DebugPage() {
+  const { root } = usePanel();
+  const [versions, setVersions] = d2(null);
+  const [info, setInfo] = d2(readInfo);
+  const [entries2, setEntries] = d2(debugEntries);
+  A2(() => {
+    hostVersions().then(setVersions);
+    return onDebugLog(() => setEntries(debugEntries()));
+  }, []);
+  const copy = async () => {
+    try {
+      await copyText(reportText(versions, info, entries2), root.querySelector(".gvu"));
+      notifier2?.success("已复制调试报告", "GVU");
+    } catch (error) {
+      logWarn("复制调试报告失败", error);
+      notifier2?.error(`复制失败：${error.message}`, "GVU");
+    }
+  };
+  const actions = /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(Button, { kind: "ghost", icon: "refresh", onClick: () => setInfo(readInfo()), children: "刷新" }),
+    /* @__PURE__ */ a3(Button, { icon: "copy", onClick: copy, children: "复制报告" })
+  ] });
+  return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
+    /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.2.0" }) }),
+      /* @__PURE__ */ a3(Row, { label: "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
+      /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
+    ] }) }),
+    info.chat ? /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3(Section, { title: "已挂载的 ID", children: [
+        info.ids.length > 0 ? /* @__PURE__ */ a3(Group, { children: info.ids.map(({ id, worldbook }) => /* @__PURE__ */ a3(Row, { label: /* @__PURE__ */ a3("span", { class: "mono", children: id }), children: /* @__PURE__ */ a3("span", { class: "muted", children: worldbook }) }, id)) }) : /* @__PURE__ */ a3(Empty, { icon: "book", title: info.ready ? "当前聊天没有挂载 GVU 世界书" : "世界书尚未读取完成" }),
+        info.problems.map((problem) => /* @__PURE__ */ a3(Banner, { kind: "warn", children: problem }, problem))
+      ] }),
+      /* @__PURE__ */ a3(Section, { title: info.floor >= 0 ? `第 ${info.floor} 楼的更新块` : "最新一楼的更新块", children: /* @__PURE__ */ a3(BlockRows, { info }) })
+    ] }) : /* @__PURE__ */ a3(Section, { title: "聊天", children: /* @__PURE__ */ a3(Empty, { icon: info.error ? "warn" : "db", title: info.error ? `读取失败：${info.error}` : "当前没有打开的聊天" }) }),
+    /* @__PURE__ */ a3(Section, { title: "警告与错误", children: /* @__PURE__ */ a3(LogRows, { entries: entries2 }) })
+  ] });
+}
+
 // src/package.js
 var PACKAGE_VERSION = 1;
 var MAX_PACKAGE_BYTES = 20 * 1024 * 1024;
@@ -3905,9 +4104,9 @@ function validateWorldbook(book, label, regexNames, schemaIds) {
   if (!isObject3(book.内容) || !isObject3(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
-    const entries = Object.values(book.内容.entries);
-    if (entries.length > MAX_ENTRIES_PER_BOOK) errors.push(`${label}的条目超过 ${MAX_ENTRIES_PER_BOOK} 条`);
-    for (const [index, entry] of entries.entries()) {
+    const entries2 = Object.values(book.内容.entries);
+    if (entries2.length > MAX_ENTRIES_PER_BOOK) errors.push(`${label}的条目超过 ${MAX_ENTRIES_PER_BOOK} 条`);
+    for (const [index, entry] of entries2.entries()) {
       const problem = entryProblem(entry);
       if (problem) {
         errors.push(`${label}的第 ${index + 1} 个条目${problem}`);
@@ -3965,10 +4164,10 @@ function validatePackage(raw) {
   return { ok: true, pkg: { ...raw, 世界书: raw.世界书.map(withEntryDefaults), 正则: raw.正则.map(withRegexDefaults) } };
 }
 function withEntryDefaults(book) {
-  const entries = Object.fromEntries(
+  const entries2 = Object.fromEntries(
     Object.entries(book.内容.entries).map(([uid, entry]) => [uid, { ...entry, key: entry.key ?? [], keysecondary: entry.keysecondary ?? [] }])
   );
-  return { ...book, 内容: { ...book.内容, entries } };
+  return { ...book, 内容: { ...book.内容, entries: entries2 } };
 }
 function withRegexDefaults(regex) {
   return { trimStrings: [], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: false, minDepth: null, maxDepth: null, ...regex };
@@ -4234,7 +4433,7 @@ async function writeBook(plan, book) {
     try {
       await postJson("/api/worldinfo/edit", { name: book.名称, data: book.内容 });
     } catch (error) {
-      console.warn("[GVU] 写入世界书的请求失败", error);
+      logWarn("写入世界书的请求失败", error);
     }
   }
   let saved = null;
@@ -4333,7 +4532,7 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
 }
 function confirmRegex(pkg, plan, item) {
   mark(item, "已写入");
-  recordSafely(plan, pkg.名称, (record) => ({ ...record, 正则: { ...record.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
+  recordSafely(plan, pkg.名称, (record2) => ({ ...record2, 正则: { ...record2.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
 }
 async function writePending(pkg, plan, location, onProgress = () => {
 }) {
@@ -4347,7 +4546,7 @@ async function writePending(pkg, plan, location, onProgress = () => {
     onProgress(++done, total);
     if (book.状态 !== "已写入") continue;
     const paired = pkg.世界书.find((item) => item.名称 === book.原名).正则;
-    recordSafely(plan, pkg.名称, (record) => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+    recordSafely(plan, pkg.名称, (record2) => ({ ...record2, 世界书: { ...record2.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
   }
   if (books.length > 0) {
     try {
@@ -4370,7 +4569,7 @@ async function refreshRegexView(plan, location) {
   try {
     await tavern().reloadCurrentChat();
   } catch (error) {
-    console.warn("[GVU] 导入正则后重新载入聊天失败", error);
+    logWarn("导入正则后重新载入聊天失败", error);
     plan.notices.add("正则未出现，请刷新页面");
     return;
   }
@@ -4442,34 +4641,34 @@ async function existingRegexIds(location) {
   try {
     return new Set((await loadRegexes(location)).map((script) => script.id));
   } catch (error) {
-    console.warn("[GVU] 读取导入记录的正则位置失败", error);
+    logWarn("读取导入记录的正则位置失败", error);
     return null;
   }
 }
-function describeRecord(record, bookNames, regexIds) {
+function describeRecord(record2, bookNames, regexIds) {
   const regex = (original) => {
-    const written = record.正则?.[original];
+    const written = record2.正则?.[original];
     if (!written) return { name: original, exists: false, written: false };
     return { name: written.名称, exists: regexIds === null || regexIds.has(written.id), written: true };
   };
-  const recordBooks = Object.values(record.世界书 ?? {});
+  const recordBooks = Object.values(record2.世界书 ?? {});
   const paired = new Set(recordBooks.flatMap((book) => book.正则 ?? []));
   return {
     books: recordBooks.map((book) => ({ name: book.名称, exists: bookNames === null || bookNames.has(book.名称), regexes: (book.正则 ?? []).map(regex) })),
-    others: Object.keys(record.正则 ?? {}).filter((original) => !paired.has(original)).map(regex)
+    others: Object.keys(record2.正则 ?? {}).filter((original) => !paired.has(original)).map(regex)
   };
 }
 async function loadInstalled() {
   const bookNames = await serverWorldNames().then(
     (names) => new Set(names),
     (error) => {
-      console.warn("[GVU] 读取世界书名单失败", error);
+      logWarn("读取世界书名单失败", error);
       return null;
     }
   );
   const records = Object.entries(readIndex()).sort(([, a4], [, b]) => String(b.时间).localeCompare(String(a4.时间)));
-  const regexIds = await Promise.all(records.map(([, record]) => existingRegexIds(record.位置)));
-  return records.map(([name, record], index) => ({ name, record, ...describeRecord(record, bookNames, regexIds[index]) }));
+  const regexIds = await Promise.all(records.map(([, record2]) => existingRegexIds(record2.位置)));
+  return records.map(([name, record2], index) => ({ name, record: record2, ...describeRecord(record2, bookNames, regexIds[index]) }));
 }
 async function packingSources() {
   const sources = [];
@@ -4853,15 +5052,15 @@ function Chips({ items }) {
   }) });
 }
 function PackageCard({ card, onRemove }) {
-  const { record } = card;
-  const meta = [record.版本, record.作者].filter(Boolean).join(" · ");
+  const { record: record2 } = card;
+  const meta = [record2.版本, record2.作者].filter(Boolean).join(" · ");
   return /* @__PURE__ */ a3("article", { class: "pk-card", children: [
     /* @__PURE__ */ a3("header", { class: "pk-card-head", children: [
       /* @__PURE__ */ a3("div", { class: "pk-card-title", children: [
         /* @__PURE__ */ a3("span", { class: "pk-card-name", children: card.name }),
         meta && /* @__PURE__ */ a3("span", { class: "pk-card-meta", children: meta })
       ] }),
-      /* @__PURE__ */ a3("span", { class: "pk-card-time num", children: formatTime(record.时间) }),
+      /* @__PURE__ */ a3("span", { class: "pk-card-time num", children: formatTime(record2.时间) }),
       /* @__PURE__ */ a3(Menu, { label: `${card.name}的更多操作`, title: card.name, items: [{ label: "从记录中移除", icon: "trash", danger: true, onSelect: onRemove }] })
     ] }),
     /* @__PURE__ */ a3("ul", { class: "pk-lines", children: [
@@ -4881,9 +5080,9 @@ function PackageCard({ card, onRemove }) {
         ] })
       ] })
     ] }),
-    record.位置 && /* @__PURE__ */ a3("div", { class: "pk-card-foot", children: [
+    record2.位置 && /* @__PURE__ */ a3("div", { class: "pk-card-foot", children: [
       "正则位置：",
-      locationLabel(record.位置)
+      locationLabel(record2.位置)
     ] })
   ] });
 }
@@ -5031,6 +5230,7 @@ function luminance(hex) {
 // src/ui/prefs.js
 var PREF_THEME = "gvu_theme";
 var PREF_PAGE = "gvu_page";
+var PREF_DEBUG = "gvu_debug";
 var DARK_LUMINANCE = 0.3;
 function readPref(key, fallback) {
   return getVariables({ type: "script" })?.[key] ?? fallback;
@@ -5345,6 +5545,10 @@ function ScriptButtons() {
   };
   return /* @__PURE__ */ a3(Group, { children: [BUTTON_NAME, ...MAINTENANCE_NAMES].map((name) => /* @__PURE__ */ a3(Row, { label: name, children: /* @__PURE__ */ a3(Switch, { label: name, checked: visible(name), onChange: (on) => toggle(name, on) }) }, name)) });
 }
+function DebugSwitch() {
+  const { debug, setDebug } = usePanel();
+  return /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "显示调试页", children: /* @__PURE__ */ a3(Switch, { label: "显示调试页", checked: debug, onChange: setDebug }) }) });
+}
 function SettingsPage() {
   const [display, setDisplay] = d2(isDataDisplayOn);
   return /* @__PURE__ */ a3(Page, { crumb: ["设置"], children: [
@@ -5361,6 +5565,7 @@ function SettingsPage() {
       }
     ) }) }) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
+    /* @__PURE__ */ a3(Section, { title: "调试", children: /* @__PURE__ */ a3(DebugSwitch, {}) }),
     /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.2.0" }) }) }) })
   ] });
 }
@@ -5372,9 +5577,12 @@ var PHONE_QUERY = "(max-width: 720px)";
 var PAGES = [
   { id: "data", label: "变量", icon: "db", Component: DataPage },
   { id: "package", label: "GVU 包", icon: "box", Component: PackagePage },
+  // 设置里打开调试后才显示
+  { id: "debug", label: "调试", icon: "bug", Component: DebugPage },
   { id: "settings", label: "设置", icon: "gear", Component: SettingsPage }
 ];
-var pageOf = (id) => PAGES.find((page) => page.id === id) ?? PAGES[0];
+var pagesFor = (debug) => PAGES.filter((page) => debug || page.id !== "debug");
+var pageOf = (pages, id) => pages.find((page) => page.id === id) ?? pages[0];
 function useMedia(query) {
   const media = w2(() => hostWindow2.matchMedia(query), [query]);
   const [matches, setMatches] = d2(media.matches);
@@ -5422,55 +5630,60 @@ function Page({ crumb, badge, onBack, backDisabled = false, actions, footer, chi
     footer && /* @__PURE__ */ a3("div", { class: "foot", children: footer })
   ] });
 }
-function SideNav({ page, subNav, navigate }) {
+function IdNav({ nav, active, onPick }) {
   const ref = T2(null);
-  const subKey = subNav?.current;
-  const pill = useSlidingPill(ref, '[data-on="true"]', [page, subKey, subNav?.items.map((item) => item.key).join("\n")]);
-  const [ready, setReady] = d2(false);
+  const current2 = active ? nav.current : null;
+  const pill = useSlidingPill(ref, '[data-on="true"]', [current2, nav.items.map((item) => item.key).join("\n")]);
   A2(() => {
-    if (ready || !pill) return void 0;
-    const frame = hostWindow2.requestAnimationFrame(() => setReady(true));
-    return () => hostWindow2.cancelAnimationFrame(frame);
-  }, [pill, ready]);
+    ref.current?.querySelector('[data-on="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [current2]);
+  return /* @__PURE__ */ a3("div", { class: "nav-subs", ref, children: [
+    pill && /* @__PURE__ */ a3("span", { class: "nav-pill", style: { width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` } }),
+    nav.items.map((sub) => /* @__PURE__ */ a3(
+      "button",
+      {
+        type: "button",
+        class: "nav-item nav-sub",
+        "aria-current": sub.key === current2 ? "true" : void 0,
+        "data-on": String(sub.key === current2),
+        onClick: () => onPick(sub.key),
+        children: [
+          /* @__PURE__ */ a3("span", { children: sub.label }),
+          sub.meta && /* @__PURE__ */ a3("span", { class: "meta", children: sub.meta })
+        ]
+      },
+      sub.key
+    ))
+  ] });
+}
+function SideNav({ pages, page, subNav, navigate }) {
+  const ref = T2(null);
+  const ids = subNav?.items ?? [];
+  const onId = page === "data" && ids.some((sub) => sub.key === subNav.current);
+  const pill = useSlidingPill(ref, ':scope > [data-on="true"]', [page, onId, pages.length, ids.map((item) => item.key).join("\n")]);
+  const ready = useReadyAfterFirstPaint(pill);
+  const pickId = (key) => page === "data" ? subNav.onSelect(key) : navigate("data", { id: key });
   return /* @__PURE__ */ a3("aside", { class: cx("side", ready && "is-ready"), children: [
     /* @__PURE__ */ a3("div", { class: "side-title", children: PANEL_TITLE }),
     /* @__PURE__ */ a3("nav", { class: "nav", ref, "aria-label": "页面", children: [
       pill && /* @__PURE__ */ a3("span", { class: "nav-pill", style: { width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` } }),
-      PAGES.map((item) => {
-        const current2 = item.id === page;
-        const subs = current2 && subNav ? subNav.items : [];
-        return /* @__PURE__ */ a3($2, { children: [
-          /* @__PURE__ */ a3(
-            "button",
-            {
-              type: "button",
-              class: cx("nav-item", item.id === "settings" && "is-bottom"),
-              "aria-current": current2 ? "page" : void 0,
-              "data-on": String(current2 && !subs.some((sub) => sub.key === subKey)),
-              onClick: () => navigate(item.id),
-              children: [
-                /* @__PURE__ */ a3(Icon, { name: item.icon }),
-                item.label
-              ]
-            }
-          ),
-          subs.map((sub) => /* @__PURE__ */ a3(
-            "button",
-            {
-              type: "button",
-              class: "nav-item nav-sub",
-              "aria-current": sub.key === subKey ? "true" : void 0,
-              "data-on": String(sub.key === subKey),
-              onClick: () => subNav.onSelect(sub.key),
-              children: [
-                /* @__PURE__ */ a3("span", { children: sub.label }),
-                sub.meta && /* @__PURE__ */ a3("span", { class: "meta mono", children: sub.meta })
-              ]
-            },
-            `${item.id}:${sub.key}`
-          ))
-        ] }, item.id);
-      })
+      pages.map((item) => /* @__PURE__ */ a3($2, { children: [
+        /* @__PURE__ */ a3(
+          "button",
+          {
+            type: "button",
+            class: cx("nav-item", item.id === "settings" && "is-bottom"),
+            "aria-current": item.id === page ? "page" : void 0,
+            "data-on": String(item.id === page && !(item.id === "data" && onId)),
+            onClick: () => navigate(item.id),
+            children: [
+              /* @__PURE__ */ a3(Icon, { name: item.icon }),
+              item.label
+            ]
+          }
+        ),
+        item.id === "data" && ids.length > 0 && /* @__PURE__ */ a3(IdNav, { nav: subNav, active: page === "data", onPick: pickId })
+      ] }, item.id))
     ] })
   ] });
 }
@@ -5514,7 +5727,9 @@ function Dialog({ dialog, finish }) {
 function Panel({ initial, root, layers, onClosed, expose }) {
   const layout = useMedia(PHONE_QUERY) ? "phone" : "desk";
   const [open2, setOpen] = d2(false);
-  const [route, setRoute] = d2(() => ({ page: pageOf(initial.page ?? readPref(PREF_PAGE, "data")).id, params: initial.params ?? {} }));
+  const [debug, setDebugState] = d2(() => readPref(PREF_DEBUG, false) === true);
+  const pages = pagesFor(debug);
+  const [route, setRoute] = d2(() => ({ page: pageOf(pages, initial.page ?? readPref(PREF_PAGE, "data")).id, params: initial.params ?? {} }));
   const [subNav, setSubNav] = d2(null);
   const [dialog, setDialog] = d2(null);
   const [themePref, setThemePrefState] = d2(() => readPref(PREF_THEME, "auto"));
@@ -5527,6 +5742,14 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     const frame = hostWindow2.requestAnimationFrame(() => setOpen(true));
     return () => hostWindow2.cancelAnimationFrame(frame);
   }, []);
+  A2(() => {
+    if (layout !== "desk" || routeRef.current.page === "data") return;
+    readDataPage().then(
+      (page) => page.chat && setSubNav((nav) => nav ?? { items: idNavItems(page.items), current: null, onSelect: () => {
+      } }),
+      (error) => logWarn("读取 ID 列表失败", error)
+    );
+  }, [layout]);
   const confirm = (options) => new Promise((resolve) => setDialog({ ...options, input: null, resolve }));
   const ask = ({ value = "", type = "text", label, ...options }) => new Promise((resolve) => setDialog({ ...options, input: { value, type, label }, resolve }));
   const finishDialog = (result) => {
@@ -5535,12 +5758,11 @@ function Panel({ initial, root, layers, onClosed, expose }) {
   };
   const mayLeave = async () => leaveGuard.current ? leaveGuard.current() : true;
   const navigate = async (page, params = {}) => {
-    const target = pageOf(page).id;
+    const target = pageOf(pages, page).id;
     const changing = target !== routeRef.current.page;
     if (changing && !await mayLeave()) return;
     if (changing) {
       leaveGuard.current = null;
-      setSubNav(null);
       writePref(PREF_PAGE, target);
     }
     setRoute({ page: target, params });
@@ -5571,9 +5793,14 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     setThemePref: (pref) => {
       setThemePrefState(pref);
       writePref(PREF_THEME, pref);
+    },
+    debug,
+    setDebug: (on) => {
+      setDebugState(on);
+      writePref(PREF_DEBUG, on);
     }
   };
-  const { Component } = pageOf(route.page);
+  const { Component } = pageOf(pages, route.page);
   const content = /* @__PURE__ */ a3(Component, {}, route.page);
   return /* @__PURE__ */ a3(PanelContext.Provider, { value: api, children: /* @__PURE__ */ a3("div", { class: "gvu", "data-theme": theme, children: /* @__PURE__ */ a3(
     "div",
@@ -5582,7 +5809,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
       onMouseDown: (event) => event.target === event.currentTarget && close(),
       children: [
         /* @__PURE__ */ a3("div", { class: cx("panel", layout === "desk" ? "is-desk" : "is-phone"), role: "dialog", "aria-modal": "true", "aria-label": PANEL_TITLE, tabIndex: -1, children: layout === "desk" ? /* @__PURE__ */ a3($2, { children: [
-          /* @__PURE__ */ a3(SideNav, { page: route.page, subNav, navigate }),
+          /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
           /* @__PURE__ */ a3("div", { class: "main", children: content })
         ] }) : /* @__PURE__ */ a3($2, { children: [
           /* @__PURE__ */ a3("div", { class: "phone-head", children: [
@@ -5591,7 +5818,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
               {
                 tabs: true,
                 label: "页面",
-                options: PAGES.map((item) => ({ value: item.id, label: item.label })),
+                options: pages.map((item) => ({ value: item.id, label: item.label })),
                 value: route.page,
                 onChange: navigate
               }
@@ -5713,6 +5940,17 @@ var DATA_PAGE_CSS = `
   .dv-tag button { width: 30px; height: 30px; }
   .dv-tag-add { height: 34px; }
 }
+`;
+
+// src/ui/pages/debug-style.js
+var DEBUG_PAGE_CSS = `
+.dbg-lines { flex-basis: 100%; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.9em; overflow-wrap: anywhere; }
+.dbg-lines li + li { margin-top: 2px; }
+.dbg-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dbg-time { font-size: 0.86em; }
+.dbg-detail { flex-basis: 100%; max-height: 140px; overflow: auto; margin: 0; padding: 8px 10px; border-radius: var(--r); background: var(--sunken); color: var(--muted); font-size: 0.85em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbg-acts { display: flex; justify-content: flex-end; margin-top: 8px; }
+.section > .banner { margin-top: 8px; }
 `;
 
 // src/ui/pages/package-style.js
@@ -5874,6 +6112,8 @@ ${themeRules}
 .nav-item .meta { margin-left: auto; color: var(--faint); font-size: 0.82em; font-weight: 400; }
 /* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
 /* 两个类名：要压过 .gvu button 的 margin: 0 */
+/* 变量下的 ID 列表：最多显示约 6 个，多了在列表内滚动 */
+.nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .nav-item.nav-sub { height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
 .nav-sub::before { content: ""; position: absolute; left: -9px; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
 .nav-sub span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6043,6 +6283,7 @@ ${themeRules}
 /* 各页自己的样式 */
 ${DATA_PAGE_CSS}
 ${PACKAGE_PAGE_CSS}
+${DEBUG_PAGE_CSS}
 
 /* 系统开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {

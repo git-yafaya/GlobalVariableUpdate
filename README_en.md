@@ -72,7 +72,8 @@ Click "GVU 面板" in the magic wand menu to open the panel (the interface is in
 | --- | --- |
 | 变量 (Variables) | View the GVU data in the current chat, edit the data of the latest reply, run maintenance, and clear data left by unmounted worldbooks |
 | GVU 包 (GVU packages) | Review imported GVU packages; import a GVU package, with regexes placed globally, in the current preset, or in the current character; create a package: pick worldbooks and regexes, set their pairing, and generate a GVU package (a JSON file) |
-| 设置 (Settings) | Choose a theme, and configure the data display under replies and the script buttons above the input box |
+| 调试 (Debug) | Shown after turning it on in 设置 (Settings): versions, mounted IDs, how each update block in the latest reply was applied, and warnings and errors; can be copied as a report |
+| 设置 (Settings) | Choose a theme, configure the data display under replies and the script buttons above the input box, and turn on the debug page |
 
 By default, a "GVU 面板" button appears above the input box. Each maintenance operation also has a button, hidden by default; turn them on in the panel's 设置 (Settings) page.
 

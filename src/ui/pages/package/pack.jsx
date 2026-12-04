@@ -8,7 +8,7 @@ import { Icon } from '../../icons.jsx';
 import { Banner, Button, Dropdown, Row, SearchField, Section, Segmented, Skeleton } from '../../kit.jsx';
 import { Page } from '../../panel.jsx';
 import { readPref, writePref } from '../../prefs.js';
-import { BackButton, Step } from './parts.jsx';
+import { Step } from './parts.jsx';
 
 const CRUMB = ['包', '新建包'];
 const PREF_AUTHOR = 'gvu_pack_author';
@@ -100,10 +100,9 @@ export function PackFlow({ onExit }) {
     };
   }, []);
 
-  const back = <BackButton onClick={onExit} />;
   if (!source) {
     return (
-      <Page crumb={CRUMB} actions={back}>
+      <Page crumb={CRUMB} onBack={onExit}>
         {failure ? <Banner kind="err">读取世界书和正则失败：{failure}</Banner> : <Skeleton />}
       </Page>
     );
@@ -160,7 +159,7 @@ export function PackFlow({ onExit }) {
       </>
     );
     return (
-      <Page crumb={CRUMB} actions={back} footer={footer}>
+      <Page crumb={CRUMB} onBack={onExit} footer={footer}>
         <Step step={step}>
           {layout === 'desk' ? (
             <div class="pk-cols">
@@ -198,7 +197,7 @@ export function PackFlow({ onExit }) {
     </>
   );
   return (
-    <Page crumb={CRUMB} actions={back} footer={footer}>
+    <Page crumb={CRUMB} onBack={onExit} footer={footer}>
       <Step step={step}>
         <Section title="信息">
           <div class="pk-form">

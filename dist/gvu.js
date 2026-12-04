@@ -230,11 +230,11 @@ var arrOps = {
   test: objOps.test,
   _get: objOps._get
 };
-function getValueByPointer(document2, pointer) {
-  if (pointer == "") {
+function getValueByPointer(document2, pointer2) {
+  if (pointer2 == "") {
     return document2;
   }
-  var getOriginalDestination = { op: "_get", path: pointer };
+  var getOriginalDestination = { op: "_get", path: pointer2 };
   applyOperation(document2, getOriginalDestination);
   return getOriginalDestination.value;
 }
@@ -1066,6 +1066,8 @@ var OPEN_ANALYSIS_ERROR = "<analysis> 未闭合，已忽略";
 var IN_OPEN_ANALYSIS_ERROR = "位于未闭合的 <analysis> 中，已忽略";
 var BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/i;
 var ANALYSIS_TAGS = /<(\/?)analysis>/gi;
+var MANUAL_ANALYSIS = "<analysis>手动修改</analysis>";
+var MANUAL_START = /^\s*<analysis>\s*手动修改\s*<\/analysis>/i;
 function analysisCloseAfter(source, from) {
   let depth = 0;
   for (const match of source.slice(from).matchAll(ANALYSIS_TAGS)) {
@@ -1076,13 +1078,14 @@ function analysisCloseAfter(source, from) {
   return -1;
 }
 var withNested = (blocks) => blocks.flatMap((block) => [block, ...withNested(block.nested)]);
-function readBlock(source, block, readPatch2) {
+function readBlock(source, block, readPatch) {
   const result = {
     id: block.id,
     start: block.start,
     end: block.end,
     operations: null,
-    error: block.error
+    error: block.error,
+    manual: block.bodyStart !== void 0 && MANUAL_START.test(source.slice(block.bodyStart, block.bodyEnd))
   };
   if (result.error) return result;
   const body = source.slice(block.bodyStart, block.bodyEnd).replace(ANALYSIS_PATTERN, "");
@@ -1092,12 +1095,12 @@ function readBlock(source, block, readPatch2) {
   if (patches.length === 0) return { ...result, error: "缺少 <GVUJSONPatch>" };
   if (patches.length > 1) return { ...result, error: "有多个 <GVUJSONPatch>，无法判断以哪个为准" };
   try {
-    return { ...result, operations: readPatch2(stripCodeFence(patches[0][1])) };
+    return { ...result, operations: readPatch(stripCodeFence(patches[0][1])) };
   } catch (error) {
     return { ...result, error: `GVUJSONPatch 无法解析：${error.message}` };
   }
 }
-function extractBlocks(text, readPatch2 = JSON.parse) {
+function extractBlocks(text, readPatch = JSON.parse) {
   const source = String(text ?? "");
   const stack = [];
   const topLevel = [];
@@ -1164,7 +1167,7 @@ function extractBlocks(text, readPatch2 = JSON.parse) {
     }
     adopt(element.inner);
   }
-  return withNested(topLevel).sort((a4, b) => a4.start - b.start).map((block) => readBlock(source, block, readPatch2));
+  return withNested(topLevel).sort((a4, b) => a4.start - b.start).map((block) => readBlock(source, block, readPatch));
 }
 function settleBlocks(decl, baseData, blocks) {
   let data = baseData;
@@ -1200,6 +1203,79 @@ var valueText = (value) => value === EMPTY_DYNAMIC ? "{}" : JSON.stringify(value
 function renderData(node, value) {
   return dataEntries(node, value).map(([path, leaf]) => `${path}: ${valueText(leaf)}`);
 }
+function sameData(a4, b) {
+  if (a4 === b) return true;
+  if (Array.isArray(a4) || Array.isArray(b)) return Array.isArray(a4) && Array.isArray(b) && a4.length === b.length && a4.every((item, index) => sameData(item, b[index]));
+  if (!isPlainObject(a4) || !isPlainObject(b)) return false;
+  const keys = Object.keys(a4);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameData(a4[key], b[key]));
+}
+var leafError = (leaf, value) => leafProblem(leaf, coerceLeaf(leaf, value));
+function diffData(schema, base, desired, origins = {}) {
+  const out = { remove: [], move: [], add: [], replace: [] };
+  diffNode(schema, base, desired, origins, "", "", out);
+  return [...out.remove, ...out.move, ...out.add, ...out.replace];
+}
+function diffNode(node, base, desired, origins, from, to, out) {
+  if (node.kind === "leaf") {
+    if (!sameData(base, desired)) out.replace.push({ op: "replace", path: to, value: desired, old: base });
+    return;
+  }
+  if (node.kind === "branch") {
+    for (const [key, child] of Object.entries(node.children)) {
+      diffNode(child, base[key], desired[key], origins, `${from}/${escapeSegment(key)}`, `${to}/${escapeSegment(key)}`, out);
+    }
+    return;
+  }
+  const renamed = origins[to] ?? {};
+  const originOf2 = (name) => Object.hasOwn(renamed, name) ? renamed[name] : name;
+  const names = Object.keys(desired);
+  const claimed = new Set(names.map(originOf2).filter((origin) => origin !== null && Object.hasOwn(base, origin)));
+  for (const old of Object.keys(base)) if (!claimed.has(old)) out.remove.push({ op: "remove", path: `${from}/${escapeSegment(old)}` });
+  for (const name of names) {
+    const origin = originOf2(name);
+    const known = origin !== null && Object.hasOwn(base, origin);
+    if (!known || origin !== name && claimed.has(name)) {
+      if (known) out.remove.push({ op: "remove", path: `${from}/${escapeSegment(origin)}` });
+      out.add.push({ op: "add", path: `${to}/${escapeSegment(name)}`, value: desired[name] });
+      continue;
+    }
+    if (origin !== name) out.move.push({ op: "move", from: `${to}/${escapeSegment(origin)}`, path: `${to}/${escapeSegment(name)}` });
+    diffNode(node.item, base[origin], desired[name], origins, `${from}/${escapeSegment(origin)}`, `${to}/${escapeSegment(name)}`, out);
+  }
+}
+var STATUS_PLACEHOLDER_ID = /<GlobalStatusPlaceHolderImpl_([a-z][a-z0-9_]{0,31})\/>/g;
+var isOwnManualBlock = (block, id) => block.id === id && block.manual && !block.error;
+function manualBlockText(id, ops) {
+  const lines = ops.map((op) => `  ${JSON.stringify(op)}`).join(",\n");
+  return `<GlobalUpdateVariable_${id}>
+${MANUAL_ANALYSIS}
+<GVUJSONPatch>
+[
+${lines}
+]
+</GVUJSONPatch>
+</GlobalUpdateVariable_${id}>`;
+}
+function withManualBlock(text, id, ops) {
+  const source = String(text ?? "");
+  const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map((match) => match[1]);
+  let body = stripStatusPlaceholders(source);
+  const manual = extractBlocks(body, String).filter((block) => isOwnManualBlock(block, id));
+  if (manual.length === 0 && ops.length === 0) return source;
+  for (const block of manual.reverse()) body = body.slice(0, block.start).trimEnd() + body.slice(block.end);
+  body = body.trimEnd();
+  if (ops.length > 0) body = `${body}
+
+${manualBlockText(id, ops)}`;
+  return withStatusPlaceholders(body, placeholders);
+}
+function manualPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
+  const blocks = extractBlocks(stripStatusPlaceholders(String(text ?? "")), readPatch).filter((block) => !isOwnManualBlock(block, decl.id));
+  const base = settleBlocks(decl, parentData, blocks).data;
+  const result = applyPatch2(decl.schema, base, diffData(decl.schema, base, desired, origins));
+  return { ops: result.applied, data: result.data, rejected: result.rejected, adjusted: !sameData(result.data, desired) };
+}
 function swipeVariables(message) {
   const all = message?.variables;
   if (typeof all !== "object" || all === null) return [];
@@ -1208,6 +1284,14 @@ function swipeVariables(message) {
 function registeredIdsOf(variables) {
   const registry = variables[REGISTRY_KEY];
   return typeof registry === "object" && registry !== null ? Object.keys(registry).filter((id) => checkId(id) === null) : [];
+}
+function countRegisteredIds(chat) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const message of chat) {
+    const ids = new Set(swipeVariables(message).flatMap(registeredIdsOf));
+    for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
 }
 function clearRegisteredIds(chat, requested, until = chat.length) {
   const ids = requested?.filter((id) => checkId(id) === null);
@@ -1237,6 +1321,7 @@ var REPLACING_GENERATION_TYPES = /* @__PURE__ */ new Set(["swipe", "continue"]);
 var NON_REPLY_TYPES = /* @__PURE__ */ new Set(["command", "first_message", "extension"]);
 var PREPARE_GRACE_MS = 1e4;
 var TOUCHED_POLL_MS = 1e3;
+var CLEAR_SAVE_ATTEMPTS = 3;
 var state = {
   /** @type {Map<string, object>} 当前聊天生效的声明，键为 ID */
   decls: /* @__PURE__ */ new Map(),
@@ -1275,7 +1360,7 @@ var hostWindow = window.parent ?? window;
 var notifier = globalThis.toastr ?? hostWindow.toastr;
 var tavernContext = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
 var readInitVar = (text) => (globalThis.YAML ?? hostWindow.YAML).parse(substitudeMacros(text));
-function readPatch(text) {
+function readJsonOrYaml(text) {
   try {
     return JSON.parse(text);
   } catch (jsonError) {
@@ -1286,7 +1371,7 @@ function readPatch(text) {
     }
   }
 }
-var blocksIn = (text) => extractBlocks(text, readPatch);
+var blocksIn = (text) => extractBlocks(text, readJsonOrYaml);
 var MAX_REJECTION_LINES = 3;
 function reportRejections(id, messageId, rejected) {
   for (const { operation, reason } of rejected) {
@@ -1558,6 +1643,7 @@ function activeDecls(decls, foreignFloor) {
   }
   return active;
 }
+var sameList = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var targetFloorOf = (round) => round.target ? tavernContext().chat.indexOf(round.target) : -1;
 function matchesRound(round, messageId, type) {
   if (!round?.ready || NON_REPLY_TYPES.has(type) || round.chatKey !== currentChatKey()) return false;
@@ -1705,6 +1791,123 @@ function onMessageReceived(messageId, type) {
   }
   renderDisplay(messageId);
 }
+function clearWorldbookNames() {
+  const names = activeWorldbookNames({ strict: true });
+  const context = tavernContext();
+  const group = context.groupId ? context.groups?.find((item) => item.id === context.groupId) : null;
+  for (const avatar of group?.members ?? []) {
+    const books = getCharWorldbookNames(avatar);
+    if (books.primary) names.push(books.primary);
+    names.push(...books.additional);
+  }
+  return [...new Set(names)];
+}
+async function readMentionedIds() {
+  const names = clearWorldbookNames();
+  const context = tavernContext();
+  const mentioned = /* @__PURE__ */ new Set();
+  const failed = [];
+  const note = (comment) => {
+    const matched = matchEntryComment(String(comment ?? ""));
+    if (matched?.kind === "structure") mentioned.add(matched.id);
+  };
+  for (const name of names) {
+    try {
+      const response = await hostWindow.fetch("/api/worldinfo/get", {
+        method: "POST",
+        headers: context.getRequestHeaders(),
+        body: JSON.stringify({ name }),
+        cache: "no-cache"
+      });
+      if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
+      const book = await response.json();
+      for (const entry of Object.values(book?.entries ?? {})) note(entry?.comment);
+      for (const entry of await getWorldbook(name)) note(entry.name);
+    } catch (error) {
+      failed.push(name);
+      console.warn(`[GVU] 读取世界书“${name}”失败`, error);
+    }
+  }
+  return { names, mentioned, failed };
+}
+async function listStoredIds() {
+  const chatKey = currentChatKey();
+  let check;
+  let blocked = null;
+  try {
+    check = await readMentionedIds();
+    if (check.failed.length > 0) blocked = `读取世界书“${check.failed.join("、")}”失败，无法确认哪些 ID 已取消挂载`;
+  } catch (error) {
+    check = { mentioned: /* @__PURE__ */ new Set() };
+    blocked = `无法读取绑定的世界书：${error.message}`;
+  }
+  if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新打开");
+  const ids = [...countRegisteredIds(tavernContext().chat)].map(([id, floors]) => ({ id, floors, active: check.mentioned.has(id) }));
+  return { ids, blocked, unsaved: [...state.pendingClear.get(chatKey)?.keys() ?? []] };
+}
+function chatLocator() {
+  const context = tavernContext();
+  const chatId = context.getCurrentChatId();
+  if (context.groupId) return ["/api/chats/group/get", { id: chatId }];
+  const character = context.characters?.[context.characterId];
+  return ["/api/chats/get", { ch_name: character?.name, file_name: chatId, avatar_url: character?.avatar }];
+}
+async function savedChatHasNone([url, body], ids) {
+  const context = tavernContext();
+  const response = await hostWindow.fetch(url, { method: "POST", headers: context.getRequestHeaders(), body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(`读取聊天返回 ${response.status}`);
+  const lines = await response.json();
+  if (!Array.isArray(lines) || lines.length < 2) throw new Error("服务器上的聊天为空");
+  const remaining = countRegisteredIds(lines);
+  return ids.every((id) => !remaining.has(id));
+}
+async function saveClearedChat(chatKey, locator, ids) {
+  const context = tavernContext();
+  let lastError = null;
+  for (let attempt = 0; attempt < CLEAR_SAVE_ATTEMPTS; attempt += 1) {
+    if (currentChatKey() !== chatKey) break;
+    try {
+      await context.saveChat();
+      if (await savedChatHasNone(locator, ids)) return true;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError) console.warn("[GVU] 清除后保存聊天失败", lastError);
+  return false;
+}
+async function clearStoredIds(ids, chatKey) {
+  const version = state.worldinfoVersion;
+  const check = await readMentionedIds();
+  if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新选择");
+  if (state.worldinfoVersion !== version) throw new Error("核对期间有世界书被保存，请再试一次");
+  if (check.failed.length > 0) throw new Error(`读取世界书“${check.failed.join("、")}”失败，无法确认 ID 是否已取消挂载`);
+  if (!sameList(check.names, clearWorldbookNames())) throw new Error("世界书的挂载状态在核对期间有变化，请再试一次");
+  if (isGenerating()) throw new Error("正在生成回复，请在生成结束后再清除");
+  const active = ids.filter((id) => check.mentioned.has(id));
+  if (active.length > 0) throw new Error(`${active.join("、")} 仍出现在生效的世界书中，请先取消挂载`);
+  const locator = chatLocator();
+  const changed = clearRegisteredIds(tavernContext().chat, ids);
+  if (state.round?.chatKey === chatKey) for (const id of ids) state.round.decls.delete(id);
+  for (const id of ids) state.decls.delete(id);
+  void refreshChat();
+  const seq = ++state.clearSeq;
+  const pending = state.pendingClear.get(chatKey) ?? /* @__PURE__ */ new Map();
+  for (const id of ids) pending.set(id, seq);
+  state.pendingClear.set(chatKey, pending);
+  const unsaved = [...pending.keys()];
+  const saved = await saveClearedChat(chatKey, locator, unsaved);
+  if (saved) {
+    for (const [id, owner] of pending) if (owner <= seq) pending.delete(id);
+    if (pending.size === 0 && state.pendingClear.get(chatKey) === pending) state.pendingClear.delete(chatKey);
+  }
+  return { changed, saved };
+}
+async function retryClearSave(chatKey) {
+  const ids = [...state.pendingClear.get(chatKey)?.keys() ?? []];
+  if (ids.length === 0 || currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新打开");
+  return (await clearStoredIds(ids, chatKey)).saved;
+}
 function assertIdle() {
   if (isGenerating()) throw new Error("正在生成回复，请在生成结束后再试");
   if (state.declsChat !== currentChatKey()) throw new Error("世界书尚未读取完成，请稍后再试");
@@ -1766,6 +1969,106 @@ async function reloadInitialData() {
   renderAllDisplays();
   return { loaded: [...scan.decls.keys()], initialized, problems: scan.problems };
 }
+var STALE_MESSAGE = "回复已变化，请重新修改";
+var FOREIGN_MESSAGE = "与其他扩展的变量同名，不能修改";
+var staleError = () => Object.assign(new Error(STALE_MESSAGE), { stale: true });
+function latestAssistantFloor() {
+  for (let floor = lastMessageId(); floor >= 0; floor -= 1) if (isAssistantFloor(floor)) return floor;
+  return -1;
+}
+function latestData(decl, floor, blocks) {
+  const record = floor >= 0 ? ownRecord(readFloorVariables(floor), decl.id) : findParentRecord(decl.id, lastMessageId() + 1);
+  if (record) return conformData(decl.schema, record.data, decl.defaultData);
+  return floor >= 0 ? settleBlocks(decl, parentBase(decl, floor), blocks).data : structuredClone(decl.defaultData);
+}
+async function readDataPage() {
+  const chatKey = currentChatKey();
+  if (!chatKey) return { chat: false };
+  const { ids: stored, blocked, unsaved } = await listStoredIds();
+  return withFloorCache(() => {
+    const ready = state.declsChat === chatKey;
+    const floor = latestAssistantFloor();
+    const message = tavernContext().chat[floor];
+    const text = floor >= 0 ? isAssistantFloor(floor).message : "";
+    const blocks = blocksIn(text);
+    const storedById = new Map(stored.map((entry) => [entry.id, entry]));
+    const decls = ready ? [...state.decls.values()] : [];
+    const items = decls.map((decl) => {
+      const foreign = isForeignAt(floor >= 0 ? floor : lastMessageId(), decl.id);
+      return {
+        id: decl.id,
+        mounted: true,
+        active: true,
+        floors: storedById.get(decl.id)?.floors ?? 0,
+        schema: decl.schema,
+        defaults: decl.defaultData,
+        data: foreign ? null : latestData(decl, floor, blocks),
+        manual: blocks.some((block) => block.id === decl.id && block.manual && !block.error),
+        blocker: foreign ? FOREIGN_MESSAGE : floor < 0 ? "收到第一条回复后可修改" : null
+      };
+    });
+    for (const entry of stored) {
+      if (state.decls.has(entry.id) && ready) continue;
+      items.push({
+        ...entry,
+        mounted: false,
+        schema: null,
+        defaults: null,
+        data: findParentRecord(entry.id, lastMessageId() + 1)?.data ?? null,
+        manual: false,
+        blocker: !ready ? "世界书尚未读取完成，请稍后再试" : entry.active ? "结构未能加载，只能查看" : "未挂载，只能查看"
+      });
+    }
+    const json = Object.fromEntries(items.filter((item) => item.mounted && item.data !== null).map((item) => [item.id, JSON.stringify(item.data)]));
+    return { chat: true, ready, floor, blocked, unsaved, items, snapshot: { chatKey, floor, message, swipeId: message?.swipe_id ?? 0, text, json } };
+  });
+}
+var isEditingFloor = (floor) => $(`#chat .mes[mesid="${floor}"] #curEditTextarea`).length > 0;
+function prepareManualWrite(id, snapshot) {
+  assertIdle();
+  if (snapshot?.chatKey !== currentChatKey()) throw new Error("聊天已切换，请重新打开");
+  const decl = state.decls.get(id);
+  if (!decl) throw new Error(`${id} 未挂载，不能修改`);
+  const target = withFloorCache(() => {
+    const floor = latestAssistantFloor();
+    if (floor < 0) throw new Error("收到第一条回复后可修改");
+    if (isForeignAt(floor, id)) throw new Error(FOREIGN_MESSAGE);
+    const message = tavernContext().chat[floor];
+    const text = isAssistantFloor(floor).message;
+    const unchanged = floor === snapshot.floor && message === snapshot.message && (message.swipe_id ?? 0) === snapshot.swipeId && text === snapshot.text && JSON.stringify(latestData(decl, floor, blocksIn(text))) === snapshot.json[id];
+    if (!unchanged) throw staleError();
+    return { decl, floor, text, message };
+  });
+  if (isEditingFloor(target.floor)) throw new Error(`第 ${target.floor} 楼正在编辑，请先完成编辑`);
+  return target;
+}
+async function writeManualBlock({ decl, floor, text, message }, ops) {
+  const next = withManualBlock(text, decl.id, ops);
+  if (next !== text) await setChatMessages([{ message_id: floor, message: next }], { refresh: "affected" });
+  if (tavernContext().chat[floor] !== message) throw staleError();
+  withFloorCache(() => {
+    settleFloor(floor, /* @__PURE__ */ new Map([[decl.id, decl]]));
+    for (let later = floor + 1; later <= lastMessageId(); later += 1) refreshCopies(later);
+  });
+  renderDisplay(floor);
+  await tavernContext().saveChat();
+}
+async function saveManualEdit(id, desired, snapshot, origins) {
+  const target = prepareManualWrite(id, snapshot);
+  const { decl, floor, text } = target;
+  const edit = withFloorCache(() => manualPatch(decl, parentBase(decl, floor), text, desired, { origins, readPatch: readJsonOrYaml }));
+  if (edit.rejected.length > 0) {
+    const { operation, reason } = edit.rejected[0];
+    throw new Error(`修改未通过校验：${reason.startsWith("/") ? reason : `${operation?.path}：${reason}`}`);
+  }
+  await writeManualBlock(target, edit.ops);
+  return { floor, data: edit.data, adjusted: edit.adjusted };
+}
+async function revertManualEdit(id, snapshot) {
+  const target = prepareManualWrite(id, snapshot);
+  await writeManualBlock(target, []);
+  return { floor: target.floor };
+}
 function ensureStyle() {
   if ($(`#${STYLE_ID}`).length > 0) return;
   $("head").append(
@@ -1814,8 +2117,8 @@ function guarded(name, handler) {
     try {
       await handler(...args);
     } catch (error) {
-      console.error(`[GVU] ${name} 处理失败`, error);
-      notifier?.error(`${name} 处理失败：${error.message}`, "GVU");
+      console.error(`[GVU] ${name}失败`, error);
+      notifier?.error(`${name}失败：${error.message}`, "GVU");
     }
   };
 }
@@ -2723,9 +3026,832 @@ function Skeleton({ rows = 4 }) {
   return /* @__PURE__ */ a3("div", { "aria-hidden": "true", style: { display: "grid", gap: "14px", padding: "6px 2px" }, children: Array.from({ length: rows }, (_3, index) => /* @__PURE__ */ a3("div", { class: "skel", style: { width: `${88 - index * 17 % 40}%` } }, index)) });
 }
 
+// src/ui/pages/data/draft.js
+var escapeSegment2 = (segment) => segment.replace(/~/g, "~0").replace(/\//g, "~1");
+var FORBIDDEN_NAMES2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var pointer = (segments) => segments.map((segment) => `/${escapeSegment2(segment)}`).join("");
+var isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var valueAt2 = (data, segments) => segments.reduce((current2, key) => isObject(current2) && Object.hasOwn(current2, key) ? current2[key] : void 0, data);
+function setAt(data, segments, value) {
+  if (segments.length === 0) return value;
+  const [head, ...rest] = segments;
+  return { ...data, [head]: setAt(data[head], rest, value) };
+}
+var createDraft = (data) => ({ data: structuredClone(data), origins: {} });
+var setValue = (draft, segments, value) => ({ ...draft, data: setAt(draft.data, segments, value) });
+var originOf = (origins, parent, name) => {
+  const names = origins[parent] ?? {};
+  return Object.hasOwn(names, name) ? names[name] : name;
+};
+function moveOrigins(origins, from, to) {
+  return Object.fromEntries(
+    Object.entries(origins).flatMap(([key, names]) => {
+      if (key !== from && !key.startsWith(`${from}/`)) return [[key, names]];
+      return to === null ? [] : [[to + key.slice(from.length), names]];
+    })
+  );
+}
+function withName(origins, parent, name, origin) {
+  const names = { ...origins[parent] };
+  if (origin === void 0) delete names[name];
+  else names[name] = origin;
+  return { ...origins, [parent]: names };
+}
+function renameMember(draft, parentSegments, from, to) {
+  const parent = pointer(parentSegments);
+  const origin = originOf(draft.origins, parent, from);
+  const moved = moveOrigins(draft.origins, `${parent}/${escapeSegment2(from)}`, `${parent}/${escapeSegment2(to)}`);
+  const members = Object.fromEntries(Object.entries(valueAt2(draft.data, parentSegments)).map(([key, value]) => [key === from ? to : key, value]));
+  return { data: setAt(draft.data, parentSegments, members), origins: withName(withName(moved, parent, from), parent, to, origin) };
+}
+function addMember(draft, parentSegments, name, value) {
+  const parent = pointer(parentSegments);
+  return { data: setAt(draft.data, parentSegments, { ...valueAt2(draft.data, parentSegments), [name]: value }), origins: withName(draft.origins, parent, name, null) };
+}
+function removeMember(draft, parentSegments, name) {
+  const parent = pointer(parentSegments);
+  const members = { ...valueAt2(draft.data, parentSegments) };
+  delete members[name];
+  const origins = withName(moveOrigins(draft.origins, `${parent}/${escapeSegment2(name)}`, null), parent, name);
+  return { data: setAt(draft.data, parentSegments, members), origins };
+}
+function originSegments(schema, origins, segments) {
+  let node = schema;
+  const result = [];
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (node.kind === "branch") {
+      node = node.children[segment];
+      result.push(segment);
+    } else if (node.kind === "dynamic") {
+      const origin = originOf(origins, pointer(segments.slice(0, index)), segment);
+      if (origin === null) return null;
+      node = node.item;
+      result.push(origin);
+    } else return null;
+  }
+  return result;
+}
+function changeAt(schema, loaded, draft, segments) {
+  const origin = originSegments(schema, draft.origins, segments);
+  if (origin === null) return "new";
+  if (segments.length > 0 && origin.at(-1) !== segments.at(-1)) return "renamed";
+  return sameData(valueAt2(loaded, origin), valueAt2(draft.data, segments)) ? null : "changed";
+}
+function revertLeaf(schema, loaded, draft, segments) {
+  return setValue(draft, segments, structuredClone(valueAt2(loaded, originSegments(schema, draft.origins, segments))));
+}
+var changesOf = (schema, loaded, draft) => diffData(schema, loaded, draft.data, draft.origins);
+function collectErrors(node, value, segments = [], out = {}) {
+  if (node.kind === "leaf") {
+    const problem = leafError(node, value);
+    if (problem) out[pointer(segments)] = problem;
+    return out;
+  }
+  const children = node.kind === "branch" ? Object.entries(node.children) : Object.keys(value ?? {}).map((key) => [key, node.item]);
+  for (const [key, child] of children) collectErrors(child, value?.[key], [...segments, key], out);
+  return out;
+}
+function memberNameError(name, siblings) {
+  if (name === "") return "名称不能为空";
+  if (/[.[\]]/.test(name)) return "名称不能包含 . [ ]";
+  if (FORBIDDEN_NAMES2.has(name)) return "名称不能使用保留字";
+  if (siblings.includes(name)) return "已有同名成员";
+  return null;
+}
+function newMember(itemNode, presets, name) {
+  return isObject(presets) && Object.hasOwn(presets, name) ? structuredClone(presets[name]) : defaultValue(itemNode);
+}
+function parseNumber(text) {
+  const trimmed = String(text).trim();
+  const number = trimmed === "" ? NaN : Number(trimmed);
+  return Number.isFinite(number) ? number : null;
+}
+var clamp = (leaf, number) => leaf.min === void 0 ? number : Math.min(Math.max(number, leaf.min), leaf.max);
+function stepOf(leaf) {
+  if (leaf.type === "int" || leaf.min === void 0 || leaf.max <= leaf.min) return 1;
+  return 10 ** (Math.floor(Math.log10(leaf.max - leaf.min)) - 2);
+}
+function stepValue(leaf, value, direction) {
+  const step = stepOf(leaf);
+  const decimals = Math.max(0, -Math.floor(Math.log10(step)));
+  return clamp(leaf, Number((value + step * direction).toFixed(decimals)));
+}
+function parseSource(schema, text, read) {
+  let raw;
+  try {
+    raw = read(text);
+  } catch (error) {
+    return { ok: false, error: `无法解析：${error.message}` };
+  }
+  return normalizeValue(schema, raw);
+}
+
+// src/ui/pages/data/tree.jsx
+var collapsedById = /* @__PURE__ */ new Map();
+function useCollapsed(id) {
+  const [closed, setClosed] = d2(() => collapsedById.get(id) ?? /* @__PURE__ */ new Set());
+  const toggle = (path) => {
+    const next = new Set(closed);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    collapsedById.set(id, next);
+    setClosed(next);
+  };
+  return { closed, toggle };
+}
+function Group2({ segments, label, count = null, change = null, actions, title, fold, children }) {
+  const path = pointer(segments);
+  const open2 = !fold.closed.has(path);
+  return /* @__PURE__ */ a3("div", { class: cx("dv-group", change && "is-changed"), children: [
+    /* @__PURE__ */ a3("div", { class: "dv-head", children: [
+      title ?? /* @__PURE__ */ a3("button", { type: "button", class: "dv-toggle", "aria-expanded": String(open2), onClick: () => fold.toggle(path), children: [
+        /* @__PURE__ */ a3(Icon, { name: "chev", size: 14, class: "dv-chev" }),
+        /* @__PURE__ */ a3("span", { class: "dv-label", children: label }),
+        count !== null && /* @__PURE__ */ a3("span", { class: "dv-count num", children: count })
+      ] }),
+      actions && /* @__PURE__ */ a3("span", { class: "dv-head-acts", children: actions })
+    ] }),
+    open2 && /* @__PURE__ */ a3("div", { class: "dv-kids", children })
+  ] });
+}
+function Runs({ items }) {
+  const out = [];
+  let run = [];
+  const flush = () => {
+    if (run.length > 0) out.push(/* @__PURE__ */ a3("div", { class: "dv-rows", children: run }, `rows-${out.length}`));
+    run = [];
+  };
+  for (const [isLeaf, element] of items) {
+    if (isLeaf) run.push(element);
+    else {
+      flush();
+      out.push(element);
+    }
+  }
+  flush();
+  return out;
+}
+var isObject2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function LeafValue({ value }) {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return /* @__PURE__ */ a3("span", { class: "faint", children: "—" });
+    return /* @__PURE__ */ a3("span", { class: "dv-tags", children: value.map((item, index) => /* @__PURE__ */ a3("span", { class: "dv-tag", children: typeof item === "string" ? item : JSON.stringify(item) }, index)) });
+  }
+  if (typeof value === "number") return /* @__PURE__ */ a3("span", { class: "num", children: value });
+  if (typeof value === "boolean") return /* @__PURE__ */ a3("span", { children: value ? "是" : "否" });
+  if (value === "") return /* @__PURE__ */ a3("span", { class: "faint", children: "—" });
+  return /* @__PURE__ */ a3("span", { children: typeof value === "string" ? value : JSON.stringify(value) });
+}
+function Entries({ value, node, segments, fold }) {
+  const items = Object.entries(value).map(([key, child]) => {
+    const childNode = node?.kind === "branch" ? node.children[key] : node?.kind === "dynamic" ? node.item : void 0;
+    const path = [...segments, key];
+    if (isObject2(child)) {
+      const count = childNode?.kind === "dynamic" ? Object.keys(child).length : null;
+      return [
+        false,
+        /* @__PURE__ */ a3(Group2, { segments: path, label: key, count, fold, children: /* @__PURE__ */ a3(Entries, { value: child, node: childNode, segments: path, fold }) }, key)
+      ];
+    }
+    return [
+      true,
+      /* @__PURE__ */ a3("div", { class: "dv-row", children: [
+        /* @__PURE__ */ a3("span", { class: "dv-key", children: key }),
+        /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafValue, { value: child }) })
+      ] }, key)
+    ];
+  });
+  return /* @__PURE__ */ a3(Runs, { items });
+}
+function ViewTree({ id, value, schema }) {
+  const fold = useCollapsed(id);
+  return /* @__PURE__ */ a3("div", { class: "dv", children: isObject2(value) ? /* @__PURE__ */ a3(Entries, { value, node: schema, segments: [], fold }) : /* @__PURE__ */ a3("div", { class: "dv-rows", children: /* @__PURE__ */ a3("div", { class: "dv-row", children: /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafValue, { value }) }) }) }) });
+}
+
+// src/ui/pages/data/editor.jsx
+var SEGMENTED_MAX_OPTIONS = 4;
+var SEGMENTED_MAX_CHARS = 12;
+var LONG_TEXT = 40;
+function NumberField({ leaf, value, onChange, label, disabled }) {
+  const [text, setText] = d2(String(value));
+  const focused = T2(false);
+  A2(() => {
+    if (!focused.current) setText(String(value));
+  }, [value]);
+  const current2 = typeof value === "number" ? value : clamp(leaf, 0);
+  const step = (direction) => {
+    const next = stepValue(leaf, current2, direction);
+    setText(String(next));
+    onChange(next);
+  };
+  const nonNegative = leaf.min !== void 0 && leaf.min >= 0;
+  return /* @__PURE__ */ a3("span", { class: "dv-numfield", children: [
+    /* @__PURE__ */ a3("button", { type: "button", class: "dv-step", "aria-label": `${label}减少`, disabled: disabled || leaf.min !== void 0 && current2 <= leaf.min, onClick: () => step(-1), children: /* @__PURE__ */ a3(Icon, { name: "minus", size: 14 }) }),
+    /* @__PURE__ */ a3(
+      "input",
+      {
+        class: "input dv-num",
+        type: "text",
+        inputMode: nonNegative ? leaf.type === "int" ? "numeric" : "decimal" : void 0,
+        value: text,
+        "aria-label": label,
+        disabled,
+        onFocus: () => {
+          focused.current = true;
+        },
+        onInput: (event) => {
+          const raw = event.currentTarget.value;
+          setText(raw);
+          const number = parseNumber(raw);
+          onChange(number === null ? raw : number);
+        },
+        onBlur: (event) => {
+          focused.current = false;
+          const number = parseNumber(event.currentTarget.value);
+          if (number === null) return;
+          const bounded = clamp(leaf, number);
+          setText(String(bounded));
+          if (bounded !== number) onChange(bounded);
+        }
+      }
+    ),
+    /* @__PURE__ */ a3("button", { type: "button", class: "dv-step", "aria-label": `${label}增加`, disabled: disabled || leaf.max !== void 0 && current2 >= leaf.max, onClick: () => step(1), children: /* @__PURE__ */ a3(Icon, { name: "plus", size: 14 }) }),
+    leaf.min !== void 0 && /* @__PURE__ */ a3("span", { class: "dv-limit num", children: [
+      leaf.min,
+      "–",
+      leaf.max
+    ] })
+  ] });
+}
+function TextField({ leaf, value, onChange, label, disabled }) {
+  const [long] = d2(() => (leaf.maxLength ?? 0) > LONG_TEXT || value.length > LONG_TEXT || value.includes("\n"));
+  const count = [...value].length;
+  const props = { value, "aria-label": label, disabled, onInput: (event) => onChange(event.currentTarget.value) };
+  return /* @__PURE__ */ a3("span", { class: cx("dv-text", long && "is-long"), children: [
+    long ? /* @__PURE__ */ a3("textarea", { class: "textarea", rows: 3, ...props }) : /* @__PURE__ */ a3("input", { class: "input", type: "text", ...props }),
+    leaf.maxLength !== void 0 && /* @__PURE__ */ a3("span", { class: cx("dv-limit num", count > leaf.maxLength && "is-over"), children: [
+      count,
+      "/",
+      leaf.maxLength
+    ] })
+  ] });
+}
+function TagsField({ leaf, value, onChange, label, disabled }) {
+  const [text, setText] = d2("");
+  const full = leaf.maxItems !== void 0 && value.length >= leaf.maxItems;
+  const add = (event) => {
+    const item = event.currentTarget.value.trim();
+    if (item === "") return;
+    onChange([...value, item]);
+    setText("");
+  };
+  return /* @__PURE__ */ a3("span", { class: "dv-tags", children: [
+    value.map((item, index) => /* @__PURE__ */ a3("span", { class: "dv-tag", children: [
+      item,
+      /* @__PURE__ */ a3("button", { type: "button", "aria-label": `移除 ${item}`, disabled, onClick: () => onChange(value.filter((_3, position) => position !== index)), children: /* @__PURE__ */ a3(Icon, { name: "x", size: 12 }) })
+    ] }, `${index}:${item}`)),
+    !full && /* @__PURE__ */ a3(
+      "input",
+      {
+        class: "dv-tag-add",
+        type: "text",
+        placeholder: "添加",
+        "aria-label": `添加${label}`,
+        value: text,
+        disabled,
+        onInput: (event) => setText(event.currentTarget.value),
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          add(event);
+        },
+        onBlur: add
+      }
+    ),
+    leaf.maxItems !== void 0 && /* @__PURE__ */ a3("span", { class: cx("dv-limit num", value.length > leaf.maxItems && "is-over"), children: [
+      value.length,
+      "/",
+      leaf.maxItems
+    ] })
+  ] });
+}
+function EnumField({ leaf, value, onChange, label, disabled }) {
+  const options = leaf.options.map((option) => ({ value: option, label: option, disabled }));
+  if (leaf.options.length <= SEGMENTED_MAX_OPTIONS && leaf.options.join("").length <= SEGMENTED_MAX_CHARS) {
+    return /* @__PURE__ */ a3(Segmented, { size: "sm", label, options, value, onChange });
+  }
+  return /* @__PURE__ */ a3(Dropdown, { label, options, value, onChange, disabled });
+}
+function LeafControl({ leaf, ...props }) {
+  switch (leaf.type) {
+    case "int":
+    case "num":
+      return /* @__PURE__ */ a3(NumberField, { leaf, ...props });
+    case "bool":
+      return /* @__PURE__ */ a3(Switch, { checked: props.value, onChange: props.onChange, label: props.label, disabled: props.disabled });
+    case "enum":
+      return /* @__PURE__ */ a3(EnumField, { leaf, ...props });
+    case "str[]":
+      return /* @__PURE__ */ a3(TagsField, { leaf, ...props });
+    default:
+      return /* @__PURE__ */ a3(TextField, { leaf, ...props });
+  }
+}
+function NameInput({ initial = "", siblings, label, onDone }) {
+  const { pushLayer } = usePanel();
+  const [text, setText] = d2(initial);
+  const [error, setError] = d2(null);
+  const input = T2(null);
+  const done = T2(false);
+  const finish = (name) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(name);
+  };
+  A2(() => {
+    input.current?.focus();
+    input.current?.select();
+    return pushLayer(() => finish(null));
+  }, []);
+  const submit = () => {
+    const name = input.current.value.trim();
+    if (name === "" || name === initial) return finish(null);
+    const problem = memberNameError(name, siblings);
+    if (problem) setError(problem);
+    else finish(name);
+  };
+  return /* @__PURE__ */ a3("span", { class: "dv-name", children: [
+    /* @__PURE__ */ a3(
+      "input",
+      {
+        ref: input,
+        class: cx("input", error && "is-invalid"),
+        type: "text",
+        value: text,
+        "aria-label": label,
+        "aria-invalid": error ? "true" : void 0,
+        onInput: (event) => {
+          setText(event.currentTarget.value);
+          setError(null);
+        },
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          submit();
+        },
+        onBlur: submit
+      }
+    ),
+    error && /* @__PURE__ */ a3("span", { class: "field-error", children: error })
+  ] });
+}
+function MemberMenu({ name, onRename, onRemove }) {
+  return /* @__PURE__ */ a3(
+    Menu,
+    {
+      label: `${name} 的操作`,
+      title: name,
+      items: [
+        { label: "改名", icon: "edit", onSelect: onRename },
+        { label: "删除", icon: "trash", danger: true, onSelect: onRemove }
+      ]
+    }
+  );
+}
+function LeafRow({ label, leaf, segments, ctx, member }) {
+  const [renaming, setRenaming] = d2(false);
+  const value = valueAt2(ctx.draft.data, segments);
+  const change = changeAt(ctx.schema, ctx.loaded, ctx.draft, segments);
+  const error = ctx.errors[pointer(segments)];
+  const [wide] = d2(() => leaf.type === "str[]" || leaf.type === "str" && ((leaf.maxLength ?? 0) > LONG_TEXT || value.length > LONG_TEXT || value.includes("\n")));
+  const key = renaming ? /* @__PURE__ */ a3(
+    NameInput,
+    {
+      initial: label,
+      siblings: member.siblings,
+      label: `${label} 的新名称`,
+      onDone: (name) => {
+        setRenaming(false);
+        if (name !== null) member.onRename(name);
+      }
+    }
+  ) : label;
+  return /* @__PURE__ */ a3("div", { class: cx("dv-row", change && "is-changed", wide && "is-wide"), children: [
+    /* @__PURE__ */ a3("span", { class: "dv-key", children: key }),
+    /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafControl, { leaf, value, label, disabled: ctx.disabled, onChange: (next) => ctx.update((draft) => setValue(draft, segments, next)) }) }),
+    change === "changed" && /* @__PURE__ */ a3(IconButton, { icon: "undo", label: `还原 ${label}`, class: "dv-revert", disabled: ctx.disabled, onClick: () => ctx.update((draft) => revertLeaf(ctx.schema, ctx.loaded, draft, segments)) }),
+    member && !renaming && /* @__PURE__ */ a3(MemberMenu, { name: label, onRename: () => setRenaming(true), onRemove: member.onRemove }),
+    error && /* @__PURE__ */ a3("span", { class: "field-error dv-error", children: error })
+  ] });
+}
+function NodeGroup({ label, node, segments, ctx, member }) {
+  const [renaming, setRenaming] = d2(false);
+  const [adding, setAdding] = d2(false);
+  const value = valueAt2(ctx.draft.data, segments);
+  const names = node.kind === "dynamic" ? Object.keys(value) : [];
+  const title = renaming ? /* @__PURE__ */ a3(
+    NameInput,
+    {
+      initial: label,
+      siblings: member.siblings,
+      label: `${label} 的新名称`,
+      onDone: (name) => {
+        setRenaming(false);
+        if (name !== null) member.onRename(name);
+      }
+    }
+  ) : void 0;
+  const actions = /* @__PURE__ */ a3($2, { children: [
+    node.kind === "dynamic" && /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", icon: "plus", disabled: ctx.disabled || adding, onClick: () => setAdding(true), children: "添加" }),
+    member && !renaming && /* @__PURE__ */ a3(MemberMenu, { name: label, onRename: () => setRenaming(true), onRemove: member.onRemove })
+  ] });
+  const change = segments.length > 0 ? changeAt(ctx.schema, ctx.loaded, ctx.draft, segments) : null;
+  return /* @__PURE__ */ a3(
+    Group2,
+    {
+      segments,
+      label,
+      count: node.kind === "dynamic" ? names.length : null,
+      change: change === "new" || change === "renamed" ? change : null,
+      title,
+      actions,
+      fold: ctx.fold,
+      children: [
+        /* @__PURE__ */ a3(Children, { node, segments, ctx }),
+        adding && /* @__PURE__ */ a3("div", { class: "dv-rows", children: /* @__PURE__ */ a3("div", { class: "dv-row", children: /* @__PURE__ */ a3(
+          NameInput,
+          {
+            siblings: names,
+            label: `${label} 的新成员名称`,
+            onDone: (name) => {
+              setAdding(false);
+              if (name !== null) ctx.update((draft) => addMember(draft, segments, name, newMember(node.item, valueAt2(ctx.defaults, segments), name)));
+            }
+          }
+        ) }) })
+      ]
+    }
+  );
+}
+function Node({ label, node, segments, ctx, member }) {
+  if (node.kind === "leaf") return /* @__PURE__ */ a3(LeafRow, { label, leaf: node, segments, ctx, member });
+  return /* @__PURE__ */ a3(NodeGroup, { label, node, segments, ctx, member });
+}
+function Children({ node, segments, ctx }) {
+  if (node.kind === "branch") {
+    const items2 = Object.entries(node.children).map(([key, child]) => [
+      child.kind === "leaf",
+      /* @__PURE__ */ a3(Node, { label: key, node: child, segments: [...segments, key], ctx }, key)
+    ]);
+    return /* @__PURE__ */ a3(Runs, { items: items2 });
+  }
+  const names = Object.keys(valueAt2(ctx.draft.data, segments));
+  const items = names.map((name) => [
+    node.item.kind === "leaf",
+    /* @__PURE__ */ a3(
+      Node,
+      {
+        label: name,
+        node: node.item,
+        segments: [...segments, name],
+        ctx,
+        member: {
+          siblings: names.filter((other) => other !== name),
+          onRename: (next) => ctx.update((draft) => renameMember(draft, segments, name, next)),
+          onRemove: () => ctx.update((draft) => removeMember(draft, segments, name))
+        }
+      },
+      name
+    )
+  ]);
+  return /* @__PURE__ */ a3(Runs, { items });
+}
+function Editor({ id, ...props }) {
+  const fold = useCollapsed(id);
+  const ctx = { ...props, fold };
+  const { schema } = props;
+  return /* @__PURE__ */ a3("div", { class: "dv is-edit", children: schema.kind === "dynamic" ? /* @__PURE__ */ a3(NodeGroup, { label: id, node: schema, segments: [], ctx }) : /* @__PURE__ */ a3(Children, { node: schema, segments: [], ctx }) });
+}
+
 // src/ui/pages/data.jsx
+var GENERATING_POLL_MS = 1e3;
+var GENERATING_NOTICE = "正在生成，结束后可修改";
+var MODES = [
+  { value: "view", label: "查看" },
+  { value: "edit", label: "编辑" },
+  { value: "source", label: "源码" }
+];
+var OP_SIGNS = { add: ["+", "is-add"], remove: ["−", "is-del"], replace: ["~", "is-mod"], move: ["→", "is-mod"] };
+function useGenerating() {
+  const [generating, setGenerating] = d2(isGenerating);
+  A2(() => {
+    const timer = hostWindow2.setInterval(() => setGenerating(isGenerating()), GENERATING_POLL_MS);
+    return () => hostWindow2.clearInterval(timer);
+  }, []);
+  return generating;
+}
+function brief(value) {
+  if (Array.isArray(value)) return `[${value.join("、")}]`;
+  if (value !== null && typeof value === "object") return "{…}";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return String(value);
+}
+function DiffList({ changes }) {
+  return /* @__PURE__ */ a3("div", { class: "data-diff", role: "list", "aria-label": "修改差异", children: changes.map((change, index) => {
+    const [sign, kind] = OP_SIGNS[change.op];
+    return /* @__PURE__ */ a3("div", { class: "data-diff-row", role: "listitem", children: [
+      /* @__PURE__ */ a3("span", { class: cx("op", kind), "aria-hidden": "true", children: sign }),
+      change.op === "move" ? /* @__PURE__ */ a3("span", { class: "path", children: [
+        change.from,
+        " → ",
+        change.path
+      ] }) : /* @__PURE__ */ a3("span", { class: "path", children: change.path }),
+      change.op === "replace" && /* @__PURE__ */ a3("span", { class: "from", children: brief(change.old) }),
+      (change.op === "replace" || change.op === "add") && /* @__PURE__ */ a3("span", { class: "to", children: brief(change.value) })
+    ] }, index);
+  }) });
+}
+function SourceEditor({ text, onInput, error, disabled }) {
+  return /* @__PURE__ */ a3("div", { class: "data-source", children: [
+    error && /* @__PURE__ */ a3(Banner, { kind: "err", children: error }),
+    /* @__PURE__ */ a3(
+      "textarea",
+      {
+        class: cx("textarea", error && "is-invalid"),
+        spellcheck: false,
+        "aria-label": "数据源码",
+        value: text,
+        disabled,
+        onInput: (event) => onInput(event.currentTarget.value)
+      }
+    )
+  ] });
+}
 function DataPage() {
-  return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Empty, { icon: "db", title: "数据页正在重写" }) });
+  const { layout, params, confirm, ask, navigate, setLeaveGuard, setSubNav } = usePanel();
+  const [load, setLoad] = d2({ status: "loading" });
+  const [selected, setSelected] = d2(params.id ?? null);
+  const [mode, setMode] = d2("view");
+  const [draft, setDraft] = d2(null);
+  const [sourceText, setSourceText] = d2(null);
+  const [busy, setBusy] = d2(false);
+  const [saveError, setSaveError] = d2(null);
+  const [showDiff, setShowDiff] = d2(false);
+  const generating = useGenerating();
+  const page = load.status === "ready" ? load.page : null;
+  const items = page?.items ?? [];
+  const item = items.find((entry) => entry.id === selected) ?? items[0] ?? null;
+  const editable = Boolean(item?.schema && item.data !== null && !item.blocker);
+  const currentMode = editable ? mode : "view";
+  const initialSource = w2(() => item?.data == null ? "" : JSON.stringify(item.data, null, 2), [item]);
+  const source = sourceText ?? initialSource;
+  const parsed = w2(() => currentMode === "source" && sourceText !== null ? parseSource(item.schema, sourceText, readJsonOrYaml) : null, [currentMode, sourceText, item]);
+  const editDraft = draft ?? (editable ? createDraft(item.data) : null);
+  const changes = w2(() => {
+    if (currentMode === "edit" && draft) return changesOf(item.schema, item.data, draft);
+    if (parsed?.ok) return diffData(item.schema, item.data, parsed.value);
+    return [];
+  }, [currentMode, draft, parsed, item]);
+  const errors = w2(() => currentMode === "edit" && draft ? collectErrors(item.schema, draft.data) : {}, [currentMode, draft, item]);
+  const errorCount = currentMode === "source" ? parsed && !parsed.ok ? 1 : 0 : Object.keys(errors).length;
+  const dirty = currentMode === "edit" ? changes.length > 0 || errorCount > 0 : currentMode === "source" ? sourceText !== null && sourceText !== initialSource : false;
+  const dirtyRef = T2(dirty);
+  dirtyRef.current = dirty;
+  const itemRef = T2(item);
+  itemRef.current = item;
+  const reload = async () => {
+    try {
+      setLoad({ status: "ready", page: await readDataPage() });
+    } catch (error) {
+      console.warn("[GVU] 读取数据失败", error);
+      setLoad({ status: "error", message: error.message });
+    }
+  };
+  const refresh = async () => {
+    setDraft(null);
+    setSourceText(null);
+    setSaveError(null);
+    await reload();
+  };
+  A2(() => {
+    reload();
+  }, []);
+  const askDiscard = () => confirm({ title: "放弃未保存的修改？", confirmLabel: "放弃", cancelLabel: "继续编辑", danger: true });
+  const mayDiscard = async () => !dirtyRef.current || askDiscard();
+  A2(() => setLeaveGuard(dirty ? askDiscard : null), [dirty]);
+  const wasGenerating = T2(generating);
+  A2(() => {
+    if (wasGenerating.current && !generating && !dirtyRef.current) refresh();
+    wasGenerating.current = generating;
+  }, [generating]);
+  const select = async (id) => {
+    if (id === itemRef.current?.id || !await mayDiscard()) return;
+    setSelected(id);
+    setDraft(null);
+    setSourceText(null);
+    setSaveError(null);
+  };
+  A2(() => {
+    if (params.id) select(params.id);
+  }, [params.id]);
+  const changeMode = async (next) => {
+    if (next === currentMode || !await mayDiscard()) return;
+    setDraft(null);
+    setSourceText(null);
+    setSaveError(null);
+    setMode(next);
+  };
+  A2(() => {
+    if (layout !== "desk" || items.length === 0) {
+      setSubNav(null);
+      return;
+    }
+    setSubNav({ items: items.map((entry) => ({ key: entry.id, label: entry.id, meta: entry.mounted ? void 0 : "未挂载" })), current: item.id, onSelect: select });
+  }, [layout, page, item?.id]);
+  const run = (task) => async () => {
+    if (!await mayDiscard()) return;
+    setBusy(true);
+    try {
+      await runMaintenance(task)();
+    } finally {
+      setBusy(false);
+      await refresh();
+    }
+  };
+  const save = async () => {
+    if (busy || generating || errorCount > 0 || changes.length === 0) return;
+    const [desired, origins] = currentMode === "edit" ? [draft.data, draft.origins] : [parsed.value, void 0];
+    setBusy(true);
+    setSaveError(null);
+    try {
+      const { floor, adjusted } = await saveManualEdit(item.id, desired, page.snapshot, origins);
+      notifier2?.success(`已保存到第 ${floor} 楼`, "GVU");
+      if (adjusted) notifier2?.info("部分数值超出范围，已取边界", "GVU");
+      await refresh();
+    } catch (error) {
+      if (error.stale) {
+        notifier2?.warning(error.message, "GVU");
+        await refresh();
+      } else {
+        console.warn("[GVU] 保存修改失败", error);
+        setSaveError(error.message);
+        notifier2?.error(error.message, "GVU");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revert = async () => {
+    const ok = await confirm({
+      title: "还原手动修改？",
+      body: `第 ${page.floor} 楼的 ${item.id} 将回到模型结算的结果。${dirtyRef.current ? "未保存的修改也将放弃。" : ""}`,
+      confirmLabel: "还原"
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await revertManualEdit(item.id, page.snapshot);
+      notifier2?.success(`已还原 ${item.id}`, "GVU");
+    } catch (error) {
+      console.warn("[GVU] 还原失败", error);
+      notifier2?.[error.stale ? "warning" : "error"](error.message, "GVU");
+    } finally {
+      setBusy(false);
+      await refresh();
+    }
+  };
+  const clearId = async () => {
+    const id = item.id;
+    const ok = await confirm({ title: `清除 ${id} 的数据？`, body: `本聊天所有楼层中的 ${id} 数据将被删除，无法恢复。`, confirmLabel: "清除", danger: true });
+    if (!ok) return;
+    const { changed, saved } = await clearStoredIds([id], page.snapshot.chatKey);
+    if (saved) notifier2?.success(`已清除 ${id}，共 ${changed} 条候选回复的数据`, "GVU");
+    else notifier2?.warning(`已清除 ${id}，但聊天未能保存`, "GVU");
+  };
+  const retryClear = async () => {
+    if (await retryClearSave(page.snapshot.chatKey)) notifier2?.success("聊天已保存", "GVU");
+    else notifier2?.error("聊天仍未保存成功，请稍后再试", "GVU");
+  };
+  const menuItems = [
+    { label: "重新处理变量", icon: "refresh", disabled: busy, onSelect: run(() => reprocessLatest(confirm)) },
+    {
+      label: "重演楼层…",
+      icon: "history",
+      disabled: busy,
+      onSelect: run(async () => {
+        const text = await ask({ title: "从第几楼开始重演？", value: "0", type: "number", label: "起始楼层", confirmLabel: "下一步" });
+        if (text !== null) await replayFrom(text.trim() === "" ? 0 : Number(text), confirm);
+      })
+    },
+    { label: "重新读取初始变量", icon: "book", disabled: busy, onSelect: run(reloadInit) },
+    { label: "清理旧楼层", icon: "broom", disabled: busy, onSelect: run(() => clearOld(confirm)) },
+    ...item && !item.mounted && !item.active ? ["-", { label: "清除此 ID 的数据", icon: "trash", danger: true, disabled: busy || Boolean(page.blocked), onSelect: run(clearId) }] : []
+  ];
+  const menu = /* @__PURE__ */ a3(Menu, { label: "维护", title: "维护", items: menuItems });
+  const floorBadge = page && page.floor >= 0 && /* @__PURE__ */ a3(Badge, { children: [
+    "第 ",
+    page.floor,
+    " 楼"
+  ] });
+  const modeSwitch = item && /* @__PURE__ */ a3(
+    Segmented,
+    {
+      size: layout === "desk" ? "sm" : "",
+      class: "data-modes",
+      label: "视图",
+      options: MODES.map((option) => ({ ...option, disabled: option.value !== "view" && !editable })),
+      value: currentMode,
+      onChange: changeMode
+    }
+  );
+  const crumb = item && layout === "desk" ? ["数据", item.id] : ["数据"];
+  if (load.status === "loading") {
+    return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Skeleton, { rows: 6 }) });
+  }
+  if (load.status === "error") {
+    return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: reload, children: "重试" }) }) });
+  }
+  if (!page.chat) {
+    return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Empty, { title: "当前没有打开的聊天" }) });
+  }
+  const blockedSave = generating ? GENERATING_NOTICE : errorCount > 0 ? currentMode === "source" ? "源码有误" : `${errorCount} 项有误` : null;
+  const footer = (dirty || saveError) && currentMode !== "view" && /* @__PURE__ */ a3("div", { class: "data-pending", children: [
+    layout === "desk" && showDiff && changes.length > 0 && /* @__PURE__ */ a3(DiffList, { changes }),
+    /* @__PURE__ */ a3("div", { class: "data-pending-row", children: [
+      layout === "desk" && /* @__PURE__ */ a3("span", { class: cx("foot-info", (blockedSave || saveError) && "is-err"), role: "status", children: saveError ?? blockedSave ?? `${changes.length} 项修改` }),
+      layout === "desk" && changes.length > 0 && /* @__PURE__ */ a3(Button, { kind: "ghost", "aria-expanded": String(showDiff), onClick: () => setShowDiff(!showDiff), children: showDiff ? "收起差异" : "查看差异" }),
+      /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: refresh, children: "放弃" }),
+      /* @__PURE__ */ a3(Button, { kind: "primary", disabled: busy || Boolean(blockedSave) || changes.length === 0, onClick: save, children: [
+        busy && /* @__PURE__ */ a3(Spinner, { label: "正在保存" }),
+        layout === "phone" ? blockedSave ?? `保存 ${changes.length} 项修改` : "保存"
+      ] })
+    ] }),
+    layout === "phone" && saveError && /* @__PURE__ */ a3("div", { class: "field-error", role: "alert", children: saveError })
+  ] });
+  return /* @__PURE__ */ a3(
+    Page,
+    {
+      crumb,
+      badge: layout === "desk" && floorBadge,
+      actions: layout === "desk" && /* @__PURE__ */ a3($2, { children: [
+        modeSwitch,
+        menu
+      ] }),
+      footer,
+      children: [
+        layout === "phone" && /* @__PURE__ */ a3($2, { children: [
+          /* @__PURE__ */ a3("div", { class: "data-toolbar", children: [
+            item && /* @__PURE__ */ a3(
+              Dropdown,
+              {
+                label: "ID",
+                value: item.id,
+                options: items.map((entry) => ({ value: entry.id, label: entry.id, hint: entry.mounted ? void 0 : "未挂载" })),
+                onChange: select
+              }
+            ),
+            floorBadge,
+            /* @__PURE__ */ a3("span", { class: "spacer" }),
+            menu
+          ] }),
+          modeSwitch
+        ] }),
+        page.unsaved.length > 0 && /* @__PURE__ */ a3(Banner, { kind: "warn", actions: /* @__PURE__ */ a3(Button, { size: "sm", icon: "refresh", disabled: busy, onClick: run(retryClear), children: "重新保存" }), children: [
+          "已清除 ",
+          page.unsaved.join("、"),
+          "，但聊天未能保存。"
+        ] }),
+        page.blocked && /* @__PURE__ */ a3(Banner, { kind: "err", children: page.blocked }),
+        !item && /* @__PURE__ */ a3(Empty, { title: "当前聊天没有 GVU 数据", children: /* @__PURE__ */ a3(Button, { onClick: () => navigate("package"), children: "导入 GVU 包" }) }),
+        item?.blocker && /* @__PURE__ */ a3(Banner, { kind: "info", children: item.blocker }),
+        item && generating && currentMode !== "view" && /* @__PURE__ */ a3(Banner, { kind: "info", children: GENERATING_NOTICE }),
+        item?.manual && /* @__PURE__ */ a3("div", { class: "data-manual", children: [
+          /* @__PURE__ */ a3("span", { children: "已手动修改" }),
+          /* @__PURE__ */ a3("span", { "aria-hidden": "true", children: "·" }),
+          /* @__PURE__ */ a3("button", { type: "button", class: "data-link", disabled: busy, onClick: revert, children: "还原" })
+        ] }),
+        item && /* @__PURE__ */ a3("div", { class: "data-content", children: [
+          currentMode === "view" && (item.data === null ? /* @__PURE__ */ a3(Empty, { title: "没有数据" }) : /* @__PURE__ */ a3(ViewTree, { id: item.id, value: item.data, schema: item.schema }, item.id)),
+          currentMode === "edit" && /* @__PURE__ */ a3(
+            Editor,
+            {
+              id: item.id,
+              schema: item.schema,
+              loaded: item.data,
+              defaults: item.defaults,
+              draft: editDraft,
+              update: (change) => setDraft((current2) => change(current2 ?? createDraft(item.data))),
+              errors,
+              disabled: busy
+            },
+            item.id
+          ),
+          currentMode === "source" && /* @__PURE__ */ a3(SourceEditor, { text: source, onInput: setSourceText, error: parsed && !parsed.ok ? parsed.error : null, disabled: busy })
+        ] })
+      ]
+    }
+  );
 }
 
 // src/package.js
@@ -2740,7 +3866,7 @@ var RENAME_SUFFIX_BYTES = 4;
 var VALID_PLACEMENTS = /* @__PURE__ */ new Set([1, 2, 3, 5, 6]);
 var REGEX_BOOLEAN_FIELDS = ["disabled", "markdownOnly", "promptOnly", "runOnEdit"];
 var RESERVED_PACKAGE_NAMES = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-var isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isObject3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isNonEmptyString = (value) => typeof value === "string" && value.trim() !== "";
 var nameKey = (name) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 var utf8Bytes = (text) => new TextEncoder().encode(text).length;
@@ -2767,7 +3893,7 @@ function buildPackage(meta, worldbooks, regexes) {
   };
 }
 function validateRegex(regex, label) {
-  if (!isObject(regex)) return [`${label}不是对象`];
+  if (!isObject3(regex)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(regex.scriptName)) errors.push(`${label}缺少名称 scriptName`);
   if (typeof regex.findRegex !== "string" || regex.findRegex === "") errors.push(`${label}缺少查找正则 findRegex`);
@@ -2789,7 +3915,7 @@ function validateRegex(regex, label) {
   return errors;
 }
 function entryProblem(entry) {
-  if (!isObject(entry)) return "不是对象";
+  if (!isObject3(entry)) return "不是对象";
   if (entry.content !== void 0 && typeof entry.content !== "string") return "的 content 不是字符串";
   if (entry.comment !== void 0 && typeof entry.comment !== "string") return "的 comment 不是字符串";
   for (const field of ["key", "keysecondary"]) {
@@ -2800,11 +3926,11 @@ function entryProblem(entry) {
   return null;
 }
 function validateWorldbook(book, label, regexNames, schemaIds) {
-  if (!isObject(book)) return [`${label}不是对象`];
+  if (!isObject3(book)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
   else if (fileNameProblem(book.名称)) errors.push(`${label}的名称“${book.名称}”${fileNameProblem(book.名称)}`);
-  if (!isObject(book.内容) || !isObject(book.内容.entries)) {
+  if (!isObject3(book.内容) || !isObject3(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
     const entries = Object.values(book.内容.entries);
@@ -2833,7 +3959,7 @@ function validateWorldbook(book, label, regexNames, schemaIds) {
   return errors;
 }
 function validatePackage(raw) {
-  if (!isObject(raw)) return { ok: false, errors: ["文件内容不是 GVU 包"] };
+  if (!isObject3(raw)) return { ok: false, errors: ["文件内容不是 GVU 包"] };
   if (tooDeep(raw)) return { ok: false, errors: [`包内数据嵌套超过 ${MAX_JSON_DEPTH} 层`] };
   if (!Object.hasOwn(raw, "gvu包")) return { ok: false, errors: ["这不是 GVU 包（缺少 gvu包 字段）"] };
   if (raw.gvu包 !== PACKAGE_VERSION) return { ok: false, errors: [`包格式版本应为 ${PACKAGE_VERSION}，实际为 ${JSON.stringify(raw.gvu包)}`] };
@@ -3417,7 +4543,6 @@ function downloadJson(fileName, value) {
 }
 
 // src/ui/pages/package/parts.jsx
-var BackButton = ({ onClick, disabled = false }) => /* @__PURE__ */ a3(Button, { kind: "ghost", icon: "chevLeft", onClick, disabled, children: "返回" });
 function Step({ step, children }) {
   const ref = T2(null);
   const last = T2(step);
@@ -3676,10 +4801,9 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
       setOutcome({ ...outcome });
     }
   });
-  const back = /* @__PURE__ */ a3(BackButton, { onClick: onExit, disabled: busy });
   const repick = /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", icon: "refresh", onClick: onPick, disabled: busy, children: "重新选择" });
   if (phase === "loading" || phase === "error") {
-    return /* @__PURE__ */ a3(Page, { crumb: CRUMB, actions: back, children: /* @__PURE__ */ a3(Step, { step: phase, children: phase === "loading" ? /* @__PURE__ */ a3(Skeleton, {}) : /* @__PURE__ */ a3(Banner, { kind: "err", actions: repick, children: [
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB, onBack: onExit, backDisabled: busy, children: /* @__PURE__ */ a3(Step, { step: phase, children: phase === "loading" ? /* @__PURE__ */ a3(Skeleton, {}) : /* @__PURE__ */ a3(Banner, { kind: "err", actions: repick, children: [
       /* @__PURE__ */ a3("strong", { children: "无法导入" }),
       /* @__PURE__ */ a3(ErrorList, { errors })
     ] }) }) });
@@ -3697,7 +4821,7 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
       /* @__PURE__ */ a3(Button, { onClick: onExit, disabled: busy, children: "完成" }),
       /* @__PURE__ */ a3(Button, { kind: "primary", icon: busy ? void 0 : "refresh", onClick: retry, disabled: busy, children: busy ? /* @__PURE__ */ a3(Busy, { progress }) : "重试" })
     ] });
-    return /* @__PURE__ */ a3(Page, { crumb: CRUMB, actions: back, footer: footer2, children: /* @__PURE__ */ a3(Step, { step: "result", children: [
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB, onBack: onExit, backDisabled: busy, footer: footer2, children: /* @__PURE__ */ a3(Step, { step: "result", children: [
       /* @__PURE__ */ a3(PackageHead, { pkg: pkg2 }),
       /* @__PURE__ */ a3(Section, { title: done ? "已全部导入" : "部分项目未完成", children: /* @__PURE__ */ a3("div", { class: "group pk-items", children: rows.map(([icon, item], index) => /* @__PURE__ */ a3("div", { class: "pk-item", children: /* @__PURE__ */ a3("div", { class: "pk-item-row", children: [
         /* @__PURE__ */ a3(Icon, { name: icon, class: "pk-item-icon" }),
@@ -3720,7 +4844,7 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
     /* @__PURE__ */ a3("span", { class: "foot-info", children: counts }),
     /* @__PURE__ */ a3(Button, { kind: "primary", icon: busy ? void 0 : "in", onClick: write, disabled: busy || switching !== null || unavailable, children: busy ? /* @__PURE__ */ a3(Busy, { progress }) : "导入" })
   ] });
-  return /* @__PURE__ */ a3(Page, { crumb: CRUMB, actions: back, footer, children: /* @__PURE__ */ a3(Step, { step: "review", children: [
+  return /* @__PURE__ */ a3(Page, { crumb: CRUMB, onBack: onExit, backDisabled: busy, footer, children: /* @__PURE__ */ a3(Step, { step: "review", children: [
     /* @__PURE__ */ a3(PackageHead, { pkg, children: repick }),
     (notice || unavailable) && /* @__PURE__ */ a3("div", { class: "pk-banners", children: [
       notice && /* @__PURE__ */ a3(Banner, { kind: "warn", children: notice }),
@@ -4039,9 +5163,8 @@ function PackFlow({ onExit }) {
       alive = false;
     };
   }, []);
-  const back = /* @__PURE__ */ a3(BackButton, { onClick: onExit });
   if (!source) {
-    return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, actions: back, children: failure ? /* @__PURE__ */ a3(Banner, { kind: "err", children: [
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, onBack: onExit, children: failure ? /* @__PURE__ */ a3(Banner, { kind: "err", children: [
       "读取世界书和正则失败：",
       failure
     ] }) : /* @__PURE__ */ a3(Skeleton, {}) });
@@ -4085,7 +5208,7 @@ function PackFlow({ onExit }) {
       /* @__PURE__ */ a3("span", { class: "foot-info", children: picked ? `已选 ${picked}` : "选择世界书和正则" }),
       /* @__PURE__ */ a3(Button, { kind: "primary", disabled: !picked, onClick: () => setStep("info"), children: "下一步" })
     ] });
-    return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, actions: back, footer: footer2, children: /* @__PURE__ */ a3(Step, { step, children: layout === "desk" ? /* @__PURE__ */ a3("div", { class: "pk-cols", children: [
+    return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, onBack: onExit, footer: footer2, children: /* @__PURE__ */ a3(Step, { step, children: layout === "desk" ? /* @__PURE__ */ a3("div", { class: "pk-cols", children: [
       /* @__PURE__ */ a3(Section, { title: "世界书", children: bookPicker }),
       /* @__PURE__ */ a3(Section, { title: "正则", children: regexPicker })
     ] }) : /* @__PURE__ */ a3($2, { children: [
@@ -4110,7 +5233,7 @@ function PackFlow({ onExit }) {
     /* @__PURE__ */ a3("span", { class: "foot-info" }),
     /* @__PURE__ */ a3(Button, { kind: "primary", icon: "out", onClick: exportPackage, disabled: exporting, children: "导出" })
   ] });
-  return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, actions: back, footer, children: /* @__PURE__ */ a3(Step, { step, children: [
+  return /* @__PURE__ */ a3(Page, { crumb: CRUMB2, onBack: onExit, footer, children: /* @__PURE__ */ a3(Step, { step, children: [
     /* @__PURE__ */ a3(Section, { title: "信息", children: /* @__PURE__ */ a3("div", { class: "pk-form", children: [
       /* @__PURE__ */ a3(Field, { label: "包名", children: /* @__PURE__ */ a3("input", { class: "input", value: meta.名称, placeholder: fallbackName, onInput: setField("名称") }) }),
       /* @__PURE__ */ a3(Field, { label: "版本", children: /* @__PURE__ */ a3("input", { class: "input", value: meta.版本, onInput: setField("版本") }) }),
@@ -4290,18 +5413,21 @@ function useMedia(query) {
   }, [media]);
   return matches;
 }
-function Page({ crumb, actions, footer, children }) {
+function Page({ crumb, badge, onBack, backDisabled = false, actions, footer, children }) {
   const { layout, close } = usePanel();
   const title = crumb.at(-1);
+  const back = onBack && /* @__PURE__ */ a3(IconButton, { icon: "chevLeft", label: "返回", disabled: backDisabled, onClick: onBack });
   if (layout === "desk") {
     return /* @__PURE__ */ a3($2, { children: [
-      /* @__PURE__ */ a3("div", { class: "bar", children: [
+      /* @__PURE__ */ a3("div", { class: cx("bar", back && "has-back"), children: [
+        back,
         /* @__PURE__ */ a3("div", { class: "crumb", children: crumb.map(
           (part, index) => index === crumb.length - 1 ? /* @__PURE__ */ a3("strong", { children: part }, part) : /* @__PURE__ */ a3($2, { children: [
             /* @__PURE__ */ a3("span", { class: "is-parent", children: part }),
             /* @__PURE__ */ a3("span", { class: "sep", "aria-hidden": "true", children: "/" })
           ] }, part)
         ) }),
+        badge,
         /* @__PURE__ */ a3("span", { class: "spacer" }),
         actions,
         /* @__PURE__ */ a3(IconButton, { icon: "x", label: "关闭", onClick: close })
@@ -4312,8 +5438,10 @@ function Page({ crumb, actions, footer, children }) {
   }
   return /* @__PURE__ */ a3($2, { children: [
     /* @__PURE__ */ a3("div", { class: "body page-enter", children: [
-      (actions || crumb.length > 1) && /* @__PURE__ */ a3("div", { class: "toolbar", children: [
+      (actions || back || badge || crumb.length > 1) && /* @__PURE__ */ a3("div", { class: "toolbar", children: [
+        back,
         /* @__PURE__ */ a3("span", { class: "title", children: crumb.length > 1 ? title : "" }),
+        badge,
         /* @__PURE__ */ a3("span", { class: "spacer" }),
         actions
       ] }),
@@ -4507,7 +5635,118 @@ function Panel({ initial, root, layers, onClosed, expose }) {
 }
 
 // src/ui/pages/data-style.js
-var DATA_PAGE_CSS = ``;
+var DATA_PAGE_CSS = `
+/* 数据页：工具条、视图切换、手动修改提示 */
+.data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
+.data-toolbar .dd { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
+.data-toolbar .dd-btn { width: 100%; }
+.is-phone .data-modes { display: flex; margin: 0 0 14px; }
+.is-phone .data-modes button { flex: 1; }
+.data-content { margin-top: 4px; }
+.banner + .data-content, .banner + .data-manual, .banner + .empty { margin-top: 12px; }
+.data-manual { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; padding-left: 10px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 0.92em; }
+.data-link { height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); font-weight: 560; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.data-link:hover:not(:disabled) { background: var(--hover); text-decoration-color: var(--fg); }
+.data-link:disabled { opacity: 0.45; }
+
+/* 数据树：层级靠缩进和左侧细线 */
+.dv { --dv-key: 34%; }
+.dv-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 36px; padding: 3px 8px 3px 14px; border-radius: var(--r); }
+.dv-row:hover { background: var(--hover); }
+.dv-key { flex: 0 0 var(--dv-key); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.dv-val { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; text-align: right; overflow-wrap: anywhere; }
+.dv-val .num { font-variant-numeric: tabular-nums; }
+.dv.is-edit .dv-val { justify-content: flex-start; text-align: left; }
+.dv-row.is-changed::before, .dv-group.is-changed > .dv-head::before { content: ""; position: absolute; left: 3px; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--accent); }
+.dv-row.is-changed > .dv-key { color: var(--fg); }
+.dv-row .dv-error { flex-basis: 100%; margin: 0 0 2px calc(var(--dv-key) + 12px); }
+.dv-revert, .dv-row > .dd > .icon-btn { width: 26px; height: 26px; }
+
+.dv-group { margin-top: 4px; }
+.dv-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 36px; padding-left: 4px; }
+.dv-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 8px 0 4px; border: 0; border-radius: var(--r); background: none; color: var(--fg); font-weight: 600; }
+.dv-toggle:hover { background: var(--hover); }
+.dv-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-chev { color: var(--faint); transition: transform var(--t-mid) var(--ease); }
+.dv-toggle[aria-expanded="false"] .dv-chev { transform: rotate(-90deg); }
+.dv-count { color: var(--faint); font-weight: 400; font-size: 0.86em; }
+.dv-head-acts { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.dv-kids { position: relative; margin-left: 14px; padding-left: 10px; }
+.dv-kids::before { content: ""; position: absolute; left: 0; top: 0; bottom: 6px; border-left: 1px solid var(--line); }
+
+/* 只读的标签与编辑中的标签 */
+.dv-tags { display: flex; flex-wrap: wrap; align-items: center; justify-content: inherit; gap: 4px; }
+.dv-tag { display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--hover); font-size: 0.92em; white-space: nowrap; }
+.dv-tag button { display: grid; place-items: center; width: 18px; height: 18px; margin-right: -4px; border: 0; border-radius: 4px; background: none; color: var(--faint); }
+.dv-tag button:hover:not(:disabled) { background: var(--line); color: var(--fg); }
+.dv-tag-add { width: 76px; height: 24px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: 6px; background: none; color: var(--fg); font-size: 0.92em; }
+.dv-tag-add::placeholder { color: var(--faint); }
+.dv-tag-add:focus, .dv-tag-add:focus-visible { border-style: solid; border-color: var(--muted); outline: none; }
+
+/* 编辑控件 */
+.dv-numfield { display: inline-flex; align-items: center; gap: 4px; }
+.dv-numfield .input { width: 88px; text-align: right; }
+.dv-step { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--muted); transition: background var(--t-fast), color var(--t-fast); }
+.dv-step:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.dv-step:disabled { opacity: 0.4; }
+.dv-limit { color: var(--faint); font-size: 0.82em; white-space: nowrap; }
+.dv-limit.is-over { color: var(--err); }
+.dv-text { display: inline-flex; align-items: center; gap: 8px; flex: 1; max-width: 380px; }
+.dv-text.is-long { flex-direction: column; align-items: flex-end; max-width: none; }
+.dv-name { display: inline-flex; flex-direction: column; gap: 2px; width: 200px; max-width: 100%; }
+.dv-head .dv-name { margin: 3px 0; }
+
+/* 修改差异栏 */
+.data-pending { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.data-pending-row { display: flex; align-items: center; gap: 8px; }
+.data-pending-row .foot-info.is-err { color: var(--err); }
+.data-diff { max-height: 150px; overflow: auto; font-family: var(--mono); font-size: 0.84em; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.data-diff-row { display: flex; gap: 10px; padding: 2px 0; white-space: nowrap; }
+.data-diff-row .op { flex: none; width: 14px; text-align: center; }
+.data-diff-row .op.is-add { color: var(--ok); }
+.data-diff-row .op.is-del { color: var(--err); }
+.data-diff-row .op.is-mod { color: var(--warn); }
+.data-diff-row .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.data-diff-row .from { color: var(--faint); text-decoration: line-through; }
+.data-diff-row .to { color: var(--fg); }
+
+/* 源码视图 */
+.data-source { display: flex; flex-direction: column; gap: 10px; }
+.data-source .textarea { min-height: 360px; font-family: var(--mono); font-size: 0.9em; line-height: 1.55; white-space: pre; tab-size: 2; }
+
+/* 手机端：相邻的叶行是一张卡片，枝名是卡片上方的小标题 */
+.is-phone .dv-rows { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
+.is-phone .dv-rows .dv-row { min-height: 46px; padding: 8px 14px; border-radius: 0; }
+.is-phone .dv-rows .dv-row + .dv-row::after { content: ""; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid var(--line); }
+.is-phone .dv-row:hover { background: none; }
+.is-phone .dv-key { flex: 1 1 auto; max-width: 50%; }
+.is-phone .dv.is-edit .dv-val { justify-content: flex-end; text-align: right; }
+.is-phone .dv-row.is-wide .dv-key { max-width: none; }
+.is-phone .dv.is-edit .dv-row.is-wide .dv-val { flex-basis: 100%; justify-content: flex-start; text-align: left; }
+.is-phone .dv-row .dv-error { margin-left: 0; }
+.is-phone .dv-text { max-width: none; }
+.is-phone .dv-group { margin-top: 10px; }
+.is-phone .dv > .dv-group { margin-top: 18px; }
+.is-phone .dv-head { padding-left: 0; }
+.is-phone .dv-toggle { padding-left: 0; }
+.is-phone .dv > .dv-group > .dv-head .dv-toggle { color: var(--muted); font-size: 0.9em; }
+.is-phone .dv-kids { margin-left: 0; padding-left: 0; }
+.is-phone .dv-kids::before { display: none; }
+.is-phone .dv-kids .dv-kids .dv-kids { margin-left: 4px; padding-left: 10px; }
+.is-phone .dv-kids .dv-kids .dv-kids::before { display: block; }
+.is-phone .dv-kids > .dv-rows + .dv-rows, .is-phone .dv-kids > .dv-group + .dv-rows { margin-top: 10px; }
+.is-phone .data-source .textarea { min-height: 50dvh; }
+
+/* 粗指针：触控目标至少 40px */
+@media (pointer: coarse) {
+  .dv-step, .dv-revert, .dv-row > .dd > .icon-btn { width: 40px; height: 40px; }
+  .dv-toggle { height: 40px; }
+  .dv-tag { height: 34px; }
+  .dv-tag button { width: 30px; height: 30px; }
+  .dv-tag-add { height: 34px; }
+  .data-link { height: 40px; padding: 0 10px; }
+}
+`;
 
 // src/ui/pages/package-style.js
 var PACKAGE_PAGE_CSS = `
@@ -4671,6 +5910,7 @@ ${themeRules}
 .nav-sub span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bar { flex: none; display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }
+.bar.has-back { padding-left: 12px; gap: 6px; }
 .crumb { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
 .crumb > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumb .sep { color: var(--faint); }
@@ -4824,7 +6064,7 @@ ${themeRules}
   .gvu { --ctl: 40px; }
   .icon-btn { width: 40px; height: 40px; }
   .btn.is-sm { height: 34px; }
-  .seg button { height: 34px; }
+  .seg button { height: 40px; }
   .switch { width: 44px; height: 26px; border-radius: 13px; }
   .switch::after { width: 22px; height: 22px; }
   .switch[aria-checked="true"]::after { transform: translateX(18px); }
@@ -4963,7 +6203,7 @@ var MAINTENANCE_BUTTONS = {
   [RELOAD]: reloadInit,
   [CLEAR_OLD]: () => clearOld(hostConfirm)
 };
-var open = guarded("GVU 面板", () => openPanel());
+var open = guarded("打开面板", () => openPanel());
 appendInexistentScriptButtons([
   { name: BUTTON_NAME, visible: true },
   ...MAINTENANCE_NAMES.map((name) => ({ name, visible: false }))

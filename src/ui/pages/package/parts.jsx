@@ -1,13 +1,6 @@
-// 包页各子流程共用的小部件：返回按钮、子流程中的一步、包名标题。
+// 包页各子流程共用的小部件：子流程中的一步、包名标题。
 import { useLayoutEffect, useRef } from 'preact/hooks';
-import { Button, cx } from '../../kit.jsx';
-
-/** 子流程页头的返回按钮，回到“已安装”。 */
-export const BackButton = ({ onClick, disabled = false }) => (
-  <Button kind="ghost" icon="chevLeft" onClick={onClick} disabled={disabled}>
-    返回
-  </Button>
-);
+import { cx } from '../../kit.jsx';
 
 /** 子流程中的一步：用户切换步骤时淡入并回到顶部；首次显示不播。 */
 export function Step({ step, children }) {

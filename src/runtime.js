@@ -1093,8 +1093,8 @@ export function guarded(name, handler) {
     try {
       await handler(...args);
     } catch (error) {
-      console.error(`[GVU] ${name} 处理失败`, error);
-      notifier?.error(`${name} 处理失败：${error.message}`, 'GVU');
+      console.error(`[GVU] ${name}失败`, error);
+      notifier?.error(`${name}失败：${error.message}`, 'GVU');
     }
   };
 }

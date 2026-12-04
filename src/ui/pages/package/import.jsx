@@ -23,7 +23,7 @@ import { guarded } from '../../../runtime.js';
 import { Icon } from '../../icons.jsx';
 import { Badge, Banner, Button, Dropdown, Menu, Section, Segmented, Skeleton, Spinner } from '../../kit.jsx';
 import { Page } from '../../panel.jsx';
-import { BackButton, PackageHead, Step } from './parts.jsx';
+import { PackageHead, Step } from './parts.jsx';
 
 const CRUMB = ['包', '导入'];
 // 两个“仅影响”选项都未勾选的正则会改写保存的正文，用警示色标出
@@ -304,7 +304,6 @@ export function ImportFlow({ file, onPick, onExit, onBusy }) {
     }
   });
 
-  const back = <BackButton onClick={onExit} disabled={busy} />;
   const repick = (
     <Button kind="ghost" size="sm" icon="refresh" onClick={onPick} disabled={busy}>
       重新选择
@@ -313,7 +312,7 @@ export function ImportFlow({ file, onPick, onExit, onBusy }) {
 
   if (phase === 'loading' || phase === 'error') {
     return (
-      <Page crumb={CRUMB} actions={back}>
+      <Page crumb={CRUMB} onBack={onExit} backDisabled={busy}>
         <Step step={phase}>
           {phase === 'loading' ? (
             <Skeleton />
@@ -352,7 +351,7 @@ export function ImportFlow({ file, onPick, onExit, onBusy }) {
       </>
     );
     return (
-      <Page crumb={CRUMB} actions={back} footer={footer}>
+      <Page crumb={CRUMB} onBack={onExit} backDisabled={busy} footer={footer}>
         <Step step="result">
           <PackageHead pkg={pkg} />
           <Section title={done ? '已全部导入' : '部分项目未完成'}>
@@ -401,7 +400,7 @@ export function ImportFlow({ file, onPick, onExit, onBusy }) {
     </>
   );
   return (
-    <Page crumb={CRUMB} actions={back} footer={footer}>
+    <Page crumb={CRUMB} onBack={onExit} backDisabled={busy} footer={footer}>
       <Step step="review">
         <PackageHead pkg={pkg}>{repick}</PackageHead>
         {(notice || unavailable) && (

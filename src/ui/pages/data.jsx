@@ -335,10 +335,10 @@ export function DataPage() {
   return (
     <Page
       crumb={crumb}
+      badge={layout === 'desk' && floorBadge}
       actions={
         layout === 'desk' && (
           <>
-            {floorBadge}
             {modeSwitch}
             {menu}
           </>

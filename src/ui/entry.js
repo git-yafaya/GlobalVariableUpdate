@@ -18,7 +18,7 @@ const MAINTENANCE_BUTTONS = {
   [CLEAR_OLD]: () => clearOld(hostConfirm),
 };
 
-const open = guarded('GVU 面板', () => openPanel());
+const open = guarded('打开面板', () => openPanel());
 
 // 只补缺失的按钮，保留用户在脚本设置中改过的显示开关；新装时维护按钮默认隐藏，手机输入框上方不会被挤满
 appendInexistentScriptButtons([

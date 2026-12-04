@@ -34,15 +34,18 @@ function useMedia(query) {
 
 /**
  * 页面框架：页面用它摆放标题、操作和底栏，外壳按布局决定摆法。
- * @param {{crumb: string[], actions?: any, footer?: any, children: any}} props crumb 为层级标题，最后一项是当前位置
+ * @param {{crumb: string[], badge?: any, onBack?: () => void, backDisabled?: boolean, actions?: any, footer?: any, children: any}} props
+ *   crumb 为层级标题，最后一项是当前位置；badge 紧跟在标题后（如“第 N 楼”）；onBack 在标题前放返回按钮
  */
-export function Page({ crumb, actions, footer, children }) {
+export function Page({ crumb, badge, onBack, backDisabled = false, actions, footer, children }) {
   const { layout, close } = usePanel();
   const title = crumb.at(-1);
+  const back = onBack && <IconButton icon="chevLeft" label="返回" disabled={backDisabled} onClick={onBack} />;
   if (layout === 'desk') {
     return (
       <>
-        <div class="bar">
+        <div class={cx('bar', back && 'has-back')}>
+          {back}
           <div class="crumb">
             {crumb.map((part, index) =>
               index === crumb.length - 1 ? (
@@ -55,6 +58,7 @@ export function Page({ crumb, actions, footer, children }) {
               ),
             )}
           </div>
+          {badge}
           <span class="spacer" />
           {actions}
           <IconButton icon="x" label="关闭" onClick={close} />
@@ -67,9 +71,11 @@ export function Page({ crumb, actions, footer, children }) {
   return (
     <>
       <div class="body page-enter">
-        {(actions || crumb.length > 1) && (
+        {(actions || back || badge || crumb.length > 1) && (
           <div class="toolbar">
+            {back}
             <span class="title">{crumb.length > 1 ? title : ''}</span>
+            {badge}
             <span class="spacer" />
             {actions}
           </div>

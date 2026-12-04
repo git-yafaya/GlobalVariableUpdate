@@ -15,8 +15,8 @@ export const PANEL_CLOSE_MS = 200;
 const PHONE_QUERY = '(max-width: 720px)';
 
 const PAGES = [
-  { id: 'data', label: '数据', icon: 'db', Component: DataPage },
-  { id: 'package', label: '包', icon: 'box', Component: PackagePage },
+  { id: 'data', label: '变量', icon: 'db', Component: DataPage },
+  { id: 'package', label: 'GVU 包', icon: 'box', Component: PackagePage },
   { id: 'settings', label: '设置', icon: 'gear', Component: SettingsPage },
 ];
 const pageOf = id => PAGES.find(page => page.id === id) ?? PAGES[0];
@@ -102,7 +102,7 @@ function SideNav({ page, subNav, navigate }) {
     <aside class={cx('side', ready && 'is-ready')}>
       <div class="side-title">{PANEL_TITLE}</div>
       <nav class="nav" ref={ref} aria-label="页面">
-        {pill && <span class="nav-pill" style={{ height: `${pill.h}px`, transform: `translateY(${pill.y}px)` }} />}
+        {pill && <span class="nav-pill" style={{ width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` }} />}
         {PAGES.map(item => {
           const current = item.id === page;
           const subs = current && subNav ? subNav.items : [];

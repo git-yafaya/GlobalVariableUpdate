@@ -108,7 +108,7 @@ export function InstalledView({ onImport, onCreate }) {
   else if (cards.length === 0) content = <Empty icon="box" title="尚未导入 GVU 包" />;
   else content = cards.map(card => <PackageCard key={card.name} card={card} onRemove={() => remove(card.name)} />);
   return (
-    <Page crumb={['包']} actions={actions}>
+    <Page crumb={['GVU 包']} actions={actions}>
       {content}
     </Page>
   );

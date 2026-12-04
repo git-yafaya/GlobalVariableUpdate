@@ -69,14 +69,16 @@ ${themeRules}
 .side-title { padding: 4px 10px 16px; font-weight: 650; letter-spacing: 0.01em; }
 .nav { position: relative; flex: 1; display: flex; flex-direction: column; gap: 1px; }
 .nav-item.is-bottom { margin-top: auto; }
-.nav-pill { position: absolute; left: 0; right: 0; top: 0; height: 0; border-radius: var(--r); background: var(--hover); pointer-events: none; }
-.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), height var(--t-slow) var(--ease); }
+.nav-pill { position: absolute; left: 0; top: 0; width: 0; height: 0; border-radius: var(--r); background: var(--hover); pointer-events: none; }
+.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), width var(--t-slow) var(--ease), height var(--t-slow) var(--ease); }
 .nav-item { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: color var(--t-fast); }
 .nav-item:hover { color: var(--fg); }
 .nav-item[aria-current="page"], .nav-item[aria-current="true"] { color: var(--fg); font-weight: 560; }
 .nav-item .meta { margin-left: auto; color: var(--faint); font-size: 0.82em; font-weight: 400; }
-.nav-sub { height: 30px; margin-left: 18px; padding-left: 12px; font-size: 0.94em; }
-.nav-sub::before { content: ""; position: absolute; left: 0; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
+/* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
+/* 两个类名：要压过 .gvu button 的 margin: 0 */
+.nav-item.nav-sub { height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
+.nav-sub::before { content: ""; position: absolute; left: -9px; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
 .nav-sub span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bar { flex: none; display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }

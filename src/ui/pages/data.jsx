@@ -275,18 +275,18 @@ export function DataPage() {
       onChange={changeMode}
     />
   );
-  const crumb = item && layout === 'desk' ? ['数据', item.id] : ['数据'];
+  const crumb = item && layout === 'desk' ? ['变量', item.id] : ['变量'];
 
   if (load.status === 'loading') {
     return (
-      <Page crumb={['数据']}>
+      <Page crumb={['变量']}>
         <Skeleton rows={6} />
       </Page>
     );
   }
   if (load.status === 'error') {
     return (
-      <Page crumb={['数据']}>
+      <Page crumb={['变量']}>
         <Empty icon="warn" title={load.message}>
           <Button onClick={reload}>重试</Button>
         </Empty>
@@ -295,7 +295,7 @@ export function DataPage() {
   }
   if (!page.chat) {
     return (
-      <Page crumb={['数据']}>
+      <Page crumb={['变量']}>
         <Empty title="当前没有打开的聊天" />
       </Page>
     );

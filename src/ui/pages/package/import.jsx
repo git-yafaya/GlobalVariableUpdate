@@ -25,7 +25,7 @@ import { Badge, Banner, Button, Dropdown, Menu, Section, Segmented, Skeleton, Sp
 import { Page } from '../../panel.jsx';
 import { PackageHead, Step } from './parts.jsx';
 
-const CRUMB = ['包', '导入'];
+const CRUMB = ['GVU 包', '导入'];
 // 两个“仅影响”选项都未勾选的正则会改写保存的正文，用警示色标出
 const REWRITES_TEXT = regexStage({});
 const MATCH_HINT_CHARS = 32;

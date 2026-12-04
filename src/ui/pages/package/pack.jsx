@@ -10,7 +10,7 @@ import { Page } from '../../panel.jsx';
 import { readPref, writePref } from '../../prefs.js';
 import { Step } from './parts.jsx';
 
-const CRUMB = ['包', '新建包'];
+const CRUMB = ['GVU 包', '新建包'];
 const PREF_AUTHOR = 'gvu_pack_author';
 const DEFAULT_VERSION = '1.0.0';
 const LIST_TABS = [

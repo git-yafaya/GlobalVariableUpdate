@@ -3765,15 +3765,15 @@ function DataPage() {
       onChange: changeMode
     }
   );
-  const crumb = item && layout === "desk" ? ["数据", item.id] : ["数据"];
+  const crumb = item && layout === "desk" ? ["变量", item.id] : ["变量"];
   if (load.status === "loading") {
-    return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Skeleton, { rows: 6 }) });
+    return /* @__PURE__ */ a3(Page, { crumb: ["变量"], children: /* @__PURE__ */ a3(Skeleton, { rows: 6 }) });
   }
   if (load.status === "error") {
-    return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: reload, children: "重试" }) }) });
+    return /* @__PURE__ */ a3(Page, { crumb: ["变量"], children: /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: reload, children: "重试" }) }) });
   }
   if (!page.chat) {
-    return /* @__PURE__ */ a3(Page, { crumb: ["数据"], children: /* @__PURE__ */ a3(Empty, { title: "当前没有打开的聊天" }) });
+    return /* @__PURE__ */ a3(Page, { crumb: ["变量"], children: /* @__PURE__ */ a3(Empty, { title: "当前没有打开的聊天" }) });
   }
   const blockedSave = generating ? GENERATING_NOTICE : errorCount > 0 ? currentMode === "source" ? "源码有误" : `${errorCount} 项有误` : null;
   const footer = (dirty || saveError) && currentMode !== "view" && /* @__PURE__ */ a3("div", { class: "data-pending", children: [
@@ -4568,7 +4568,7 @@ function PackageHead({ pkg, children }) {
 }
 
 // src/ui/pages/package/import.jsx
-var CRUMB = ["包", "导入"];
+var CRUMB = ["GVU 包", "导入"];
 var REWRITES_TEXT = regexStage({});
 var MATCH_HINT_CHARS = 32;
 var STATUS_KINDS = { 已写入: "ok", 未确认: "warn", 未写入: "err" };
@@ -4947,7 +4947,7 @@ function InstalledView({ onImport, onCreate }) {
   else if (!cards) content = /* @__PURE__ */ a3(Skeleton, {});
   else if (cards.length === 0) content = /* @__PURE__ */ a3(Empty, { icon: "box", title: "尚未导入 GVU 包" });
   else content = cards.map((card) => /* @__PURE__ */ a3(PackageCard, { card, onRemove: () => remove(card.name) }, card.name));
-  return /* @__PURE__ */ a3(Page, { crumb: ["包"], actions, children: content });
+  return /* @__PURE__ */ a3(Page, { crumb: ["GVU 包"], actions, children: content });
 }
 
 // src/ui/themes.js
@@ -5090,7 +5090,7 @@ function resolveTheme(pref) {
 }
 
 // src/ui/pages/package/pack.jsx
-var CRUMB2 = ["包", "新建包"];
+var CRUMB2 = ["GVU 包", "新建包"];
 var PREF_AUTHOR = "gvu_pack_author";
 var DEFAULT_VERSION = "1.0.0";
 var LIST_TABS = [
@@ -5398,8 +5398,8 @@ var PANEL_TITLE = "GlobalVarUpdate";
 var PANEL_CLOSE_MS = 200;
 var PHONE_QUERY = "(max-width: 720px)";
 var PAGES = [
-  { id: "data", label: "数据", icon: "db", Component: DataPage },
-  { id: "package", label: "包", icon: "box", Component: PackagePage },
+  { id: "data", label: "变量", icon: "db", Component: DataPage },
+  { id: "package", label: "GVU 包", icon: "box", Component: PackagePage },
   { id: "settings", label: "设置", icon: "gear", Component: SettingsPage }
 ];
 var pageOf = (id) => PAGES.find((page) => page.id === id) ?? PAGES[0];
@@ -5463,7 +5463,7 @@ function SideNav({ page, subNav, navigate }) {
   return /* @__PURE__ */ a3("aside", { class: cx("side", ready && "is-ready"), children: [
     /* @__PURE__ */ a3("div", { class: "side-title", children: PANEL_TITLE }),
     /* @__PURE__ */ a3("nav", { class: "nav", ref, "aria-label": "页面", children: [
-      pill && /* @__PURE__ */ a3("span", { class: "nav-pill", style: { height: `${pill.h}px`, transform: `translateY(${pill.y}px)` } }),
+      pill && /* @__PURE__ */ a3("span", { class: "nav-pill", style: { width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` } }),
       PAGES.map((item) => {
         const current2 = item.id === page;
         const subs = current2 && subNav ? subNav.items : [];
@@ -5899,14 +5899,16 @@ ${themeRules}
 .side-title { padding: 4px 10px 16px; font-weight: 650; letter-spacing: 0.01em; }
 .nav { position: relative; flex: 1; display: flex; flex-direction: column; gap: 1px; }
 .nav-item.is-bottom { margin-top: auto; }
-.nav-pill { position: absolute; left: 0; right: 0; top: 0; height: 0; border-radius: var(--r); background: var(--hover); pointer-events: none; }
-.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), height var(--t-slow) var(--ease); }
+.nav-pill { position: absolute; left: 0; top: 0; width: 0; height: 0; border-radius: var(--r); background: var(--hover); pointer-events: none; }
+.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), width var(--t-slow) var(--ease), height var(--t-slow) var(--ease); }
 .nav-item { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: color var(--t-fast); }
 .nav-item:hover { color: var(--fg); }
 .nav-item[aria-current="page"], .nav-item[aria-current="true"] { color: var(--fg); font-weight: 560; }
 .nav-item .meta { margin-left: auto; color: var(--faint); font-size: 0.82em; font-weight: 400; }
-.nav-sub { height: 30px; margin-left: 18px; padding-left: 12px; font-size: 0.94em; }
-.nav-sub::before { content: ""; position: absolute; left: 0; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
+/* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
+/* 两个类名：要压过 .gvu button 的 margin: 0 */
+.nav-item.nav-sub { height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
+.nav-sub::before { content: ""; position: absolute; left: -9px; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
 .nav-sub span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bar { flex: none; display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }

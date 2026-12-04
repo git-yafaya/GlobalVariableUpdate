@@ -487,6 +487,10 @@ const BLOCK_TAG = /<\/?GlobalUpdateVariable_[a-z][a-z0-9_]{0,31}>/i;
 
 const ANALYSIS_TAGS = /<(\/?)analysis>/gi;
 
+/** 面板手动修改时写入的更新块，分析段固定为这段文字，基座据此认出自己写的块。 */
+export const MANUAL_ANALYSIS = '<analysis>手动修改</analysis>';
+const MANUAL_START = /^\s*<analysis>\s*手动修改\s*<\/analysis>/i;
+
 /** from 之后第一个没有与之后新开的分析段配对的 </analysis> 的位置；没有时为 -1。 */
 function analysisCloseAfter(source, from) {
   let depth = 0;
@@ -509,6 +513,7 @@ function readBlock(source, block, readPatch) {
     end: block.end,
     operations: null,
     error: block.error,
+    manual: block.bodyStart !== undefined && MANUAL_START.test(source.slice(block.bodyStart, block.bodyEnd)),
   };
   if (result.error) return result;
   // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
@@ -535,7 +540,8 @@ function readBlock(source, block, readPatch) {
  * - 到正文末尾仍未闭合的开始标签视为正文中的提及，不影响其他块；其后未闭合的分析标签与它隔着文字时同样只是提及
  *   （如规划段写“输出 <…_ID>，先写 <analysis>”），紧跟在它后面时才视为块写到分析段就断了。
  * @param {(text: string) => any} [readPatch] 解析补丁文本；运行时与 MVU 一样在 JSON 失败后改用 YAML
- * @returns {{id: string, start: number, end: number, operations: any, error: string | null}[]}
+ * @returns {{id: string, start: number, end: number, operations: any, error: string | null, manual: boolean}[]}
+ * manual 为真表示块体以 MANUAL_ANALYSIS 开头，是面板写入的手动修改块
  */
 export function extractBlocks(text, readPatch = JSON.parse) {
   const source = String(text ?? '');
@@ -663,6 +669,105 @@ const valueText = value => (value === EMPTY_DYNAMIC ? '{}' : JSON.stringify(valu
 /** 逐行列出数据，用于显示：“路径: 值”。 */
 export function renderData(node, value) {
   return dataEntries(node, value).map(([path, leaf]) => `${path}: ${valueText(leaf)}`);
+}
+
+// ── 手动修改：面板把修改写成本楼正文末尾的一个更新块，数据仍按正文结算 ──
+
+/** 两份数据是否相同；对象不计键的顺序，数组按顺序比较。 */
+export function sameData(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameData(item, b[index]));
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameData(a[key], b[key]));
+}
+
+/** 一个叶的值不合法时返回原因，合法（含可按 MVU 规则转换、取边界）时返回 null。 */
+export const leafError = (leaf, value) => leafProblem(leaf, coerceLeaf(leaf, value));
+
+/**
+ * 求 base 到 desired 的补丁，按 remove → move → add → replace 排列；str[] 整体替换。
+ * 动态枝成员改名时，origins 记着改名前的名字：{ [动态枝在 desired 中的路径]: { [现名]: 原名 | null } }，null 表示新增；
+ * 没记的成员原名即现名。原名不在 base 中时按新增处理；落点被另一个保留的成员占着（互换名字等）时改为删除再整体添加。
+ * remove 用改名前的路径，move 按先外后内执行，add 和 replace 用改名后的路径。replace 另带 old（base 中的值），供界面列出差异。
+ */
+export function diffData(schema, base, desired, origins = {}) {
+  const out = { remove: [], move: [], add: [], replace: [] };
+  diffNode(schema, base, desired, origins, '', '', out);
+  return [...out.remove, ...out.move, ...out.add, ...out.replace];
+}
+
+function diffNode(node, base, desired, origins, from, to, out) {
+  if (node.kind === 'leaf') {
+    if (!sameData(base, desired)) out.replace.push({ op: 'replace', path: to, value: desired, old: base });
+    return;
+  }
+  if (node.kind === 'branch') {
+    for (const [key, child] of Object.entries(node.children)) {
+      diffNode(child, base[key], desired[key], origins, `${from}/${escapeSegment(key)}`, `${to}/${escapeSegment(key)}`, out);
+    }
+    return;
+  }
+  const renamed = origins[to] ?? {};
+  const originOf = name => (Object.hasOwn(renamed, name) ? renamed[name] : name);
+  const names = Object.keys(desired);
+  const claimed = new Set(names.map(originOf).filter(origin => origin !== null && Object.hasOwn(base, origin)));
+  for (const old of Object.keys(base)) if (!claimed.has(old)) out.remove.push({ op: 'remove', path: `${from}/${escapeSegment(old)}` });
+  for (const name of names) {
+    const origin = originOf(name);
+    const known = origin !== null && Object.hasOwn(base, origin);
+    if (!known || (origin !== name && claimed.has(name))) {
+      if (known) out.remove.push({ op: 'remove', path: `${from}/${escapeSegment(origin)}` });
+      out.add.push({ op: 'add', path: `${to}/${escapeSegment(name)}`, value: desired[name] });
+      continue;
+    }
+    if (origin !== name) out.move.push({ op: 'move', from: `${to}/${escapeSegment(origin)}`, path: `${to}/${escapeSegment(name)}` });
+    diffNode(node.item, base[origin], desired[name], origins, `${from}/${escapeSegment(origin)}`, `${to}/${escapeSegment(name)}`, out);
+  }
+}
+
+const STATUS_PLACEHOLDER_ID = /<GlobalStatusPlaceHolderImpl_([a-z][a-z0-9_]{0,31})\/>/g;
+
+const isOwnManualBlock = (block, id) => block.id === id && block.manual && !block.error;
+
+function manualBlockText(id, ops) {
+  const lines = ops.map(op => `  ${JSON.stringify(op)}`).join(',\n');
+  return `<GlobalUpdateVariable_${id}>\n${MANUAL_ANALYSIS}\n<GVUJSONPatch>\n[\n${lines}\n]\n</GVUJSONPatch>\n</GlobalUpdateVariable_${id}>`;
+}
+
+/**
+ * 去掉正文中该 ID 的手动修改块；ops 非空时在正文末尾、状态栏占位符之前追加新块。每楼每个 ID 至多一块。
+ * 没有手动块且 ops 为空时原样返回。
+ */
+export function withManualBlock(text, id, ops) {
+  const source = String(text ?? '');
+  const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map(match => match[1]);
+  let body = stripStatusPlaceholders(source);
+  // 只看结构，不解析补丁：手动块的补丁写坏了也照样认出、替换
+  const manual = extractBlocks(body, String).filter(block => isOwnManualBlock(block, id));
+  if (manual.length === 0 && ops.length === 0) return source;
+  for (const block of manual.reverse()) body = body.slice(0, block.start).trimEnd() + body.slice(block.end);
+  body = body.trimEnd();
+  if (ops.length > 0) body = `${body}\n\n${manualBlockText(id, ops)}`;
+  return withStatusPlaceholders(body, placeholders);
+}
+
+/**
+ * 求手动修改块的补丁：以“上一版数据 + 本楼除该 ID 手动块以外的全部块”的结算结果为基准，求到 desired 的差异并按结构预演。
+ * 这样手动块始终是“模型结果 → 想要的结果”的差，再次修改时合并成一块，删掉它即还原。
+ * @param {{id: string, schema: object}} decl
+ * @param {object} parentData 上一版数据
+ * @param {string} text 本楼当前正文
+ * @param {object} desired 想要的本楼数据
+ * @param {{origins?: object, readPatch?: (text: string) => any}} [options] origins 见 diffData
+ * @returns {{ops: object[], data: object, rejected: {operation: any, reason: string}[], adjusted: boolean}}
+ * ops 只含预演通过的指令（值已按结构整理），写成块后结算不会再被撤销；adjusted 表示结果与 desired 不同（如越界取了边界）
+ */
+export function manualPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
+  const blocks = extractBlocks(stripStatusPlaceholders(String(text ?? '')), readPatch).filter(block => !isOwnManualBlock(block, decl.id));
+  const base = settleBlocks(decl, parentData, blocks).data;
+  const result = applyPatch(decl.schema, base, diffData(decl.schema, base, desired, origins));
+  return { ops: result.applied, data: result.data, rejected: result.rejected, adjusted: !sameData(result.data, desired) };
 }
 
 /** 一条消息全部 swipe 的变量对象。酒馆助手按 swipe 序号存放，旧数据可能是以序号为键的普通对象。 */

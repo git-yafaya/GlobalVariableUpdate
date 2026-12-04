@@ -931,3 +931,118 @@ test('重演楼层前重新读取世界书：已卸载的 ID 不再写入', asyn
   assert.equal(valueOf(env, 1), 5, '已卸载的 aaa 保持原样');
   assert.equal(valueOf(env, 1, 'bbb'), 1, '新挂载的 bbb 按初始变量写入');
 });
+
+// ── 数据页：修改最新一楼 ──
+
+const MANUAL_MARK = '<analysis>手动修改</analysis>';
+const manualCount = text => text.split(MANUAL_MARK).length - 1;
+
+/** 最新一楼是 AI 回复，其后是带复制来的数据的用户楼；变量按候选槽位存放。 */
+async function manualSetup(extra = {}) {
+  const floor = settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] });
+  Object.assign(floor.variables, extra);
+  const copy = { ...user('继续'), variables: structuredClone(floor.variables) };
+  return setup({ chat: [origin(), slotted(floor), slotted(copy)] });
+}
+
+test('数据页修改最新一楼：写成正文末尾的手动块，刷新其后用户楼的副本；重算、切换、编辑后仍是修改后的值', async () => {
+  const env = await manualSetup();
+  const page = await env.runtime.readDataPage();
+  assert.equal(page.floor, 1);
+  const [item] = page.items;
+  assert.deepEqual([item.id, item.mounted, item.manual, item.blocker, item.data], ['aaa', true, false, null, { x: 7, 列表: [] }]);
+  const saved = env.saved;
+  const result = await env.runtime.saveManualEdit('aaa', { x: 42, 列表: ['手动'] }, page.snapshot);
+  assert.deepEqual(result, { floor: 1, data: { x: 42, 列表: ['手动'] }, adjusted: false });
+  assert.match(env.chat[1].message, /^回复<GlobalUpdateVariable_aaa>[\s\S]*<analysis>手动修改<\/analysis>[\s\S]*<\/GlobalUpdateVariable_aaa>\n\n<GlobalStatusPlaceHolderImpl_aaa\/>$/);
+  assert.equal(valueOf(env, 1), 42);
+  assert.deepEqual(listOf(env, 1), ['手动']);
+  assert.equal(valueOf(env, 2), 42, '其后用户楼的副本已刷新');
+  assert.ok(env.saved > saved, '已保存聊天');
+  await env.emit('MESSAGE_UPDATED', 1);
+  await env.emit('MESSAGE_SWIPED', 1);
+  await env.emit('CHAT_CHANGED');
+  await env.runtime.replayFloors(0);
+  assert.equal(valueOf(env, 1), 42);
+  assert.deepEqual(listOf(env, 1), ['手动']);
+  assert.equal((await env.runtime.readDataPage()).items[0].manual, true);
+});
+
+test('数据页再次修改时合并为一块，改回模型结果时删除；还原后回到模型结果', async () => {
+  const env = await manualSetup();
+  // 先按正文结算一次，补上状态栏占位符
+  await env.emit('MESSAGE_UPDATED', 1);
+  const original = env.chat[1].message;
+  await env.runtime.saveManualEdit('aaa', { x: 42, 列表: ['手动'] }, (await env.runtime.readDataPage()).snapshot);
+  await env.runtime.saveManualEdit('aaa', { x: 7, 列表: ['手动'] }, (await env.runtime.readDataPage()).snapshot);
+  assert.equal(manualCount(env.chat[1].message), 1);
+  assert.doesNotMatch(env.chat[1].message.split(MANUAL_MARK)[1], /"path":"\/x"/, '与模型结果相同的项不写');
+  assert.equal(valueOf(env, 1), 7);
+  await env.runtime.saveManualEdit('aaa', { x: 7, 列表: [] }, (await env.runtime.readDataPage()).snapshot);
+  assert.equal(env.chat[1].message, original, '差异为空时删除手动块');
+
+  await env.runtime.saveManualEdit('aaa', { x: 99, 列表: [] }, (await env.runtime.readDataPage()).snapshot);
+  assert.deepEqual(await env.runtime.revertManualEdit('aaa', (await env.runtime.readDataPage()).snapshot), { floor: 1 });
+  assert.equal(env.chat[1].message, original);
+  assert.equal(valueOf(env, 1), 7);
+  assert.equal(valueOf(env, 2), 7, '还原后副本同步');
+});
+
+test('数据页修改：生成中、快照过时、正在编辑、校验不通过时拒绝，正文和变量都不变', async () => {
+  const env = await manualSetup();
+  const page = await env.runtime.readDataPage();
+  const before = structuredClone(env.chat);
+  env.dataset.generating = 'true';
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 1, 列表: [] }, page.snapshot), /正在生成/);
+  delete env.dataset.generating;
+  const stub = globalThis.$;
+  globalThis.$ = selector => ({ length: selector.includes('mesid="1"') && selector.includes('#curEditTextarea') ? 1 : 0 });
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 1, 列表: [] }, page.snapshot), /第 1 楼正在编辑/);
+  globalThis.$ = stub;
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: '文字', 列表: [] }, page.snapshot), /修改未通过校验：\/x：应为整数/);
+  await assert.rejects(env.runtime.saveManualEdit('zzz', { x: 1 }, page.snapshot), /zzz 未挂载/);
+  assert.deepEqual(env.chat, before);
+  env.chat[1].message += '用户改了正文';
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 1, 列表: [] }, page.snapshot), error => error.stale === true && /回复已变化/.test(error.message));
+  await assert.rejects(env.runtime.revertManualEdit('aaa', page.snapshot), error => error.stale === true);
+  assert.equal(valueOf(env, 1), 7);
+});
+
+test('数据页修改后续写：手动块先生效，模型的新块后生效', async () => {
+  const env = await manualSetup();
+  env.chat.pop();
+  await env.runtime.saveManualEdit('aaa', { x: 42, 列表: ['手动'] }, (await env.runtime.readDataPage()).snapshot);
+  await env.generate('continue', () => {
+    env.chat[1].message += `续写${set('aaa', 9)}`;
+    return 1;
+  });
+  assert.equal(valueOf(env, 1), 9);
+  assert.deepEqual(listOf(env, 1), ['手动']);
+});
+
+test('数据页：不碰 stat_data 和其他键；同名外部键的 ID 不能修改；已登记未挂载的 ID 只读', async () => {
+  const env = await manualSetup({ stat_data: { MVU: 1 }, 其他: 'z', zzz: { 旧: 1 }, gvu: { aaa: { 协议: 1 }, zzz: { 协议: 1 } } });
+  env.books.书.push(...entriesOf('bbb'));
+  env.chat[1].variables[0].bbb = { 其他扩展: true };
+  await env.emit('CHAT_CHANGED');
+  const page = await env.runtime.readDataPage();
+  const byId = Object.fromEntries(page.items.map(item => [item.id, item]));
+  assert.deepEqual(Object.keys(byId).sort(), ['aaa', 'bbb', 'zzz']);
+  assert.deepEqual([byId.bbb.data, byId.bbb.blocker], [null, '与其他扩展的变量同名，不能修改']);
+  assert.deepEqual([byId.zzz.mounted, byId.zzz.active, byId.zzz.data, byId.zzz.blocker], [false, false, { 旧: 1 }, '未挂载，只能查看']);
+  await assert.rejects(env.runtime.saveManualEdit('bbb', { x: 1, 列表: [] }, page.snapshot), /同名/);
+  await env.runtime.saveManualEdit('aaa', { x: 3, 列表: [] }, page.snapshot);
+  const variables = variablesOf(env.chat[1]);
+  assert.deepEqual([variables.stat_data, variables.其他, variables.zzz, variables.bbb], [{ MVU: 1 }, 'z', { 旧: 1 }, { 其他扩展: true }]);
+  assert.equal(variables.aaa.x, 3);
+});
+
+test('数据页：还没有 AI 楼层时只读，数据取最近的记录；没有打开聊天时返回 chat: false', async () => {
+  const env = await setup({ chat: [user('你好')] });
+  const page = await env.runtime.readDataPage();
+  assert.equal(page.floor, -1);
+  assert.deepEqual([page.items[0].data, page.items[0].blocker], [{ x: 1, 列表: [] }, '收到第一条回复后可修改']);
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 2, 列表: [] }, page.snapshot), /收到第一条回复后可修改/);
+  env.chatId = null;
+  assert.deepEqual(await env.runtime.readDataPage(), { chat: false });
+});

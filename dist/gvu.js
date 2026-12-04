@@ -2699,7 +2699,7 @@ var PATHS = {
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
   check: "M5 12l5 5 9-10",
-  more: "M5 12h.01M12 12h.01M19 12h.01",
+  more: "M4 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
   db: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
   in: "M12 3v12M7 10l5 5 5-5M4 19h16",
   out: "M12 15V3M7 8l5-5 5 5M4 19h16",
@@ -3781,6 +3781,7 @@ function DataPage() {
             item && /* @__PURE__ */ a3(
               Dropdown,
               {
+                class: "data-id",
                 label: "ID",
                 value: item.id,
                 options: items.map((entry) => ({ value: entry.id, label: entry.id, hint: entry.mounted ? void 0 : "未挂载" })),
@@ -5609,8 +5610,8 @@ function Panel({ initial, root, layers, onClosed, expose }) {
 var DATA_PAGE_CSS = `
 /* 数据页：工具条、视图切换 */
 .data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
-.data-toolbar .dd { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
-.data-toolbar .dd-btn { width: 100%; }
+.data-toolbar .data-id { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
+.data-toolbar .data-id .dd-btn { width: 100%; }
 .is-phone .data-modes { display: flex; margin: 0 0 14px; }
 .is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }

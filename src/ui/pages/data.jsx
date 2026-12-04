@@ -331,6 +331,7 @@ export function DataPage() {
           <div class="data-toolbar">
             {item && (
               <Dropdown
+                class="data-id"
                 label="ID"
                 value={item.id}
                 options={items.map(entry => ({ value: entry.id, label: entry.id, hint: entry.mounted ? undefined : '未挂载' }))}

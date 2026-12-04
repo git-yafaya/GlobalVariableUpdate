@@ -2,8 +2,8 @@
 export const DATA_PAGE_CSS = `
 /* 数据页：工具条、视图切换 */
 .data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
-.data-toolbar .dd { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
-.data-toolbar .dd-btn { width: 100%; }
+.data-toolbar .data-id { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
+.data-toolbar .data-id .dd-btn { width: 100%; }
 .is-phone .data-modes { display: flex; margin: 0 0 14px; }
 .is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }

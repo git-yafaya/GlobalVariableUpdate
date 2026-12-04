@@ -2730,7 +2730,24 @@ async function writePending(pkg, plan, location) {
     }
   }
   const regexes = plan.regexes.filter((item) => item.状态 !== "已写入");
-  if (regexes.length > 0) await writeRegexGroup(pkg, plan, regexes, location);
+  if (regexes.length === 0) return;
+  await writeRegexGroup(pkg, plan, regexes, location);
+  if (regexes.some((item) => item.状态 === "已写入")) await refreshRegexView(plan, location);
+}
+var SELF_SYNCED_REGEX_LIST = ".bai-bai-regex-vue-list";
+async function refreshRegexView(plan, location) {
+  if (parentDocument.body.dataset.generating === "true") {
+    plan.notices.add("正则未出现，请在回复生成结束后刷新页面");
+    return;
+  }
+  try {
+    await st().reloadCurrentChat();
+  } catch (error) {
+    console.warn("[GVU] 导入正则后重新载入聊天失败", error);
+    plan.notices.add("正则未出现，请刷新页面");
+    return;
+  }
+  if (location.类型 !== "角色" && parentDocument.querySelector(SELF_SYNCED_REGEX_LIST)) plan.notices.add("正则未出现，请刷新页面");
 }
 function h(tag, props, ...children) {
   const node = $(parentDocument.createElement(tag));

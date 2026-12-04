@@ -460,7 +460,28 @@ async function writePending(pkg, plan, location) {
     }
   }
   const regexes = plan.regexes.filter(item => item.状态 !== '已写入');
-  if (regexes.length > 0) await writeRegexGroup(pkg, plan, regexes, location);
+  if (regexes.length === 0) return;
+  await writeRegexGroup(pkg, plan, regexes, location);
+  if (regexes.some(item => item.状态 === '已写入')) await refreshRegexView(plan, location);
+}
+
+/** 柏宝箱接管正则列表后，聊天载入时只同步角色正则，全局和预设正则要刷新页面才显示 */
+const SELF_SYNCED_REGEX_LIST = '.bai-bai-regex-vue-list';
+
+/** 重新载入当前聊天：SillyTavern 未公开刷新正则页面的接口，正则扩展在聊天载入时重绘列表，已显示的楼层也随之按新正则渲染（设计草稿第十二节第 11 项补充）。 */
+async function refreshRegexView(plan, location) {
+  if (parentDocument.body.dataset.generating === 'true') {
+    plan.notices.add('正则未出现，请在回复生成结束后刷新页面');
+    return;
+  }
+  try {
+    await st().reloadCurrentChat();
+  } catch (error) {
+    console.warn('[GVU] 导入正则后重新载入聊天失败', error);
+    plan.notices.add('正则未出现，请刷新页面');
+    return;
+  }
+  if (location.类型 !== '角色' && parentDocument.querySelector(SELF_SYNCED_REGEX_LIST)) plan.notices.add('正则未出现，请刷新页面');
 }
 
 // ── 视图基础 ──

@@ -2863,17 +2863,36 @@ function Dialog({ dialog, finish }) {
   const { pushLayer } = usePanel();
   const confirmRef = T2(null);
   const cancelRef = T2(null);
+  const inputRef = T2(null);
+  const [text, setText] = d2(dialog.input?.value ?? "");
+  const cancel = () => finish(dialog.input ? null : false);
+  const accept = () => finish(dialog.input ? text : true);
   A2(() => {
-    const pop = pushLayer(() => finish(false));
-    (dialog.danger ? cancelRef : confirmRef).current?.focus();
+    const pop = pushLayer(cancel);
+    if (dialog.input) inputRef.current?.select();
+    else (dialog.danger ? cancelRef : confirmRef).current?.focus();
     return pop;
   }, []);
-  return /* @__PURE__ */ a3("div", { class: "dialog-bg", onClick: (event) => event.target === event.currentTarget && finish(false), children: /* @__PURE__ */ a3("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "gvu-dialog-title", "aria-describedby": "gvu-dialog-body", children: [
+  return /* @__PURE__ */ a3("div", { class: "dialog-bg", onClick: (event) => event.target === event.currentTarget && cancel(), children: /* @__PURE__ */ a3("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "gvu-dialog-title", "aria-describedby": "gvu-dialog-body", children: [
     /* @__PURE__ */ a3("h2", { class: "dialog-title", id: "gvu-dialog-title", children: dialog.title }),
     dialog.body && /* @__PURE__ */ a3("p", { class: "dialog-body", id: "gvu-dialog-body", children: dialog.body }),
+    dialog.input && /* @__PURE__ */ a3(
+      "input",
+      {
+        ref: inputRef,
+        class: "input",
+        style: { marginTop: "12px" },
+        type: dialog.input.type ?? "text",
+        inputMode: dialog.input.type === "number" ? "numeric" : void 0,
+        "aria-label": dialog.input.label ?? dialog.title,
+        value: text,
+        onInput: (event) => setText(event.currentTarget.value),
+        onKeyDown: (event) => event.key === "Enter" && !event.isComposing && accept()
+      }
+    ),
     /* @__PURE__ */ a3("div", { class: "dialog-acts", children: [
-      /* @__PURE__ */ a3("button", { type: "button", class: "btn", ref: cancelRef, onClick: () => finish(false), children: dialog.cancelLabel ?? "取消" }),
-      /* @__PURE__ */ a3("button", { type: "button", class: cx("btn", dialog.danger ? "is-danger" : "is-primary"), ref: confirmRef, onClick: () => finish(true), children: dialog.confirmLabel ?? "确定" })
+      /* @__PURE__ */ a3("button", { type: "button", class: "btn", ref: cancelRef, onClick: cancel, children: dialog.cancelLabel ?? "取消" }),
+      /* @__PURE__ */ a3("button", { type: "button", class: cx("btn", dialog.danger ? "is-danger" : "is-primary"), ref: confirmRef, onClick: accept, children: dialog.confirmLabel ?? "确定" })
     ] })
   ] }) });
 }
@@ -2893,7 +2912,8 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     const frame = hostWindow2.requestAnimationFrame(() => setOpen(true));
     return () => hostWindow2.cancelAnimationFrame(frame);
   }, []);
-  const confirm = (options) => new Promise((resolve) => setDialog({ ...options, resolve }));
+  const confirm = (options) => new Promise((resolve) => setDialog({ ...options, input: null, resolve }));
+  const ask = ({ value = "", type = "text", label, ...options }) => new Promise((resolve) => setDialog({ ...options, input: { value, type, label }, resolve }));
   const finishDialog = (result) => {
     dialog?.resolve(result);
     setDialog(null);
@@ -2924,6 +2944,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     navigate,
     close,
     confirm,
+    ask,
     pushLayer: layers.push,
     setLeaveGuard: (guard) => {
       leaveGuard.current = guard;
@@ -2969,6 +2990,12 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     }
   ) }) });
 }
+
+// src/ui/pages/data-style.js
+var DATA_PAGE_CSS = ``;
+
+// src/ui/pages/package-style.js
+var PACKAGE_PAGE_CSS = ``;
 
 // src/ui/style.js
 var toVar = (key) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
@@ -3201,6 +3228,10 @@ ${themeRules}
   .switch[aria-checked="true"]::after { transform: translateX(18px); }
   .pop-item { min-height: 42px; }
 }
+
+/* 各页自己的样式 */
+${DATA_PAGE_CSS}
+${PACKAGE_PAGE_CSS}
 
 /* 系统开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {

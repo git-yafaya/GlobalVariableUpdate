@@ -133,18 +133,26 @@ function SideNav({ page, subNav, navigate }) {
   );
 }
 
-/** 居中确认框：标题说结果，正文一句代价；危险操作的确认按钮用警示色，默认聚焦取消。 */
+/**
+ * 居中确认框：标题说结果，正文一句代价；危险操作的确认按钮用警示色，默认聚焦取消。
+ * 带 input 时是询问框：确定返回输入的文字，取消返回 null。
+ */
 function Dialog({ dialog, finish }) {
   const { pushLayer } = usePanel();
   const confirmRef = useRef(null);
   const cancelRef = useRef(null);
+  const inputRef = useRef(null);
+  const [text, setText] = useState(dialog.input?.value ?? '');
+  const cancel = () => finish(dialog.input ? null : false);
+  const accept = () => finish(dialog.input ? text : true);
   useEffect(() => {
-    const pop = pushLayer(() => finish(false));
-    (dialog.danger ? cancelRef : confirmRef).current?.focus();
+    const pop = pushLayer(cancel);
+    if (dialog.input) inputRef.current?.select();
+    else (dialog.danger ? cancelRef : confirmRef).current?.focus();
     return pop;
   }, []);
   return (
-    <div class="dialog-bg" onClick={event => event.target === event.currentTarget && finish(false)}>
+    <div class="dialog-bg" onClick={event => event.target === event.currentTarget && cancel()}>
       <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="gvu-dialog-title" aria-describedby="gvu-dialog-body">
         <h2 class="dialog-title" id="gvu-dialog-title">
           {dialog.title}
@@ -154,11 +162,24 @@ function Dialog({ dialog, finish }) {
             {dialog.body}
           </p>
         )}
+        {dialog.input && (
+          <input
+            ref={inputRef}
+            class="input"
+            style={{ marginTop: '12px' }}
+            type={dialog.input.type ?? 'text'}
+            inputMode={dialog.input.type === 'number' ? 'numeric' : undefined}
+            aria-label={dialog.input.label ?? dialog.title}
+            value={text}
+            onInput={event => setText(event.currentTarget.value)}
+            onKeyDown={event => event.key === 'Enter' && !event.isComposing && accept()}
+          />
+        )}
         <div class="dialog-acts">
-          <button type="button" class="btn" ref={cancelRef} onClick={() => finish(false)}>
+          <button type="button" class="btn" ref={cancelRef} onClick={cancel}>
             {dialog.cancelLabel ?? '取消'}
           </button>
-          <button type="button" class={cx('btn', dialog.danger ? 'is-danger' : 'is-primary')} ref={confirmRef} onClick={() => finish(true)}>
+          <button type="button" class={cx('btn', dialog.danger ? 'is-danger' : 'is-primary')} ref={confirmRef} onClick={accept}>
             {dialog.confirmLabel ?? '确定'}
           </button>
         </div>
@@ -189,7 +210,8 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
     return () => hostWindow.cancelAnimationFrame(frame);
   }, []);
 
-  const confirm = options => new Promise(resolve => setDialog({ ...options, resolve }));
+  const confirm = options => new Promise(resolve => setDialog({ ...options, input: null, resolve }));
+  const ask = ({ value = '', type = 'text', label, ...options }) => new Promise(resolve => setDialog({ ...options, input: { value, type, label }, resolve }));
   const finishDialog = result => {
     dialog?.resolve(result);
     setDialog(null);
@@ -223,6 +245,7 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
     navigate,
     close,
     confirm,
+    ask,
     pushLayer: layers.push,
     setLeaveGuard: guard => {
       leaveGuard.current = guard;

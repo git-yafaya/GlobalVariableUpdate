@@ -1,4 +1,6 @@
 // 面板样式：放进 Shadow DOM，酒馆的全局样式进不来。主题色由 themes.js 生成为 CSS 变量，其余尺寸、圆角、动效在这里统一。
+import { DATA_PAGE_CSS } from './pages/data-style.js';
+import { PACKAGE_PAGE_CSS } from './pages/package-style.js';
 import { THEMES } from './themes.js';
 
 const toVar = key => `--${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`;
@@ -237,6 +239,10 @@ ${themeRules}
   .switch[aria-checked="true"]::after { transform: translateX(18px); }
   .pop-item { min-height: 42px; }
 }
+
+/* 各页自己的样式 */
+${DATA_PAGE_CSS}
+${PACKAGE_PAGE_CSS}
 
 /* 系统开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {

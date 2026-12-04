@@ -50,15 +50,26 @@ export function useReadyAfterFirstPaint(trigger) {
   return ready;
 }
 
-/** 量出选中项的位置，给滑动背景用；容器尺寸变化时重新量。 */
+/**
+ * 量出选中项的位置，给选中背景用；容器尺寸变化时重新量。
+ * 同一组里换选中项时背景滑过去（on 保持为真）。选中项离开这一组时背景原地淡出（on 为假，位置不动）；
+ * 再回到这一组时换一个 key 重新挂载，在新位置淡入（enter 为真），不从旧位置滑过来。首次显示不淡入。
+ */
 export function useSlidingPill(containerRef, selector, deps) {
   const [pill, setPill] = useState(null);
+  const measured = useRef(false);
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
     const measure = () => {
       const selected = container.querySelector(selector);
-      setPill(selected ? { x: selected.offsetLeft, y: selected.offsetTop, w: selected.offsetWidth, h: selected.offsetHeight } : null);
+      const first = !measured.current;
+      measured.current = true;
+      setPill(prev => {
+        if (!selected) return prev && { ...prev, on: false };
+        const place = { x: selected.offsetLeft, y: selected.offsetTop, w: selected.offsetWidth, h: selected.offsetHeight, on: true };
+        return prev?.on ? { ...prev, ...place } : { ...place, key: (prev?.key ?? 0) + 1, enter: !first };
+      });
     };
     measure();
     const observer = new hostWindow.ResizeObserver(measure);
@@ -88,7 +99,7 @@ export function Segmented({ options, value, onChange, label, size = '', tabs = f
   };
   return (
     <div ref={ref} class={cx('seg', size && `is-${size}`, ready && 'is-ready', className)} role={tabs ? 'tablist' : 'radiogroup'} aria-label={label}>
-      {pill && <span class="seg-pill" style={{ width: `${pill.w}px`, transform: `translateX(${pill.x}px)` }} />}
+      {pill?.on && <span class="seg-pill" style={{ width: `${pill.w}px`, transform: `translateX(${pill.x}px)` }} />}
       {options.map(option => {
         const on = option.value === value;
         return (

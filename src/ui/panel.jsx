@@ -93,21 +93,32 @@ export function Page({ crumb, badge, onBack, backDisabled = false, actions, foot
   );
 }
 
+/** 侧栏的选中背景：同一组内滑动，跨组时旧的淡出、新的淡入。 */
+function NavPill({ pill }) {
+  if (!pill) return null;
+  return (
+    <span
+      key={pill.key}
+      class={cx('nav-pill', !pill.on && 'is-off', pill.enter && 'is-enter')}
+      style={{ width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` }}
+    />
+  );
+}
+
 /**
  * 变量下的各个 ID：常驻在侧栏里，切到别的页也不收起，下面一级项的位置就不会跳；超过约 6 个时在列表内滚动。
  * 列表自带一条选中背景：ID 之间切换时在列表内滑动，随列表一起滚动。
  */
-function IdNav({ nav, active, onPick }) {
+function IdNav({ items, current, onPick }) {
   const ref = useRef(null);
-  const current = active ? nav.current : null;
-  const pill = useSlidingPill(ref, '[data-on="true"]', [current, nav.items.map(item => item.key).join('\n')]);
+  const pill = useSlidingPill(ref, '[data-on="true"]', [current, items.map(item => item.key).join('\n')]);
   useEffect(() => {
     ref.current?.querySelector('[data-on="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [current]);
   return (
     <div class="nav-subs" ref={ref}>
-      {pill && <span class="nav-pill" style={{ width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` }} />}
-      {nav.items.map(sub => (
+      <NavPill pill={pill} />
+      {items.map(sub => (
         <button
           type="button"
           key={sub.key}
@@ -128,7 +139,9 @@ function IdNav({ nav, active, onPick }) {
 function SideNav({ pages, page, subNav, navigate }) {
   const ref = useRef(null);
   const ids = subNav?.items ?? [];
-  const onId = page === 'data' && ids.some(sub => sub.key === subNav.current);
+  // 上次在变量页选的 ID；没有时与变量页一样默认第一个
+  const lastId = ids.some(sub => sub.key === subNav.current) ? subNav.current : ids[0]?.key;
+  const onId = page === 'data' && lastId !== undefined;
   const pill = useSlidingPill(ref, ':scope > [data-on="true"]', [page, onId, pages.length, ids.map(item => item.key).join('\n')]);
   const ready = useReadyAfterFirstPaint(pill);
   // 在变量页时交给页面切换（它会先问未保存的修改），在别的页时跳过去并选中
@@ -137,7 +150,7 @@ function SideNav({ pages, page, subNav, navigate }) {
     <aside class={cx('side', ready && 'is-ready')}>
       <div class="side-title">{PANEL_TITLE}</div>
       <nav class="nav" ref={ref} aria-label="页面">
-        {pill && <span class="nav-pill" style={{ width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` }} />}
+        <NavPill pill={pill} />
         {pages.map(item => (
           <Fragment key={item.id}>
             <button
@@ -145,12 +158,12 @@ function SideNav({ pages, page, subNav, navigate }) {
               class={cx('nav-item', item.id === 'settings' && 'is-bottom')}
               aria-current={item.id === page ? 'page' : undefined}
               data-on={String(item.id === page && !(item.id === 'data' && onId))}
-              onClick={() => navigate(item.id)}
+              onClick={() => navigate(item.id, item.id === 'data' && lastId !== undefined ? { id: lastId } : {})}
             >
               <Icon name={item.icon} />
               {item.label}
             </button>
-            {item.id === 'data' && ids.length > 0 && <IdNav nav={subNav} active={page === 'data'} onPick={pickId} />}
+            {item.id === 'data' && ids.length > 0 && <IdNav items={ids} current={page === 'data' ? lastId : null} onPick={pickId} />}
           </Fragment>
         ))}
       </nav>
@@ -318,16 +331,18 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
             ) : (
               <>
                 <div class="phone-head">
-                  <Segmented
-                    tabs
-                    label="页面"
-                    options={pages.map(item => ({ value: item.id, label: item.label }))}
-                    value={route.page}
-                    onChange={navigate}
-                  />
                   <IconButton icon="x" label="关闭" onClick={close} />
                 </div>
                 {content}
+                <div class="phone-tabs">
+                  <Segmented
+                    tabs
+                    label="页面"
+                    options={pages.map(item => ({ value: item.id, label: item.label, icon: item.icon }))}
+                    value={route.page}
+                    onChange={navigate}
+                  />
+                </div>
               </>
             )}
           </div>

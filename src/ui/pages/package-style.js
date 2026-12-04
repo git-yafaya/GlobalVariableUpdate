@@ -64,7 +64,7 @@ export const PACKAGE_PAGE_CSS = `
 .pk-tabs { display: flex; margin-bottom: 12px; }
 .pk-tabs button { flex: 1; }
 .pk-group { margin-top: 8px; }
-.pk-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.82em; }
+.pk-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.86em; }
 .pk-pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 4px 10px; border: 0; border-radius: var(--r); background: none; color: var(--fg); text-align: left; transition: background var(--t-fast); }
 .pk-pick:hover { background: var(--hover); }
 .pk-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

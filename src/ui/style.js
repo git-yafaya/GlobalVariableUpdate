@@ -71,7 +71,9 @@ ${themeRules}
 .nav { position: relative; flex: 1; display: flex; flex-direction: column; gap: 1px; }
 .nav-item.is-bottom { margin-top: auto; }
 .nav-pill { position: absolute; left: 0; top: 0; width: 0; height: 0; border-radius: var(--r); background: var(--hover); pointer-events: none; }
-.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), width var(--t-slow) var(--ease), height var(--t-slow) var(--ease); }
+.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), width var(--t-slow) var(--ease), height var(--t-slow) var(--ease), opacity var(--t-mid) ease; }
+.nav-pill.is-off { opacity: 0; }
+.nav-pill.is-enter { animation: gvu-fade var(--t-mid) ease; }
 .nav-item { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: color var(--t-fast); }
 .nav-item:hover { color: var(--fg); }
 .nav-item[aria-current="page"], .nav-item[aria-current="true"] { color: var(--fg); font-weight: 560; }
@@ -79,8 +81,10 @@ ${themeRules}
 /* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
 /* 两个类名：要压过 .gvu button 的 margin: 0 */
 /* 变量下的 ID 列表：最多显示约 6 个，多了在列表内滚动 */
-.nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.nav-item.nav-sub { height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
+/* 不显示滚动条，改为露出半行，提示下面还有 */
+.nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6.5 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.nav-subs::-webkit-scrollbar { display: none; }
+.nav-item.nav-sub { flex: none; height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
 .nav-sub::before { content: ""; position: absolute; left: -9px; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
 .nav-sub span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -96,13 +100,16 @@ ${themeRules}
 .foot { flex: none; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 14px 10px 24px; border-top: 1px solid var(--line); background: var(--bg); }
 .foot-info { flex: 1; min-width: 0; color: var(--muted); }
 
-/* 手机端：抓手 + 分段页签 + 卡片 */
-.phone-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px 10px 14px; }
-.phone-head::before { content: ""; flex-basis: 100%; height: 5px; margin-bottom: 2px; background: radial-gradient(closest-side, var(--line-strong) 98%, transparent) center / 36px 5px no-repeat; }
-.phone-head .seg { flex: 1; }
-.phone-head .seg button { flex: 1; }
+/* 手机端：抓手 + 关闭，页面，底部页签 */
+.phone-head { flex: none; position: relative; display: flex; justify-content: flex-end; padding: 4px 8px 0; }
+.phone-head::before { content: ""; position: absolute; top: 7px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: var(--line-strong); }
+.phone-tabs { flex: none; padding: 6px 8px max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
+.phone-tabs .seg { display: flex; padding: 0; background: none; }
+.phone-tabs .seg-pill { top: 0; height: 100%; }
+.phone-tabs .seg button { flex: 1; flex-direction: column; gap: 3px; height: 50px; padding: 0 4px; font-size: 0.8em; }
+.phone-tabs .seg svg { width: 19px; height: 19px; }
 .is-phone .body { padding: 6px 14px 28px; }
-.is-phone .foot { padding: 10px 14px max(10px, env(safe-area-inset-bottom)); }
+.is-phone .foot { padding: 10px 14px; }
 .is-phone .foot .btn.is-primary { flex: 1; }
 .toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; min-height: 40px; }
 .toolbar .title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -168,7 +175,7 @@ ${themeRules}
 .pop-item.is-danger { color: var(--err); }
 .pop-item:disabled { opacity: 0.45; }
 .pop-sep { height: 1px; margin: 4px 6px; background: var(--line); }
-.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.82em; }
+.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.86em; }
 
 /* 底部弹出（手机端的菜单） */
 .sheet-bg { position: absolute; inset: 0; z-index: 30; display: flex; align-items: flex-end; background: rgb(0 0 0 / 0.3); animation: gvu-fade var(--t-mid) ease both; }

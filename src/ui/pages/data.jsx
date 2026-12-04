@@ -173,6 +173,8 @@ export function DataPage() {
   };
 
   useEffect(() => {
+    // 读取中保留侧栏里已有的 ID，列表才不会先收起再展开
+    if (load.status === 'loading') return;
     if (layout !== 'desk' || items.length === 0) {
       setSubNav(null);
       return;

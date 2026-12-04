@@ -4,6 +4,7 @@ export const DATA_PAGE_CSS = `
 .data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
 .data-toolbar .data-id { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
 .data-toolbar .data-id .dd-btn { width: 100%; }
+.seg.data-modes.is-sm button { height: 26px; padding: 0 12px; font-size: 1em; }
 .is-phone .data-modes { display: flex; margin: 0 0 14px; }
 .is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }
@@ -24,7 +25,7 @@ export const DATA_PAGE_CSS = `
 
 .dv-group { margin-top: 4px; }
 .dv-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 36px; padding-left: 4px; }
-.dv-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 8px 0 4px; border: 0; border-radius: var(--r); background: none; color: var(--fg); font-weight: 600; }
+.dv-toggle { flex: 1; display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 8px 0 4px; border: 0; border-radius: var(--r); background: none; color: var(--fg); font-weight: 600; }
 .dv-toggle:hover { background: var(--hover); }
 .dv-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dv-chev { color: var(--faint); transition: transform var(--t-mid) var(--ease); }

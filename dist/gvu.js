@@ -2828,12 +2828,19 @@ function useReadyAfterFirstPaint(trigger) {
 }
 function useSlidingPill(containerRef, selector, deps) {
   const [pill, setPill] = d2(null);
+  const measured = T2(false);
   F2(() => {
     const container = containerRef.current;
     if (!container) return void 0;
     const measure = () => {
       const selected = container.querySelector(selector);
-      setPill(selected ? { x: selected.offsetLeft, y: selected.offsetTop, w: selected.offsetWidth, h: selected.offsetHeight } : null);
+      const first = !measured.current;
+      measured.current = true;
+      setPill((prev) => {
+        if (!selected) return prev && { ...prev, on: false };
+        const place = { x: selected.offsetLeft, y: selected.offsetTop, w: selected.offsetWidth, h: selected.offsetHeight, on: true };
+        return prev?.on ? { ...prev, ...place } : { ...place, key: (prev?.key ?? 0) + 1, enter: !first };
+      });
     };
     measure();
     const observer = new hostWindow2.ResizeObserver(measure);
@@ -2856,7 +2863,7 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, c
     hostWindow2.requestAnimationFrame(() => ref.current?.querySelector('[data-on="true"]')?.focus());
   };
   return /* @__PURE__ */ a3("div", { ref, class: cx("seg", size && `is-${size}`, ready && "is-ready", className), role: tabs ? "tablist" : "radiogroup", "aria-label": label, children: [
-    pill && /* @__PURE__ */ a3("span", { class: "seg-pill", style: { width: `${pill.w}px`, transform: `translateX(${pill.x}px)` } }),
+    pill?.on && /* @__PURE__ */ a3("span", { class: "seg-pill", style: { width: `${pill.w}px`, transform: `translateX(${pill.x}px)` } }),
     options.map((option) => {
       const on = option.value === value;
       return /* @__PURE__ */ a3(
@@ -3729,6 +3736,7 @@ function DataPage() {
     setMode(next);
   };
   A2(() => {
+    if (load.status === "loading") return;
     if (layout !== "desk" || items.length === 0) {
       setSubNav(null);
       return;
@@ -5630,16 +5638,26 @@ function Page({ crumb, badge, onBack, backDisabled = false, actions, footer, chi
     footer && /* @__PURE__ */ a3("div", { class: "foot", children: footer })
   ] });
 }
-function IdNav({ nav, active, onPick }) {
+function NavPill({ pill }) {
+  if (!pill) return null;
+  return /* @__PURE__ */ a3(
+    "span",
+    {
+      class: cx("nav-pill", !pill.on && "is-off", pill.enter && "is-enter"),
+      style: { width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` }
+    },
+    pill.key
+  );
+}
+function IdNav({ items, current: current2, onPick }) {
   const ref = T2(null);
-  const current2 = active ? nav.current : null;
-  const pill = useSlidingPill(ref, '[data-on="true"]', [current2, nav.items.map((item) => item.key).join("\n")]);
+  const pill = useSlidingPill(ref, '[data-on="true"]', [current2, items.map((item) => item.key).join("\n")]);
   A2(() => {
     ref.current?.querySelector('[data-on="true"]')?.scrollIntoView({ block: "nearest" });
   }, [current2]);
   return /* @__PURE__ */ a3("div", { class: "nav-subs", ref, children: [
-    pill && /* @__PURE__ */ a3("span", { class: "nav-pill", style: { width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` } }),
-    nav.items.map((sub) => /* @__PURE__ */ a3(
+    /* @__PURE__ */ a3(NavPill, { pill }),
+    items.map((sub) => /* @__PURE__ */ a3(
       "button",
       {
         type: "button",
@@ -5659,14 +5677,15 @@ function IdNav({ nav, active, onPick }) {
 function SideNav({ pages, page, subNav, navigate }) {
   const ref = T2(null);
   const ids = subNav?.items ?? [];
-  const onId = page === "data" && ids.some((sub) => sub.key === subNav.current);
+  const lastId = ids.some((sub) => sub.key === subNav.current) ? subNav.current : ids[0]?.key;
+  const onId = page === "data" && lastId !== void 0;
   const pill = useSlidingPill(ref, ':scope > [data-on="true"]', [page, onId, pages.length, ids.map((item) => item.key).join("\n")]);
   const ready = useReadyAfterFirstPaint(pill);
   const pickId = (key) => page === "data" ? subNav.onSelect(key) : navigate("data", { id: key });
   return /* @__PURE__ */ a3("aside", { class: cx("side", ready && "is-ready"), children: [
     /* @__PURE__ */ a3("div", { class: "side-title", children: PANEL_TITLE }),
     /* @__PURE__ */ a3("nav", { class: "nav", ref, "aria-label": "页面", children: [
-      pill && /* @__PURE__ */ a3("span", { class: "nav-pill", style: { width: `${pill.w}px`, height: `${pill.h}px`, transform: `translate(${pill.x}px, ${pill.y}px)` } }),
+      /* @__PURE__ */ a3(NavPill, { pill }),
       pages.map((item) => /* @__PURE__ */ a3($2, { children: [
         /* @__PURE__ */ a3(
           "button",
@@ -5675,14 +5694,14 @@ function SideNav({ pages, page, subNav, navigate }) {
             class: cx("nav-item", item.id === "settings" && "is-bottom"),
             "aria-current": item.id === page ? "page" : void 0,
             "data-on": String(item.id === page && !(item.id === "data" && onId)),
-            onClick: () => navigate(item.id),
+            onClick: () => navigate(item.id, item.id === "data" && lastId !== void 0 ? { id: lastId } : {}),
             children: [
               /* @__PURE__ */ a3(Icon, { name: item.icon }),
               item.label
             ]
           }
         ),
-        item.id === "data" && ids.length > 0 && /* @__PURE__ */ a3(IdNav, { nav: subNav, active: page === "data", onPick: pickId })
+        item.id === "data" && ids.length > 0 && /* @__PURE__ */ a3(IdNav, { items: ids, current: page === "data" ? lastId : null, onPick: pickId })
       ] }, item.id))
     ] })
   ] });
@@ -5812,20 +5831,18 @@ function Panel({ initial, root, layers, onClosed, expose }) {
           /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
           /* @__PURE__ */ a3("div", { class: "main", children: content })
         ] }) : /* @__PURE__ */ a3($2, { children: [
-          /* @__PURE__ */ a3("div", { class: "phone-head", children: [
-            /* @__PURE__ */ a3(
-              Segmented,
-              {
-                tabs: true,
-                label: "页面",
-                options: pages.map((item) => ({ value: item.id, label: item.label })),
-                value: route.page,
-                onChange: navigate
-              }
-            ),
-            /* @__PURE__ */ a3(IconButton, { icon: "x", label: "关闭", onClick: close })
-          ] }),
-          content
+          /* @__PURE__ */ a3("div", { class: "phone-head", children: /* @__PURE__ */ a3(IconButton, { icon: "x", label: "关闭", onClick: close }) }),
+          content,
+          /* @__PURE__ */ a3("div", { class: "phone-tabs", children: /* @__PURE__ */ a3(
+            Segmented,
+            {
+              tabs: true,
+              label: "页面",
+              options: pages.map((item) => ({ value: item.id, label: item.label, icon: item.icon })),
+              value: route.page,
+              onChange: navigate
+            }
+          ) })
         ] }) }),
         dialog && /* @__PURE__ */ a3(Dialog, { dialog, finish: finishDialog })
       ]
@@ -5839,6 +5856,7 @@ var DATA_PAGE_CSS = `
 .data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
 .data-toolbar .data-id { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
 .data-toolbar .data-id .dd-btn { width: 100%; }
+.seg.data-modes.is-sm button { height: 26px; padding: 0 12px; font-size: 1em; }
 .is-phone .data-modes { display: flex; margin: 0 0 14px; }
 .is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }
@@ -5859,7 +5877,7 @@ var DATA_PAGE_CSS = `
 
 .dv-group { margin-top: 4px; }
 .dv-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 36px; padding-left: 4px; }
-.dv-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 8px 0 4px; border: 0; border-radius: var(--r); background: none; color: var(--fg); font-weight: 600; }
+.dv-toggle { flex: 1; display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 8px 0 4px; border: 0; border-radius: var(--r); background: none; color: var(--fg); font-weight: 600; }
 .dv-toggle:hover { background: var(--hover); }
 .dv-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dv-chev { color: var(--faint); transition: transform var(--t-mid) var(--ease); }
@@ -6019,7 +6037,7 @@ var PACKAGE_PAGE_CSS = `
 .pk-tabs { display: flex; margin-bottom: 12px; }
 .pk-tabs button { flex: 1; }
 .pk-group { margin-top: 8px; }
-.pk-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.82em; }
+.pk-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.86em; }
 .pk-pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 4px 10px; border: 0; border-radius: var(--r); background: none; color: var(--fg); text-align: left; transition: background var(--t-fast); }
 .pk-pick:hover { background: var(--hover); }
 .pk-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6105,7 +6123,9 @@ ${themeRules}
 .nav { position: relative; flex: 1; display: flex; flex-direction: column; gap: 1px; }
 .nav-item.is-bottom { margin-top: auto; }
 .nav-pill { position: absolute; left: 0; top: 0; width: 0; height: 0; border-radius: var(--r); background: var(--hover); pointer-events: none; }
-.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), width var(--t-slow) var(--ease), height var(--t-slow) var(--ease); }
+.is-ready .nav-pill { transition: transform var(--t-slow) var(--ease), width var(--t-slow) var(--ease), height var(--t-slow) var(--ease), opacity var(--t-mid) ease; }
+.nav-pill.is-off { opacity: 0; }
+.nav-pill.is-enter { animation: gvu-fade var(--t-mid) ease; }
 .nav-item { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: color var(--t-fast); }
 .nav-item:hover { color: var(--fg); }
 .nav-item[aria-current="page"], .nav-item[aria-current="true"] { color: var(--fg); font-weight: 560; }
@@ -6113,8 +6133,10 @@ ${themeRules}
 /* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
 /* 两个类名：要压过 .gvu button 的 margin: 0 */
 /* 变量下的 ID 列表：最多显示约 6 个，多了在列表内滚动 */
-.nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.nav-item.nav-sub { height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
+/* 不显示滚动条，改为露出半行，提示下面还有 */
+.nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6.5 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.nav-subs::-webkit-scrollbar { display: none; }
+.nav-item.nav-sub { flex: none; height: 30px; margin-left: 27px; padding-left: 9px; font-size: 0.94em; }
 .nav-sub::before { content: ""; position: absolute; left: -9px; top: -1px; bottom: -1px; border-left: 1px solid var(--line-strong); }
 .nav-sub span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -6130,13 +6152,16 @@ ${themeRules}
 .foot { flex: none; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 14px 10px 24px; border-top: 1px solid var(--line); background: var(--bg); }
 .foot-info { flex: 1; min-width: 0; color: var(--muted); }
 
-/* 手机端：抓手 + 分段页签 + 卡片 */
-.phone-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px 10px 14px; }
-.phone-head::before { content: ""; flex-basis: 100%; height: 5px; margin-bottom: 2px; background: radial-gradient(closest-side, var(--line-strong) 98%, transparent) center / 36px 5px no-repeat; }
-.phone-head .seg { flex: 1; }
-.phone-head .seg button { flex: 1; }
+/* 手机端：抓手 + 关闭，页面，底部页签 */
+.phone-head { flex: none; position: relative; display: flex; justify-content: flex-end; padding: 4px 8px 0; }
+.phone-head::before { content: ""; position: absolute; top: 7px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: var(--line-strong); }
+.phone-tabs { flex: none; padding: 6px 8px max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
+.phone-tabs .seg { display: flex; padding: 0; background: none; }
+.phone-tabs .seg-pill { top: 0; height: 100%; }
+.phone-tabs .seg button { flex: 1; flex-direction: column; gap: 3px; height: 50px; padding: 0 4px; font-size: 0.8em; }
+.phone-tabs .seg svg { width: 19px; height: 19px; }
 .is-phone .body { padding: 6px 14px 28px; }
-.is-phone .foot { padding: 10px 14px max(10px, env(safe-area-inset-bottom)); }
+.is-phone .foot { padding: 10px 14px; }
 .is-phone .foot .btn.is-primary { flex: 1; }
 .toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; min-height: 40px; }
 .toolbar .title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6202,7 +6227,7 @@ ${themeRules}
 .pop-item.is-danger { color: var(--err); }
 .pop-item:disabled { opacity: 0.45; }
 .pop-sep { height: 1px; margin: 4px 6px; background: var(--line); }
-.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.82em; }
+.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.86em; }
 
 /* 底部弹出（手机端的菜单） */
 .sheet-bg { position: absolute; inset: 0; z-index: 30; display: flex; align-items: flex-end; background: rgb(0 0 0 / 0.3); animation: gvu-fade var(--t-mid) ease both; }

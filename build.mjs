@@ -31,19 +31,27 @@ await build({
 console.log(`已生成 dist/gvu.js（${(await stat(OUTFILE)).size} 字节）`);
 
 // 供玩家导入的酒馆助手脚本：经 jsDelivr 加载上面的 gvu.js，与 README 的安装代码一致。
-// 地址用次版本范围（如 @0.1），jsDelivr 取范围内最新的标签：补丁版自动生效，格式变化升次版本号，不自动推给玩家。
+// latest 版本取最新的标签（2026-12-04 实测 @latest 的 x-jsd-version 为最新标签，缓存与版本范围相同）；
+// 次版本版本取范围内最新的标签（如 @0.1），格式变化不会自动推给玩家，供想固定格式的玩家使用。
 // 酒馆助手导入时会改为未启用并重新分配 ID，所以不写 ID（JS-Slash-Runner 0b69cb9 src/panel/script/Toolbar.vue handleImport）
 const range = version.split('.').slice(0, 2).join('.');
-const cdn = host => `https://${host}/gh/${REPO}@${range}/dist/gvu.js`;
-const script = {
-  type: 'script',
-  enabled: false,
-  name: 'GlobalVarUpdate（GVU）',
-  content: `try {\n  await import('${cdn('testingcf.jsdelivr.net')}');\n} catch {\n  await import('${cdn('cdn.jsdelivr.net')}');\n}\n`,
-  info: `GlobalVarUpdate（GVU）：让全局世界书拥有自己的楼层变量，与角色卡中的 MVU 互不干扰。\n${range}.x 的更新会自动加载，可能延迟数天；格式有变化的新版本需要把两个地址中的 ${range} 改为新版本号。\n说明：https://github.com/${REPO}`,
-  button: { enabled: true, buttons: [] },
-  data: {},
-};
-const scriptFile = `GlobalVarUpdate-v${range}.json`;
-await writeFile(`${ROOT}dist/${scriptFile}`, `${JSON.stringify(script, null, 2)}\n`);
-console.log(`已生成 dist/${scriptFile}`);
+const intro = 'GlobalVarUpdate（GVU）：让全局世界书拥有自己的楼层变量，与角色卡中的 MVU 互不干扰。';
+const scripts = [
+  ['latest', 'latest', '始终加载最新发布的版本，更新可能延迟数天。'],
+  [range, `v${range}`, `${range}.x 的更新会自动加载，可能延迟数天；格式有变化的新版本需要把两个地址中的 ${range} 改为新版本号。`],
+];
+for (const [ref, suffix, note] of scripts) {
+  const cdn = host => `https://${host}/gh/${REPO}@${ref}/dist/gvu.js`;
+  const script = {
+    type: 'script',
+    enabled: false,
+    name: 'GlobalVarUpdate（GVU）',
+    content: `try {\n  await import('${cdn('testingcf.jsdelivr.net')}');\n} catch {\n  await import('${cdn('cdn.jsdelivr.net')}');\n}\n`,
+    info: `${intro}\n${note}\n说明：https://github.com/${REPO}`,
+    button: { enabled: true, buttons: [] },
+    data: {},
+  };
+  const scriptFile = `GlobalVarUpdate-${suffix}.json`;
+  await writeFile(`${ROOT}dist/${scriptFile}`, `${JSON.stringify(script, null, 2)}\n`);
+  console.log(`已生成 dist/${scriptFile}`);
+}

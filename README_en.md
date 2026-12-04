@@ -6,9 +6,9 @@
 
 Lets global worldbooks keep their own floor variables, without interfering with a character card's MVU.
 
-[中文](README.md) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
+[中文](README.md) · [Release notes](NOTICE.md) (Chinese) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
 
-![version](https://img.shields.io/badge/version-0.1.0_dev-4c6ef5)
+![version](https://img.shields.io/badge/version-0.2.0_dev-4c6ef5)
 ![license](https://img.shields.io/badge/license-MIT-2f9e44)
 ![runs on](https://img.shields.io/badge/runs_on-SillyTavern_%2B_Tavern_Helper-868e96)
 
@@ -56,13 +56,13 @@ Requires SillyTavern and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Run
 
 ```js
 try {
-  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
 } catch {
-  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
+  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
 }
 ```
 
-If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. Updates within 0.1.x load automatically, possibly a few days late. For a new version with format changes (such as 0.2), change 0.1 in the addresses to the new version.
+If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. The script always loads the latest release, possibly a few days late. To stay on one minor version, replace latest in the addresses with that version (such as 0.1); you will then only receive its fixes automatically.
 
 ## Usage
 

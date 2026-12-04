@@ -1314,8 +1314,25 @@ function notifyReplay({ floors }, single = false) {
   else packageNotifier?.success(`已重算 ${floors} 个楼层`, 'GVU');
 }
 
-const reprocessLatest = async () => notifyReplay(await replayFloors(lastMessageId()), true);
-const replayFrom = async start => notifyReplay(await replayFloors(start));
+/** 改写楼层数据前在居中弹窗中确认，写明影响范围。 */
+async function confirmAction(text) {
+  const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = SillyTavern;
+  return (await callGenericPopup(text, POPUP_TYPE.CONFIRM)) === POPUP_RESULT.AFFIRMATIVE;
+}
+
+async function reprocessLatest() {
+  const last = lastMessageId();
+  if (last >= 0 && !(await confirmAction(`将按正文重算第 ${last} 楼的 GVU 数据，确定继续吗？`))) return;
+  notifyReplay(await replayFloors(last), true);
+}
+
+async function replayFrom(start) {
+  const last = lastMessageId();
+  // 楼层不合法时不确认，直接交给 replayFloors 报错
+  const valid = Number.isInteger(start) && start >= 0 && start <= last;
+  if (valid && !(await confirmAction(`将从第 ${start} 楼起按正文重算 ${last - start + 1} 个楼层的 GVU 数据，确定继续吗？`))) return;
+  notifyReplay(await replayFloors(start));
+}
 
 async function reloadInit() {
   const { loaded, initialized, problems } = await reloadInitialData();
@@ -1325,6 +1342,7 @@ async function reloadInit() {
 }
 
 async function clearOld() {
+  if (!(await confirmAction(`${CLEAR_OLD_WARNING}。确定清理吗？`))) return;
   const { changed, keptFrom } = await clearOldFloors();
   if (keptFrom === null) packageNotifier?.info('有数据的楼层不足两个，无需清理', 'GVU');
   else packageNotifier?.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, 'GVU');
@@ -1343,7 +1361,7 @@ const maintenance = (name, task) =>
 /** 楼层输入框为空时从第 0 楼开始。 */
 const floorOf = text => (String(text ?? '').trim() === '' ? 0 : Number(text));
 
-function maintenanceSection(view, generation, showActions) {
+function maintenanceSection(view, generation) {
   const run = (name, task) =>
     maintenance(name, async event => {
       const trigger = event.currentTarget;
@@ -1354,17 +1372,8 @@ function maintenanceSection(view, generation, showActions) {
         if (view.generation === generation) view.reload();
       }
     });
-  const start = h('input', { class: 'gvu-input', type: 'number', min: '0', step: '1', placeholder: '起始楼层（留空从 0 开始）', 'aria-label': '起始楼层' });
+  const start = h('input', { class: 'gvu-input', type: 'number', min: '0', step: '1', placeholder: '0', 'aria-label': '起始楼层，留空从第 0 楼开始' });
   const tool = (name, ...controls) => h('div', { class: 'gvu-tool' }, h('span', { class: 'gvu-tool-name' }, name), ...controls);
-  const confirmClear = () => {
-    view.foot
-      .empty()
-      .append(
-        h('span', { class: 'gvu-foot-info is-warn' }, CLEAR_OLD_WARNING),
-        button('取消', { kind: 'is-ghost', onclick: showActions }),
-        button('确认清理', { kind: 'is-danger', onclick: run('清除旧楼层变量', clearOld) }),
-      );
-  };
   return section(
     '维护',
     h(
@@ -1377,7 +1386,7 @@ function maintenanceSection(view, generation, showActions) {
         button('重演', { kind: 'is-small', iconName: 'clock-rotate-left', onclick: run('重演楼层', () => replayFrom(floorOf(start.val()))) }),
       ),
       tool('重新读取初始变量', button('读取', { kind: 'is-small', iconName: 'file-import', onclick: run('重新读取初始变量', reloadInit) })),
-      tool('清除旧楼层变量', button('清理', { kind: 'is-small', iconName: 'broom', onclick: confirmClear })),
+      tool('清除旧楼层变量', button('清理', { kind: 'is-small', iconName: 'broom', onclick: run('清除旧楼层变量', clearOld) })),
     ),
   );
 }
@@ -1432,14 +1441,14 @@ async function renderStoredData(view) {
   if (stored.length === 0) {
     view.body.append(
       h('div', { class: 'gvu-empty', style: 'padding: 48px 12px' }, icon('database'), '当前聊天没有 GVU 数据'),
-      h('div', { style: 'margin-top: 18px' }, maintenanceSection(view, generation, () => view.foot.empty())),
+      h('div', { style: 'margin-top: 18px' }, maintenanceSection(view, generation)),
       h('div', { style: 'margin-top: 18px' }, scriptButtonsSection()),
       h('div', { style: 'margin-top: 18px' }, dataDisplaySection()),
     );
     return;
   }
   const selected = new Set();
-  const clear = button('清除', { kind: 'is-danger', iconName: 'trash-can', disabled: true, onclick: confirm });
+  const clear = button('清除', { kind: 'is-danger', iconName: 'trash-can', disabled: true, onclick: guarded('清除数据', () => clearSelected()) });
   const rows = stored.map(({ id, floors, active }) => {
     const meta = h('span', { class: 'gvu-row-meta' }, `${floors} 层`);
     if (active || blocked) {
@@ -1463,38 +1472,23 @@ async function renderStoredData(view) {
   const list = column('当前聊天的数据', rows, '搜索 ID', '');
   view.body.append(
     list.element,
-    h('div', { style: 'margin-top: 24px' }, maintenanceSection(view, generation, showActions)),
+    h('div', { style: 'margin-top: 24px' }, maintenanceSection(view, generation)),
     h('div', { style: 'margin-top: 18px' }, scriptButtonsSection()),
     h('div', { style: 'margin-top: 18px' }, dataDisplaySection()),
   );
-  showActions();
+  view.foot.empty().append(h('span', { class: 'gvu-foot-info' }), clear);
 
-  function showActions() {
-    view.foot.empty().append(h('span', { class: 'gvu-foot-info' }), clear);
-  }
-
-  function confirm() {
+  async function clearSelected() {
     const ids = [...selected];
-    const go = button('确认清除', {
-      kind: 'is-danger',
-      onclick: guarded('清除数据', async () => {
-        go.prop('disabled', true);
-        try {
-          const { changed, saved } = await clearStoredIds(ids, chatKey);
-          if (saved) packageNotifier?.success(`已清除 ${ids.join('、')}，共 ${changed} 条候选回复的数据`, 'GVU');
-          else packageNotifier?.warning('已在本页清除，但聊天尚未确认保存', 'GVU');
-        } finally {
-          if (view.generation === generation) view.reload();
-        }
-      }),
-    });
-    view.foot
-      .empty()
-      .append(
-        h('span', { class: 'gvu-foot-info is-warn' }, `将删除 ${ids.join('、')} 在本聊天全部楼层和候选回复中的数据，无法恢复`),
-        button('取消', { kind: 'is-ghost', onclick: showActions }),
-        go,
-      );
+    if (!(await confirmAction(`将删除 ${ids.join('、')} 在本聊天全部楼层和候选回复中的数据，无法恢复。确定清除吗？`))) return;
+    clear.prop('disabled', true);
+    try {
+      const { changed, saved } = await clearStoredIds(ids, chatKey);
+      if (saved) packageNotifier?.success(`已清除 ${ids.join('、')}，共 ${changed} 条候选回复的数据`, 'GVU');
+      else packageNotifier?.warning('已在本页清除，但聊天尚未确认保存', 'GVU');
+    } finally {
+      if (view.generation === generation) view.reload();
+    }
   }
 }
 
@@ -1503,6 +1497,8 @@ async function renderStoredData(view) {
 let panelOpen = false;
 /** 立即关闭当前打开的面板；没有打开时为 null。 */
 let closeOpenPanel = null;
+
+const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** 每次都写入最新样式：脚本更新后页面中可能残留旧版样式。 */
 function ensurePackageStyle() {
@@ -1551,14 +1547,47 @@ function openPanel() {
     event.preventDefault();
     event.stopPropagation();
   });
+  const previousFocus = parentDocument.activeElement;
+  // SillyTavern 自己的弹窗（<dialog>，如导入后询问是否允许角色正则）浮在面板之上，焦点要能进去
+  const inHostDialog = element => Boolean(element?.closest?.('dialog'));
   const onKey = event => {
+    // 按键交给弹窗自己处理：否则在确认框里按 Esc 会连面板一起关掉
+    if (inHostDialog(event.target)) return;
+    if (event.key === 'Tab') {
+      trapTab(event);
+      return;
+    }
     // 输入法组字时按 Esc 是取消候选词，不关闭面板
     if (event.key !== 'Escape' || event.isComposing) return;
     event.stopPropagation();
     if (openDropdown) openDropdown.close();
+    // 先离开输入框，再按一次才关闭：误按 Esc 不会丢掉已选内容
+    else if (event.target.matches?.('input, textarea')) panel[0].focus();
     else close();
   };
+  // 面板是模态的：焦点在面板内循环，Tab 不会落到背后的发送按钮上
+  const trapTab = event => {
+    const items = [...panel[0].querySelectorAll(FOCUSABLE)].filter(element => element.getClientRects().length > 0);
+    const active = parentDocument.activeElement;
+    if (items.length === 0) {
+      event.preventDefault();
+      panel[0].focus();
+      return;
+    }
+    const outside = !panel[0].contains(active) || active === panel[0];
+    if (event.shiftKey && (outside || active === items[0])) {
+      event.preventDefault();
+      items.at(-1).focus();
+    } else if (!event.shiftKey && (outside || active === items.at(-1))) {
+      event.preventDefault();
+      items[0].focus();
+    }
+  };
+  const onFocusIn = event => {
+    if (!overlay[0].contains(event.target) && !inHostDialog(event.target)) panel[0].focus();
+  };
   parentDocument.addEventListener('keydown', onKey, true);
+  parentDocument.addEventListener('focusin', onFocusIn, true);
   $(parentDocument.body).append(overlay);
   show('导入');
   parentWindow.requestAnimationFrame(() => overlay.addClass('is-open'));
@@ -1574,6 +1603,8 @@ function openPanel() {
     closeOpenPanel = null;
     openDropdown?.close();
     parentDocument.removeEventListener('keydown', onKey, true);
+    parentDocument.removeEventListener('focusin', onFocusIn, true);
+    if (previousFocus instanceof parentWindow.HTMLElement && previousFocus.isConnected) previousFocus.focus();
     overlay.removeClass('is-open');
     setTimeout(() => overlay.remove(), reducedMotion() ? 0 : PANEL_CLOSE_MS);
     panelOpen = false;
@@ -1591,11 +1622,7 @@ const MAINTENANCE_BUTTONS = {
     await replayFrom(floorOf(text));
   },
   'GVU 重新读取初始变量': reloadInit,
-  'GVU 清除旧楼层变量': async () => {
-    const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = SillyTavern;
-    if ((await callGenericPopup(`${CLEAR_OLD_WARNING}。确定清理吗？`, POPUP_TYPE.CONFIRM)) !== POPUP_RESULT.AFFIRMATIVE) return;
-    await clearOld();
-  },
+  'GVU 清除旧楼层变量': clearOld,
 };
 appendInexistentScriptButtons([BUTTON_NAME, ...Object.keys(MAINTENANCE_BUTTONS)].map(name => ({ name, visible: true })));
 eventOn(getButtonEvent(BUTTON_NAME), guarded('GVU 面板', openPanel));

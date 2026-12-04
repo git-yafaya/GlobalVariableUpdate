@@ -37,6 +37,11 @@ const state = {
   declsChat: null,
   /** 已提示过的问题，避免每轮重复弹出 */
   reported: new Set(),
+  /** 已提示过的被撤销指令（聊天身份 + 内容），重算同一楼时不再弹出 */
+  rejectionsShown: new Set(),
+  /** 等待合并成一条提示的被撤销指令 */
+  pendingRejections: [],
+  rejectionTimer: null,
   /** 生成期间被切换或编辑的楼层：消息本身 → 聊天身份，生成结束后回查 */
   touched: new Map(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
@@ -84,6 +89,31 @@ function readPatch(text) {
 }
 
 const blocksIn = text => extractBlocks(text, readPatch);
+
+/** 撤销提示最多列出的条数，其余合并为“等共 N 条” */
+const MAX_REJECTION_LINES = 3;
+
+/** 被撤销的指令合并成一条提示：同一楼的同一条只提示一次，重演多个楼层时也只弹一次。 */
+function reportRejections(id, messageId, rejected) {
+  for (const { operation, reason } of rejected) {
+    console.warn(`[GVU] ${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
+    const path = typeof operation?.path === 'string' ? ` ${operation.path}` : '';
+    const line = `${id} 第 ${messageId} 楼${path}：${reason}`;
+    const key = `${currentChatKey()}\n${line}`;
+    if (state.rejectionsShown.has(key)) continue;
+    state.rejectionsShown.add(key);
+    state.pendingRejections.push(line);
+  }
+  if (state.pendingRejections.length > 0 && state.rejectionTimer === null) state.rejectionTimer = setTimeout(flushRejections, 0);
+}
+
+function flushRejections() {
+  state.rejectionTimer = null;
+  const lines = state.pendingRejections.splice(0);
+  if (lines.length === 0) return;
+  const rest = lines.length > MAX_REJECTION_LINES ? `；等共 ${lines.length} 条` : '';
+  notifier?.warning(lines.slice(0, MAX_REJECTION_LINES).join('；') + rest, 'GVU 指令已撤销');
+}
 
 function report(problems) {
   for (const problem of problems) {
@@ -304,9 +334,10 @@ function placeStatusPlaceholders(messageId) {
   if (!message || stripStatusPlaceholders(message.message).trim() === '') return;
   const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
-  setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' }).catch(error =>
-    console.error(`[GVU] 第 ${messageId} 楼补充状态栏占位符失败`, error),
-  );
+  setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' }).catch(error => {
+    console.error(`[GVU] 第 ${messageId} 楼补充状态栏占位符失败`, error);
+    notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, 'GVU');
+  });
 }
 
 /** 发送前从提示词中去掉状态栏占位符，与 MVU 清理自己的占位符相同；对话补全改消息数组，文本补全改整段提示词。 */
@@ -451,9 +482,7 @@ function settleFloor(messageId, decls) {
       continue;
     }
     const result = settleBlocks(decl, parentBase(decl, messageId), blocks);
-    for (const { operation, reason } of result.rejected) {
-      console.warn(`[GVU] ${decl.id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
-    }
+    reportRejections(decl.id, messageId, result.rejected);
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;

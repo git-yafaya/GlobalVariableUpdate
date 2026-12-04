@@ -6,9 +6,9 @@
 
 让全局世界书拥有自己的楼层变量，与角色卡中的 MVU 互不干扰。
 
-[English](README_en.md) · [作者协议](docs/作者协议.md) · [设计草稿](docs/设计草稿.md)
+[English](README_en.md) · [更新公告](NOTICE.md) · [作者协议](docs/作者协议.md) · [设计草稿](docs/设计草稿.md)
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.1.0_%E5%BC%80%E5%8F%91%E7%89%88-4c6ef5)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.2.0_%E5%BC%80%E5%8F%91%E7%89%88-4c6ef5)
 ![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-2f9e44)
 ![运行于](https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E4%BA%8E-SillyTavern_%2B_%E9%85%92%E9%A6%86%E5%8A%A9%E6%89%8B-868e96)
 
@@ -56,13 +56,13 @@
 
 ```js
 try {
-  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
 } catch {
-  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@0.1/dist/gvu.js');
+  await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
 }
 ```
 
-第一个地址无法访问时，脚本自动改用第二个；两个都无法访问时，可以把仓库中 [`dist/gvu.js`](dist/gvu.js) 的全部内容直接粘贴进脚本。0.1.x 的更新会自动加载，可能延迟数天；格式有变化的新版本（如 0.2）需要把地址中的 0.1 改为新版本号。
+第一个地址无法访问时，脚本自动改用第二个；两个都无法访问时，可以把仓库中 [`dist/gvu.js`](dist/gvu.js) 的全部内容直接粘贴进脚本。脚本始终加载最新发布的版本，更新可能延迟数天。想固定在某个次版本时，把地址中的 latest 改为版本号（如 0.1），此后只自动接收该版本的修复。
 
 ## 使用
 

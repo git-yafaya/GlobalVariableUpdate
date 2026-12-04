@@ -11,6 +11,8 @@ export const PACKAGE_CSS = `
 
 .gvu-panel {
   --gvu-fg: var(--SmartThemeBodyColor, #dcdcd2);
+  /* 强调色和状态色上的文字用面板底色：主题保证它们在底色上可读，反过来同样可读 */
+  --gvu-bg: rgb(from var(--SmartThemeBlurTintColor, #1c1c1e) r g b / 1);
   --gvu-accent: var(--SmartThemeQuoteColor, #e18a24);
   --gvu-line: color-mix(in srgb, var(--gvu-fg) 11%, transparent);
   --gvu-soft: color-mix(in srgb, var(--gvu-fg) 5%, transparent);
@@ -23,9 +25,8 @@ export const PACKAGE_CSS = `
   width: min(800px, 100%); height: min(86vh, 680px);
   display: flex; flex-direction: column; overflow: hidden;
   color: var(--gvu-fg);
-  /* 用户可能关闭了模糊效果，取主题色并提高不透明度，保证可读 */
-  background: rgb(from var(--SmartThemeBlurTintColor, #1c1c1e) r g b / 0.97);
-  backdrop-filter: blur(40px) saturate(1.2);
+  /* 不透明：背后的聊天透出来会干扰阅读 */
+  background: var(--gvu-bg);
   border: 1px solid var(--gvu-line); border-radius: 18px;
   box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.18);
   font-size: calc(var(--mainFontSize, 15px) * 0.94); line-height: 1.5;
@@ -86,11 +87,11 @@ export const PACKAGE_CSS = `
   white-space: nowrap; transition: background 0.15s, filter 0.15s, opacity 0.15s;
 }
 .gvu-btn:hover { background: var(--gvu-softer); }
-.gvu-btn.is-primary { border-color: transparent; background: var(--gvu-accent); color: #fff; font-weight: 600; }
+.gvu-btn.is-primary { border-color: transparent; background: var(--gvu-accent); color: var(--gvu-bg); font-weight: 600; }
 .gvu-btn.is-primary:hover { filter: brightness(1.08); }
 .gvu-btn.is-ghost { border-color: transparent; background: none; color: var(--gvu-muted); }
 .gvu-btn.is-ghost:hover { color: var(--gvu-fg); background: var(--gvu-soft); }
-.gvu-btn.is-danger { border-color: transparent; background: var(--gvu-err); color: #fff; font-weight: 600; }
+.gvu-btn.is-danger { border-color: transparent; background: var(--gvu-err); color: var(--gvu-bg); font-weight: 600; }
 .gvu-btn.is-danger:hover { filter: brightness(1.08); }
 .gvu-btn.is-small { height: 28px; padding: 0 10px; font-size: 0.88em; }
 .gvu-btn:disabled { opacity: 0.4; cursor: default; filter: none; }
@@ -112,7 +113,7 @@ export const PACKAGE_CSS = `
 .gvu-col-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; }
 .gvu-col-title { font-weight: 600; }
 .gvu-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: inline-grid; place-items: center; font-size: 0.75em; background: var(--gvu-soft); color: var(--gvu-muted); transition: background 0.15s, color 0.15s; }
-.gvu-count.is-on { background: var(--gvu-accent); color: #fff; }
+.gvu-count.is-on { background: var(--gvu-accent); color: var(--gvu-bg); }
 .gvu-search { position: relative; padding: 0 10px 8px; }
 .gvu-search i { position: absolute; left: 21px; top: 50%; transform: translateY(calc(-50% - 4px)); font-size: 0.8em; color: var(--gvu-muted); pointer-events: none; }
 .gvu-search .gvu-input { height: 32px; padding-left: 30px; font-size: 0.92em; }
@@ -131,7 +132,7 @@ export const PACKAGE_CSS = `
   border: 1.5px solid color-mix(in srgb, var(--gvu-fg) 32%, transparent);
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
-.gvu-row.is-on .gvu-check { background: var(--gvu-accent); border-color: var(--gvu-accent); color: #fff; }
+.gvu-row.is-on .gvu-check { background: var(--gvu-accent); border-color: var(--gvu-accent); color: var(--gvu-bg); }
 .gvu-row.is-disabled { cursor: default; opacity: 0.55; }
 .gvu-row.is-disabled:hover { background: none; }
 .gvu-row-meta { flex: none; font-size: 0.85em; color: var(--gvu-muted); }
@@ -189,7 +190,7 @@ export const PACKAGE_CSS = `
 .gvu-item-name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gvu-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 3px; color: var(--gvu-muted); font-size: 0.86em; }
 .gvu-item-side { display: flex; align-items: center; gap: 8px; flex: none; }
-.gvu-raw { margin: 10px 0 0 30px; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--gvu-soft); font-size: 0.8em; white-space: pre-wrap; word-break: break-all; }
+.gvu-raw { margin: 10px 0 0 30px; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--gvu-soft); font-family: var(--monoFontFamily, monospace); font-size: 0.8em; white-space: pre-wrap; word-break: break-all; }
 .gvu-raw[hidden] { display: none; }
 .gvu-chevron { transition: transform 0.2s var(--gvu-ease); font-size: 0.8em; }
 .gvu-btn[aria-expanded="true"] .gvu-chevron { transform: rotate(180deg); }
@@ -247,8 +248,11 @@ export const PACKAGE_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .gvu-overlay, .gvu-panel, .gvu-seg-pill, .gvu-dd-list, .gvu-chevron { transition: none !important; }
-  .gvu-stage { min-height: 100%; display: flex; flex-direction: column; }
-.gvu-stage > .gvu-drop { flex: 1; }
-.gvu-stage.is-enter { animation: none; }
+  .gvu-stage.is-enter { animation: none; }
+}
+/* 不支持相对颜色语法的旧内核里上面的底色整条失效、面板变透明：退回主题原色 */
+@supports not (color: rgb(from red r g b)) {
+  .gvu-panel { --gvu-bg: var(--SmartThemeBlurTintColor, #1c1c1e); }
+  .gvu-dd-list { background: var(--SmartThemeBlurTintColor, #1c1c1e); }
 }
 `;

@@ -1,4 +1,4 @@
-// GlobalVarUpdate（GVU）0.1.0：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
+// GlobalVarUpdate（GVU）0.2.0：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -1413,6 +1413,11 @@ var state = {
   declsChat: null,
   /** 已提示过的问题，避免每轮重复弹出 */
   reported: /* @__PURE__ */ new Set(),
+  /** 已提示过的被撤销指令（聊天身份 + 内容），重算同一楼时不再弹出 */
+  rejectionsShown: /* @__PURE__ */ new Set(),
+  /** 等待合并成一条提示的被撤销指令 */
+  pendingRejections: [],
+  rejectionTimer: null,
   /** 生成期间被切换或编辑的楼层：消息本身 → 聊天身份，生成结束后回查 */
   touched: /* @__PURE__ */ new Map(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
@@ -1451,6 +1456,27 @@ function readPatch(text) {
   }
 }
 var blocksIn = (text) => extractBlocks(text, readPatch);
+var MAX_REJECTION_LINES = 3;
+function reportRejections(id, messageId, rejected) {
+  for (const { operation, reason } of rejected) {
+    console.warn(`[GVU] ${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
+    const path = typeof operation?.path === "string" ? ` ${operation.path}` : "";
+    const line = `${id} 第 ${messageId} 楼${path}：${reason}`;
+    const key = `${currentChatKey()}
+${line}`;
+    if (state.rejectionsShown.has(key)) continue;
+    state.rejectionsShown.add(key);
+    state.pendingRejections.push(line);
+  }
+  if (state.pendingRejections.length > 0 && state.rejectionTimer === null) state.rejectionTimer = setTimeout(flushRejections, 0);
+}
+function flushRejections() {
+  state.rejectionTimer = null;
+  const lines = state.pendingRejections.splice(0);
+  if (lines.length === 0) return;
+  const rest = lines.length > MAX_REJECTION_LINES ? `；等共 ${lines.length} 条` : "";
+  notifier?.warning(lines.slice(0, MAX_REJECTION_LINES).join("；") + rest, "GVU 指令已撤销");
+}
 function report(problems) {
   for (const problem of problems) {
     if (state.reported.has(problem)) continue;
@@ -1616,9 +1642,10 @@ function placeStatusPlaceholders(messageId) {
   if (!message || stripStatusPlaceholders(message.message).trim() === "") return;
   const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
-  setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" }).catch(
-    (error) => console.error(`[GVU] 第 ${messageId} 楼补充状态栏占位符失败`, error)
-  );
+  setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" }).catch((error) => {
+    console.error(`[GVU] 第 ${messageId} 楼补充状态栏占位符失败`, error);
+    notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, "GVU");
+  });
 }
 function stripPlaceholdersFromChat({ chat }) {
   for (const message of chat ?? []) {
@@ -1720,9 +1747,7 @@ function settleFloor(messageId, decls) {
       continue;
     }
     const result = settleBlocks(decl, parentBase(decl, messageId), blocks);
-    for (const { operation, reason } of result.rejected) {
-      console.warn(`[GVU] ${decl.id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
-    }
+    reportRejections(decl.id, messageId, result.rejected);
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;
@@ -2131,6 +2156,8 @@ var PACKAGE_CSS = `
 
 .gvu-panel {
   --gvu-fg: var(--SmartThemeBodyColor, #dcdcd2);
+  /* 强调色和状态色上的文字用面板底色：主题保证它们在底色上可读，反过来同样可读 */
+  --gvu-bg: rgb(from var(--SmartThemeBlurTintColor, #1c1c1e) r g b / 1);
   --gvu-accent: var(--SmartThemeQuoteColor, #e18a24);
   --gvu-line: color-mix(in srgb, var(--gvu-fg) 11%, transparent);
   --gvu-soft: color-mix(in srgb, var(--gvu-fg) 5%, transparent);
@@ -2143,9 +2170,8 @@ var PACKAGE_CSS = `
   width: min(800px, 100%); height: min(86vh, 680px);
   display: flex; flex-direction: column; overflow: hidden;
   color: var(--gvu-fg);
-  /* 用户可能关闭了模糊效果，取主题色并提高不透明度，保证可读 */
-  background: rgb(from var(--SmartThemeBlurTintColor, #1c1c1e) r g b / 0.97);
-  backdrop-filter: blur(40px) saturate(1.2);
+  /* 不透明：背后的聊天透出来会干扰阅读 */
+  background: var(--gvu-bg);
   border: 1px solid var(--gvu-line); border-radius: 18px;
   box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.18);
   font-size: calc(var(--mainFontSize, 15px) * 0.94); line-height: 1.5;
@@ -2206,11 +2232,11 @@ var PACKAGE_CSS = `
   white-space: nowrap; transition: background 0.15s, filter 0.15s, opacity 0.15s;
 }
 .gvu-btn:hover { background: var(--gvu-softer); }
-.gvu-btn.is-primary { border-color: transparent; background: var(--gvu-accent); color: #fff; font-weight: 600; }
+.gvu-btn.is-primary { border-color: transparent; background: var(--gvu-accent); color: var(--gvu-bg); font-weight: 600; }
 .gvu-btn.is-primary:hover { filter: brightness(1.08); }
 .gvu-btn.is-ghost { border-color: transparent; background: none; color: var(--gvu-muted); }
 .gvu-btn.is-ghost:hover { color: var(--gvu-fg); background: var(--gvu-soft); }
-.gvu-btn.is-danger { border-color: transparent; background: var(--gvu-err); color: #fff; font-weight: 600; }
+.gvu-btn.is-danger { border-color: transparent; background: var(--gvu-err); color: var(--gvu-bg); font-weight: 600; }
 .gvu-btn.is-danger:hover { filter: brightness(1.08); }
 .gvu-btn.is-small { height: 28px; padding: 0 10px; font-size: 0.88em; }
 .gvu-btn:disabled { opacity: 0.4; cursor: default; filter: none; }
@@ -2232,7 +2258,7 @@ var PACKAGE_CSS = `
 .gvu-col-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; }
 .gvu-col-title { font-weight: 600; }
 .gvu-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: inline-grid; place-items: center; font-size: 0.75em; background: var(--gvu-soft); color: var(--gvu-muted); transition: background 0.15s, color 0.15s; }
-.gvu-count.is-on { background: var(--gvu-accent); color: #fff; }
+.gvu-count.is-on { background: var(--gvu-accent); color: var(--gvu-bg); }
 .gvu-search { position: relative; padding: 0 10px 8px; }
 .gvu-search i { position: absolute; left: 21px; top: 50%; transform: translateY(calc(-50% - 4px)); font-size: 0.8em; color: var(--gvu-muted); pointer-events: none; }
 .gvu-search .gvu-input { height: 32px; padding-left: 30px; font-size: 0.92em; }
@@ -2251,7 +2277,7 @@ var PACKAGE_CSS = `
   border: 1.5px solid color-mix(in srgb, var(--gvu-fg) 32%, transparent);
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
-.gvu-row.is-on .gvu-check { background: var(--gvu-accent); border-color: var(--gvu-accent); color: #fff; }
+.gvu-row.is-on .gvu-check { background: var(--gvu-accent); border-color: var(--gvu-accent); color: var(--gvu-bg); }
 .gvu-row.is-disabled { cursor: default; opacity: 0.55; }
 .gvu-row.is-disabled:hover { background: none; }
 .gvu-row-meta { flex: none; font-size: 0.85em; color: var(--gvu-muted); }
@@ -2309,7 +2335,7 @@ var PACKAGE_CSS = `
 .gvu-item-name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gvu-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 3px; color: var(--gvu-muted); font-size: 0.86em; }
 .gvu-item-side { display: flex; align-items: center; gap: 8px; flex: none; }
-.gvu-raw { margin: 10px 0 0 30px; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--gvu-soft); font-size: 0.8em; white-space: pre-wrap; word-break: break-all; }
+.gvu-raw { margin: 10px 0 0 30px; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--gvu-soft); font-family: var(--monoFontFamily, monospace); font-size: 0.8em; white-space: pre-wrap; word-break: break-all; }
 .gvu-raw[hidden] { display: none; }
 .gvu-chevron { transition: transform 0.2s var(--gvu-ease); font-size: 0.8em; }
 .gvu-btn[aria-expanded="true"] .gvu-chevron { transform: rotate(180deg); }
@@ -2367,9 +2393,12 @@ var PACKAGE_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .gvu-overlay, .gvu-panel, .gvu-seg-pill, .gvu-dd-list, .gvu-chevron { transition: none !important; }
-  .gvu-stage { min-height: 100%; display: flex; flex-direction: column; }
-.gvu-stage > .gvu-drop { flex: 1; }
-.gvu-stage.is-enter { animation: none; }
+  .gvu-stage.is-enter { animation: none; }
+}
+/* 不支持相对颜色语法的旧内核里上面的底色整条失效、面板变透明：退回主题原色 */
+@supports not (color: rgb(from red r g b)) {
+  .gvu-panel { --gvu-bg: var(--SmartThemeBlurTintColor, #1c1c1e); }
+  .gvu-dd-list { background: var(--SmartThemeBlurTintColor, #1c1c1e); }
 }
 `;
 var BUTTON_NAME = "GVU 面板";
@@ -3479,8 +3508,21 @@ function notifyReplay({ floors }, single = false) {
   if (floors === 0) packageNotifier?.info(single ? "最新一楼不是 AI 回复" : "所选范围内没有 AI 回复", "GVU");
   else packageNotifier?.success(`已重算 ${floors} 个楼层`, "GVU");
 }
-var reprocessLatest = async () => notifyReplay(await replayFloors(lastMessageId()), true);
-var replayFrom = async (start) => notifyReplay(await replayFloors(start));
+async function confirmAction(text) {
+  const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = SillyTavern;
+  return await callGenericPopup(text, POPUP_TYPE.CONFIRM) === POPUP_RESULT.AFFIRMATIVE;
+}
+async function reprocessLatest() {
+  const last = lastMessageId();
+  if (last >= 0 && !await confirmAction(`将按正文重算第 ${last} 楼的 GVU 数据，确定继续吗？`)) return;
+  notifyReplay(await replayFloors(last), true);
+}
+async function replayFrom(start) {
+  const last = lastMessageId();
+  const valid = Number.isInteger(start) && start >= 0 && start <= last;
+  if (valid && !await confirmAction(`将从第 ${start} 楼起按正文重算 ${last - start + 1} 个楼层的 GVU 数据，确定继续吗？`)) return;
+  notifyReplay(await replayFloors(start));
+}
 async function reloadInit() {
   const { loaded, initialized, problems } = await reloadInitialData();
   if (loaded.length === 0 && problems.length === 0) packageNotifier?.info("当前聊天没有挂载 GVU 世界书", "GVU");
@@ -3488,6 +3530,7 @@ async function reloadInit() {
   else if (problems.length === 0) packageNotifier?.info(`${loaded.join("、")} 均已有数据`, "GVU");
 }
 async function clearOld() {
+  if (!await confirmAction(`${CLEAR_OLD_WARNING}。确定清理吗？`)) return;
   const { changed, keptFrom } = await clearOldFloors();
   if (keptFrom === null) packageNotifier?.info("有数据的楼层不足两个，无需清理", "GVU");
   else packageNotifier?.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, "GVU");
@@ -3500,7 +3543,7 @@ var maintenance = (name, task) => guarded(name, async (...args) => {
   }
 });
 var floorOf = (text) => String(text ?? "").trim() === "" ? 0 : Number(text);
-function maintenanceSection(view, generation, showActions) {
+function maintenanceSection(view, generation) {
   const run = (name, task) => maintenance(name, async (event) => {
     const trigger = event.currentTarget;
     trigger.disabled = true;
@@ -3510,15 +3553,8 @@ function maintenanceSection(view, generation, showActions) {
       if (view.generation === generation) view.reload();
     }
   });
-  const start = h("input", { class: "gvu-input", type: "number", min: "0", step: "1", placeholder: "起始楼层（留空从 0 开始）", "aria-label": "起始楼层" });
+  const start = h("input", { class: "gvu-input", type: "number", min: "0", step: "1", placeholder: "0", "aria-label": "起始楼层，留空从第 0 楼开始" });
   const tool = (name, ...controls) => h("div", { class: "gvu-tool" }, h("span", { class: "gvu-tool-name" }, name), ...controls);
-  const confirmClear = () => {
-    view.foot.empty().append(
-      h("span", { class: "gvu-foot-info is-warn" }, CLEAR_OLD_WARNING),
-      button("取消", { kind: "is-ghost", onclick: showActions }),
-      button("确认清理", { kind: "is-danger", onclick: run("清除旧楼层变量", clearOld) })
-    );
-  };
   return section(
     "维护",
     h(
@@ -3531,7 +3567,7 @@ function maintenanceSection(view, generation, showActions) {
         button("重演", { kind: "is-small", iconName: "clock-rotate-left", onclick: run("重演楼层", () => replayFrom(floorOf(start.val()))) })
       ),
       tool("重新读取初始变量", button("读取", { kind: "is-small", iconName: "file-import", onclick: run("重新读取初始变量", reloadInit) })),
-      tool("清除旧楼层变量", button("清理", { kind: "is-small", iconName: "broom", onclick: confirmClear }))
+      tool("清除旧楼层变量", button("清理", { kind: "is-small", iconName: "broom", onclick: run("清除旧楼层变量", clearOld) }))
     )
   );
 }
@@ -3580,14 +3616,14 @@ async function renderStoredData(view) {
   if (stored.length === 0) {
     view.body.append(
       h("div", { class: "gvu-empty", style: "padding: 48px 12px" }, icon("database"), "当前聊天没有 GVU 数据"),
-      h("div", { style: "margin-top: 18px" }, maintenanceSection(view, generation, () => view.foot.empty())),
+      h("div", { style: "margin-top: 18px" }, maintenanceSection(view, generation)),
       h("div", { style: "margin-top: 18px" }, scriptButtonsSection()),
       h("div", { style: "margin-top: 18px" }, dataDisplaySection())
     );
     return;
   }
   const selected = /* @__PURE__ */ new Set();
-  const clear = button("清除", { kind: "is-danger", iconName: "trash-can", disabled: true, onclick: confirm });
+  const clear = button("清除", { kind: "is-danger", iconName: "trash-can", disabled: true, onclick: guarded("清除数据", () => clearSelected()) });
   const rows = stored.map(({ id, floors, active }) => {
     const meta = h("span", { class: "gvu-row-meta" }, `${floors} 层`);
     if (active || blocked) {
@@ -3611,38 +3647,27 @@ async function renderStoredData(view) {
   const list = column("当前聊天的数据", rows, "搜索 ID", "");
   view.body.append(
     list.element,
-    h("div", { style: "margin-top: 24px" }, maintenanceSection(view, generation, showActions)),
+    h("div", { style: "margin-top: 24px" }, maintenanceSection(view, generation)),
     h("div", { style: "margin-top: 18px" }, scriptButtonsSection()),
     h("div", { style: "margin-top: 18px" }, dataDisplaySection())
   );
-  showActions();
-  function showActions() {
-    view.foot.empty().append(h("span", { class: "gvu-foot-info" }), clear);
-  }
-  function confirm() {
+  view.foot.empty().append(h("span", { class: "gvu-foot-info" }), clear);
+  async function clearSelected() {
     const ids = [...selected];
-    const go = button("确认清除", {
-      kind: "is-danger",
-      onclick: guarded("清除数据", async () => {
-        go.prop("disabled", true);
-        try {
-          const { changed, saved } = await clearStoredIds(ids, chatKey);
-          if (saved) packageNotifier?.success(`已清除 ${ids.join("、")}，共 ${changed} 条候选回复的数据`, "GVU");
-          else packageNotifier?.warning("已在本页清除，但聊天尚未确认保存", "GVU");
-        } finally {
-          if (view.generation === generation) view.reload();
-        }
-      })
-    });
-    view.foot.empty().append(
-      h("span", { class: "gvu-foot-info is-warn" }, `将删除 ${ids.join("、")} 在本聊天全部楼层和候选回复中的数据，无法恢复`),
-      button("取消", { kind: "is-ghost", onclick: showActions }),
-      go
-    );
+    if (!await confirmAction(`将删除 ${ids.join("、")} 在本聊天全部楼层和候选回复中的数据，无法恢复。确定清除吗？`)) return;
+    clear.prop("disabled", true);
+    try {
+      const { changed, saved } = await clearStoredIds(ids, chatKey);
+      if (saved) packageNotifier?.success(`已清除 ${ids.join("、")}，共 ${changed} 条候选回复的数据`, "GVU");
+      else packageNotifier?.warning("已在本页清除，但聊天尚未确认保存", "GVU");
+    } finally {
+      if (view.generation === generation) view.reload();
+    }
   }
 }
 var panelOpen = false;
 var closeOpenPanel = null;
+var FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 function ensurePackageStyle() {
   const style = $(`#${PACKAGE_STYLE_ID}`);
   if (style.length === 0) $("head").append($("<style>", { id: PACKAGE_STYLE_ID }).text(PACKAGE_CSS));
@@ -3686,13 +3711,42 @@ function openPanel() {
     event.preventDefault();
     event.stopPropagation();
   });
+  const previousFocus = parentDocument.activeElement;
+  const inHostDialog = (element) => Boolean(element?.closest?.("dialog"));
   const onKey = (event) => {
+    if (inHostDialog(event.target)) return;
+    if (event.key === "Tab") {
+      trapTab(event);
+      return;
+    }
     if (event.key !== "Escape" || event.isComposing) return;
     event.stopPropagation();
     if (openDropdown) openDropdown.close();
+    else if (event.target.matches?.("input, textarea")) panel[0].focus();
     else close();
   };
+  const trapTab = (event) => {
+    const items = [...panel[0].querySelectorAll(FOCUSABLE)].filter((element) => element.getClientRects().length > 0);
+    const active = parentDocument.activeElement;
+    if (items.length === 0) {
+      event.preventDefault();
+      panel[0].focus();
+      return;
+    }
+    const outside = !panel[0].contains(active) || active === panel[0];
+    if (event.shiftKey && (outside || active === items[0])) {
+      event.preventDefault();
+      items.at(-1).focus();
+    } else if (!event.shiftKey && (outside || active === items.at(-1))) {
+      event.preventDefault();
+      items[0].focus();
+    }
+  };
+  const onFocusIn = (event) => {
+    if (!overlay[0].contains(event.target) && !inHostDialog(event.target)) panel[0].focus();
+  };
   parentDocument.addEventListener("keydown", onKey, true);
+  parentDocument.addEventListener("focusin", onFocusIn, true);
   $(parentDocument.body).append(overlay);
   show("导入");
   parentWindow.requestAnimationFrame(() => overlay.addClass("is-open"));
@@ -3706,6 +3760,8 @@ function openPanel() {
     closeOpenPanel = null;
     openDropdown?.close();
     parentDocument.removeEventListener("keydown", onKey, true);
+    parentDocument.removeEventListener("focusin", onFocusIn, true);
+    if (previousFocus instanceof parentWindow.HTMLElement && previousFocus.isConnected) previousFocus.focus();
     overlay.removeClass("is-open");
     setTimeout(() => overlay.remove(), reducedMotion() ? 0 : PANEL_CLOSE_MS);
     panelOpen = false;
@@ -3720,11 +3776,7 @@ var MAINTENANCE_BUTTONS = {
     await replayFrom(floorOf(text));
   },
   "GVU 重新读取初始变量": reloadInit,
-  "GVU 清除旧楼层变量": async () => {
-    const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = SillyTavern;
-    if (await callGenericPopup(`${CLEAR_OLD_WARNING}。确定清理吗？`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return;
-    await clearOld();
-  }
+  "GVU 清除旧楼层变量": clearOld
 };
 appendInexistentScriptButtons([BUTTON_NAME, ...Object.keys(MAINTENANCE_BUTTONS)].map((name) => ({ name, visible: true })));
 eventOn(getButtonEvent(BUTTON_NAME), guarded("GVU 面板", openPanel));

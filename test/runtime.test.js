@@ -140,6 +140,24 @@ test('普通生成：用户楼在生成开始之后插入，结算新回复', as
   assert.equal(valueOf(env, 3), 8);
 });
 
+test('被撤销的指令合并成一条提示，重算同一楼时不再重复', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  const warnings = [];
+  globalThis.toastr.warning = (message, title) => warnings.push([title, message]);
+  const bad = block('aaa', [{ op: 'replace', path: '/无', value: 1 }, { op: 'replace', path: '/x', value: '文字' }]);
+  await env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    return env.chat.push(ai(`正文${bad}`)) - 1;
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][0], 'GVU 指令已撤销');
+  assert.match(warnings[0][1], /^aaa 第 3 楼 \/无：路径不在结构中；aaa 第 3 楼 \/x：/);
+  await env.emit('MESSAGE_UPDATED', 3);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(warnings.length, 1, '重算同一楼不重复提示');
+});
+
 test('本轮未生效的 ID 不结算：上一楼有其他扩展的同名键', async () => {
   const foreign = { role: 'assistant', message: '回复', variables: { aaa: { 其他扩展: true } } };
   const env = await setup({ ids: ['aaa', 'bbb'], chat: [user('你好'), foreign] });

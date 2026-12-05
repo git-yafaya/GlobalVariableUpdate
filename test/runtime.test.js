@@ -57,7 +57,6 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
       const chat = env.serverChats[JSON.parse(body).avatar_url] ?? [];
       return { ok: true, json: async () => [{ header: true }, ...chat] };
     },
-    toastr: { warning() {}, info() {}, error() {} },
     // 酒馆助手自带的 YAML 与宏展开；测试中 JSON 足够，宏只替换 {{user}}
     YAML: { parse: JSON.parse },
     substitudeMacros: text => text.replaceAll('{{user}}', '小白'),
@@ -86,6 +85,9 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     },
     retrieveDisplayedMessage: () => ({ length: 0 }),
   });
+  // GVU 的提示框画在页面上，测试中换成空函数；个别用例再替换成记录器
+  env.notifier = (await import('../src/toast.js')).notifier;
+  Object.assign(env.notifier, { success() {}, info() {}, warning() {}, error() {} });
   env.runtime = await import(`../src/runtime.js?instance=${++loadCount}`);
   await new Promise(resolve => setTimeout(resolve, 0));
   env.emit = async (event, ...args) => {
@@ -143,7 +145,7 @@ test('普通生成：用户楼在生成开始之后插入，结算新回复', as
 test('被撤销的指令合并成一条提示，重算同一楼时不再重复', async () => {
   const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
   const warnings = [];
-  globalThis.toastr.warning = (message, title) => warnings.push([title, message]);
+  env.notifier.warning = (message, title) => warnings.push([title, message]);
   const bad = block('aaa', [{ op: 'replace', path: '/无', value: 1 }, { op: 'replace', path: '/x', value: '文字' }]);
   await env.generate('normal', () => {
     env.chat.push(user('继续'));
@@ -837,7 +839,7 @@ test('重新读取初始变量：初始化还没有数据的 ID，已有的不�
 test('重新读取初始变量：每次都提示仍存在的错误，自动扫描不重复提示', async () => {
   const env = await setup({ ids: [], chat: [ai('开场白')] });
   const warnings = [];
-  globalThis.toastr.warning = message => warnings.push(message);
+  env.notifier.warning = message => warnings.push(message);
   env.books = { 书: [{ name: '[GSchema_bad] 结构', content: '{' }] };
   await env.runtime.reloadInitialData();
   await env.runtime.reloadInitialData();

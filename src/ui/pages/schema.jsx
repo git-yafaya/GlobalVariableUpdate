@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { parseStructureText, structureChanges } from '../../core.js';
 import { logWarn } from '../../debug-log.js';
 import { createInitEntry, saveEntries } from '../../entry-io.js';
-import { notifier } from '../../host.js';
+import { notifier } from '../../toast.js';
 import { checkDeclaration, readSchemaPage } from '../../runtime.js';
 import { usePanel } from '../context.js';
 import { Badge, Banner, Button, Dropdown, Empty, IconButton, Segmented, Skeleton, Spinner, cx } from '../kit.jsx';

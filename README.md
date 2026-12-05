@@ -6,7 +6,7 @@
 
 让全局世界书拥有自己的楼层变量，与角色卡中的 MVU 互不干扰。
 
-[English](README_en.md) · [更新公告](NOTICE.md) · [作者协议](docs/作者协议.md) · [设计草稿](docs/设计草稿.md)
+[English](README_en.md) · [更新公告](NOTICE.md) · [常见问题](docs/常见问题.md) · [作者协议](docs/作者协议.md) · [设计草稿](docs/设计草稿.md)
 
 ![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.4.0_%E5%BC%80%E5%8F%91%E7%89%88-4c6ef5)
 ![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-2f9e44)

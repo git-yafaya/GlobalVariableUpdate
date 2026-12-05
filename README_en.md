@@ -6,7 +6,7 @@
 
 Lets global worldbooks keep their own floor variables, without interfering with a character card's MVU.
 
-[中文](README.md) · [Release notes](NOTICE.md) (Chinese) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
+[中文](README.md) · [Release notes](NOTICE.md) (Chinese) · [FAQ](docs/常见问题.md) (Chinese) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
 
 ![version](https://img.shields.io/badge/version-0.4.0_dev-4c6ef5)
 ![license](https://img.shields.io/badge/license-MIT-2f9e44)

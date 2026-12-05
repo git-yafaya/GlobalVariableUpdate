@@ -2,7 +2,8 @@
 // 电脑端：侧栏列出各 ID，底栏列出修改差异；手机端：工具条里 ID 下拉、图标分段的视图切换和维护菜单，卡片，底栏全宽保存。
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { logWarn } from '../../debug-log.js';
-import { hostWindow, notifier } from '../../host.js';
+import { hostWindow } from '../../host.js';
+import { notifier } from '../../toast.js';
 import { clearStoredIds, isGenerating, readDataPage, readJsonOrYaml, retryClearSave, saveManualEdit } from '../../runtime.js';
 import { diffData } from '../../core.js';
 import { usePanel } from '../context.js';

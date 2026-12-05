@@ -6,7 +6,7 @@ import { SCHEMA_PAGE_CSS } from './pages/schema-style.js';
 import { THEMES } from './themes.js';
 
 const toVar = key => `--${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`;
-const themeRules = Object.entries(THEMES)
+export const THEME_RULES = Object.entries(THEMES)
   .map(([id, theme]) => {
     const vars = Object.entries(theme)
       .filter(([key]) => key !== 'name' && key !== 'scheme')
@@ -18,10 +18,10 @@ const themeRules = Object.entries(THEMES)
   .join('\n');
 
 /** 悬停效果只给能悬停的设备：触屏点按后 :hover 会一直留着。样式都是一行一条规则，含 :hover 的整行包进媒体查询。 */
-const hoverOnly = css => css.replace(/^[^@\n]*:hover[^\n]*\}$/gm, rule => `@media (hover: hover) { ${rule} }`);
+export const hoverOnly = css => css.replace(/^[^@\n]*:hover[^\n]*\}$/gm, rule => `@media (hover: hover) { ${rule} }`);
 
 export const PANEL_CSS = hoverOnly(`
-${themeRules}
+${THEME_RULES}
 
 /* 根：断开从酒馆页面继承来的字体、颜色、文字阴影 */
 .gvu {

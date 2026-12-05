@@ -1,6 +1,6 @@
 // 新建包子流程：选择世界书和正则 → 填写信息与配对 → 导出 GVU 包文件。组装与校验在 package-io.js。
 import { useEffect, useState } from 'preact/hooks';
-import { notifier } from '../../../host.js';
+import { notifier } from '../../../toast.js';
 import { defaultPackageName, downloadJson, locationLabel, makePackage, packingSources } from '../../../package-io.js';
 import { guarded } from '../../../runtime.js';
 import { usePanel } from '../../context.js';

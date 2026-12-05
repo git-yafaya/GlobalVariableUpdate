@@ -1,6 +1,7 @@
 // 对标 MVU 的修复操作：重新处理最新一楼、从某楼起重演、重新读取初始变量、清理旧楼层。面板和脚本按钮共用，结果用提示告知。
 import { logWarn } from '../debug-log.js';
-import { hostDocument, notifier, tavern } from '../host.js';
+import { hostDocument, tavern } from '../host.js';
+import { notifier } from '../toast.js';
 import { clearOldFloors, lastMessageId, reloadInitialData, replayFloors } from '../runtime.js';
 
 /** @typedef {(options: {title: string, body?: string, confirmLabel?: string, danger?: boolean}) => Promise<boolean>} Confirm */

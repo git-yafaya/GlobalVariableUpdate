@@ -2,7 +2,8 @@
 // 可复制成一份纯文本报告，便于反馈问题；报告不含回复正文。
 import { useEffect, useState } from 'preact/hooks';
 import { clearDebugLog, debugEntries, logWarn, onDebugLog } from '../../debug-log.js';
-import { hostDocument, hostWindow, notifier } from '../../host.js';
+import { hostDocument, hostWindow } from '../../host.js';
+import { notifier } from '../../toast.js';
 import { readDebugInfo } from '../../runtime.js';
 import { Badge, Banner, Button, Empty, Group, Row, Section } from '../kit.jsx';
 import { Page } from '../panel.jsx';

@@ -4,6 +4,7 @@ import { guarded } from '../runtime.js';
 import { clearOld, hostAskFloor, hostConfirm, reloadInit, reprocessLatest, replayFrom, runMaintenance } from './maintenance.js';
 import { BUTTON_NAME, MAINTENANCE_NAMES } from './buttons.js';
 import { destroyPanel, openPanel } from './mount.jsx';
+import { destroyToasts } from '../toast.js';
 
 const WAND_ITEM_ID = 'gvu-wand-item';
 
@@ -46,6 +47,7 @@ hostDocument.getElementById('extensionsMenu')?.append(wandItem);
 // 脚本重载时本页即将销毁，延时移除不会执行：打开着的面板连同其监听立即移除
 window.addEventListener('pagehide', () => {
   destroyPanel();
+  destroyToasts();
   wandItem.remove();
 });
 

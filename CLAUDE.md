@@ -9,6 +9,7 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `docs/设计草稿.md`：给开发者看，设计、运行机制和上游接口核实结果的事实来源（第十三节是验收标准）。
 - `docs/作者协议.md`：给世界书作者看。修改更新块格式、条目标记、结构写法等作者可见的内容时，两份文档和写作 skill 须同步修改。
 - `.claude/skills/gvu-worldbook/`：给智能体用的 GVU 世界书写作 skill，内容取自作者协议（`SKILL.md` 为流程与 MVU 对照，`references/` 为速查）。
+- `docs/常见问题.md`：给玩家看的常见问题，收录已核实的玩家反馈及处理方法；处理完新的玩家反馈后按需补充。
 - `README.md` / `README_en.md`：中英对照，开头互相链接，引用上面两份文档。
 - `NOTICE.md`：更新公告，面向玩家和作者，按更新日志的写法；发版时在最上方追加本版公告。
 - `记录.md`：本地进度日志，只留本地，已写入 `.gitignore`，不提交（用户 2026-12-03）。本地有这个文件时，开工前读末尾几行接上进度，做完一件事追加一行。
@@ -20,7 +21,8 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/package.js`：GVU 包的打包与导入校验。
 - `src/package-io.js`：GVU 包的导入写入、正则位置、导入记录和新建包，供包页调用。
 - `src/entry-io.js`：结构页的写回：把改好的结构与初始变量条目写进世界书，写后读回核对并刷新酒馆缓存。
-- `src/host.js`：酒馆主页面的窗口、文档和提示框。
+- `src/host.js`：酒馆主页面的窗口和文档。
+- `src/toast.js`：GVU 自己的提示框（页面底部正中，带“GVU”标记，配色跟随面板主题），各处提示都用它的 `notifier`，不用酒馆的 toastr。
 - `src/debug-log.js`：本次载入以来的警告和错误，供调试页查看；各处的警告和错误都经它输出到控制台。
 - `src/index.js`：打包入口。
 - `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和五套主题；`pages/` 下是变量、GVU 包、结构、调试、设置五页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。

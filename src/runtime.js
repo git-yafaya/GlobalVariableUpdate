@@ -1,5 +1,6 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
 import { logError, logWarn } from './debug-log.js';
+import { notifier } from './toast.js';
 import {
   PROTOCOL_VERSION,
   REGISTRY_KEY,
@@ -71,7 +72,6 @@ const state = {
 };
 
 const hostWindow = window.parent ?? window;
-const notifier = globalThis.toastr ?? hostWindow.toastr;
 const tavernContext = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
 
 /**

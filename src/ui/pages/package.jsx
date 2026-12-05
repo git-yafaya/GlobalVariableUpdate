@@ -1,6 +1,6 @@
 // 包页：主视图“已安装”，子流程“导入”和“新建包”。负责在三者之间切换、选择或拖入包文件，以及导入写入期间拦截离开。
 import { useRef, useState } from 'preact/hooks';
-import { notifier } from '../../host.js';
+import { notifier } from '../../toast.js';
 import { usePanel } from '../context.js';
 import { cx } from '../kit.jsx';
 import { ImportFlow } from './package/import.jsx';

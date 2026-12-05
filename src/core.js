@@ -236,6 +236,43 @@ export function normalizeValue(node, value, path = '') {
 }
 
 /**
+ * 结算模型指令时的宽容校验，对标 MVU zod 默认丢弃结构外的键：null 按空值处理，结构外的键丢弃；
+ * 写入值内部形状不对的动态成员丢弃，固定的叶或枝取空值，其余部分照常写入。被忽略的部分记入 ignored。
+ * 写入值本身形状不对时仍报错，整条撤销。
+ */
+function lenientValue(node, value, path, ignored) {
+  if (value === null) return { ok: true, value: defaultValue(node) };
+  if (node.kind === 'leaf') return normalizeValue(node, value, path);
+  if (!isPlainObject(value)) return { ok: false, error: `${path || '/'}：应为对象` };
+  const inner = (child, member, memberPath) => {
+    const normalized = lenientValue(child, member, memberPath, ignored);
+    if (!normalized.ok) ignored.push(normalized.error);
+    return normalized;
+  };
+  const result = {};
+  if (node.kind === 'dynamic') {
+    for (const [key, member] of Object.entries(value)) {
+      const problem = checkName(key);
+      if (problem) {
+        ignored.push(`${path}/${key}：${problem}`);
+        continue;
+      }
+      const child = inner(node.item, member, `${path}/${key}`);
+      if (child.ok) result[key] = child.value;
+    }
+    return { ok: true, value: result };
+  }
+  for (const key of Object.keys(value)) {
+    if (!Object.hasOwn(node.children, key)) ignored.push(`${path}/${key}：不在结构中`);
+  }
+  for (const [key, child] of Object.entries(node.children)) {
+    const normalized = Object.hasOwn(value, key) ? inner(child, value[key], `${path}/${key}`) : { ok: false };
+    result[key] = normalized.ok ? normalized.value : defaultValue(child);
+  }
+  return { ok: true, value: result };
+}
+
+/**
  * 把任意数据整理为符合结构的数据：不合法或缺少的部分取作者默认值（defaults），结构外的键丢弃。用于接续历史数据。
  * @param {object} node 结构节点
  * @param {any} value 历史数据
@@ -400,11 +437,12 @@ const isRemovable = target => target.parentKind === 'dynamic' || target.parentKi
 function checkWrite(target, op, path, value) {
   if (target.node.kind === 'element') {
     if (typeof value !== 'string') return { error: '数组元素应为字符串' };
-    return { steps: [{ op, path, value }], arrayLeaf: target.arrayLeaf };
+    return { steps: [{ op, path, value }], arrayLeaf: target.arrayLeaf, ignored: [] };
   }
-  const normalized = normalizeValue(target.node, value, path);
+  const ignored = [];
+  const normalized = lenientValue(target.node, value, path, ignored);
   if (!normalized.ok) return { error: normalized.error };
-  return { steps: [{ op, path, value: normalized.value }] };
+  return { steps: [{ op, path, value: normalized.value }], ignored };
 }
 
 /**
@@ -431,6 +469,8 @@ function checkOperation(schema, operation, data) {
     if (!isRemovable(source)) return { error: '只能移动动态枝的成员和数组元素' };
     const value = valueAt(data, fromSegments);
     if (value === undefined) return { error: 'from 处没有数据' };
+    const parentProblem = missingParent(segments, data);
+    if (parentProblem) return { error: parentProblem };
     const indexProblem = arrayIndexProblem(target, segments, data);
     if (indexProblem) return { error: indexProblem };
     const write = checkWrite(target, 'add', operation.path, value);
@@ -451,12 +491,21 @@ function checkOperation(schema, operation, data) {
   }
   if (op === 'replace' && valueAt(data, segments) === undefined) return { error: '要替换的数据不存在' };
   if (op === 'add') {
+    const parentProblem = missingParent(segments, data);
+    if (parentProblem) return { error: parentProblem };
     const indexProblem = arrayIndexProblem(target, segments, data);
     if (indexProblem) return { error: indexProblem };
   }
   const write = checkWrite(target, op, operation.path, value);
   if (write.error) return write;
   return { ...write, segments, operation: write.steps[0] };
+}
+
+/** add 的上级须已存在，否则 fast-json-patch 报一大段英文；常见于上级的 add 刚被撤销。 */
+function missingParent(segments, data) {
+  const parent = segments.slice(0, -1);
+  if (valueAt(data, parent) !== undefined) return null;
+  return `上级 /${parent.map(escapeSegment).join('/')} 不存在`;
 }
 
 /** 数组下标不能越过末尾：fast-json-patch 会把超大的下标截断成负数，插到错误的位置。 */
@@ -476,15 +525,17 @@ function valueAt(data, segments) {
 
 /**
  * 在数据副本上逐条执行指令，每条都按结构校验；不合法的指令被撤销，其余照常执行。
- * @returns {{data: object, applied: object[], rejected: {operation: any, reason: string}[]}}
+ * 写入值中被忽略的部分（见 lenientValue）记入 ignored，所在指令照常执行。
+ * @returns {{data: object, applied: object[], rejected: {operation: any, reason: string}[], ignored: {operation: any, reason: string}[]}}
  */
 export function applyPatch(schema, data, operations) {
   if (!Array.isArray(operations)) {
-    return { data, applied: [], rejected: [{ operation: operations, reason: '指令列表应为数组' }] };
+    return { data, applied: [], rejected: [{ operation: operations, reason: '指令列表应为数组' }], ignored: [] };
   }
   let current = data;
   const applied = [];
   const rejected = [];
+  const ignored = [];
   for (const operation of operations) {
     const checked = checkOperation(schema, operation, current);
     if (checked.error) {
@@ -495,7 +546,8 @@ export function applyPatch(schema, data, operations) {
     try {
       next = checked.steps.reduce((document, step) => jsonpatch.applyOperation(document, step, true, false).newDocument, current);
     } catch (error) {
-      rejected.push({ operation, reason: error.message });
+      // fast-json-patch 的报错会附上整棵数据树，只留第一行
+      rejected.push({ operation, reason: String(error.message).split('\n')[0] });
       continue;
     }
     if (checked.arrayLeaf?.maxItems !== undefined) {
@@ -507,8 +559,9 @@ export function applyPatch(schema, data, operations) {
     }
     current = next;
     applied.push(checked.operation);
+    ignored.push(...(checked.ignored ?? []).map(reason => ({ operation, reason })));
   }
-  return { data: current, applied, rejected };
+  return { data: current, applied, rejected, ignored };
 }
 
 // 状态栏占位符：对标 MVU 的 <StatusPlaceHolderImpl/>，每个 ID 一个，作者用正则把自己的那个换成状态栏
@@ -694,6 +747,7 @@ export function settleBlocks(decl, baseData, blocks) {
   let data = baseData;
   let applied = 0;
   const rejected = [];
+  const ignored = [];
   for (const block of blocks) {
     if (block.id !== decl.id) continue;
     if (block.error) {
@@ -704,8 +758,9 @@ export function settleBlocks(decl, baseData, blocks) {
     data = result.data;
     applied += result.applied.length;
     rejected.push(...result.rejected);
+    ignored.push(...result.ignored);
   }
-  return { data, applied, rejected };
+  return { data, applied, rejected, ignored };
 }
 
 function escapeSegment(segment) {

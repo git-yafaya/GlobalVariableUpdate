@@ -37,7 +37,11 @@ function readInfo() {
 const timeOf = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
 const levelLabel = level => (level === 'error' ? '错误' : '警告');
 const blockState = block =>
-  block.error ? '未结算' : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ''}`;
+  block.error
+    ? '未结算'
+    : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ''}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ''}`;
+// 调试页逐行列出的问题：先列被撤销的指令，再列写入值中被忽略的部分
+const problemLines = block => [...block.rejected.map(rejectionLine), ...block.ignored.map(reason => `忽略 ${reason}`)];
 // 按结构校验的原因已带路径，不再重复
 const rejectionLine = ({ path, reason }) => (path && !reason.startsWith(path) ? `${path}：${reason}` : reason);
 
@@ -53,7 +57,7 @@ function reportText(versions, info, entries) {
     for (const block of info.blocks) {
       lines.push(`- ${block.id}：${blockState(block)}`);
       if (block.error) lines.push(`  ${block.error}`);
-      lines.push(...block.rejected.map(rejection => `  ${rejectionLine(rejection)}`));
+      lines.push(...problemLines(block).map(line => `  ${line}`));
     }
   }
   lines.push('', '警告与错误：');
@@ -99,10 +103,10 @@ function BlockRows({ info }) {
           <span class="row-label">
             <span class="mono">{block.id}</span>
           </span>
-          <Badge kind={block.error ? 'err' : block.rejected.length > 0 ? 'warn' : 'ok'}>{blockState(block)}</Badge>
-          {(block.error || block.rejected.length > 0) && (
+          <Badge kind={block.error ? 'err' : problemLines(block).length > 0 ? 'warn' : 'ok'}>{blockState(block)}</Badge>
+          {(block.error || problemLines(block).length > 0) && (
             <ul class="dbg-lines">
-              {block.error ? <li>{block.error}</li> : block.rejected.map((rejection, line) => <li key={line}>{rejectionLine(rejection)}</li>)}
+              {block.error ? <li>{block.error}</li> : problemLines(block).map((line, index) => <li key={index}>{line}</li>)}
             </ul>
           )}
         </div>

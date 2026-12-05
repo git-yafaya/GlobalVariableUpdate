@@ -508,6 +508,8 @@ function settleFloor(messageId, decls) {
     }
     const result = settleBlocks(decl, parentBase(decl, messageId), blocks);
     reportRejections(decl.id, messageId, result.rejected);
+    // 被忽略的只是写入值的一部分，指令已执行，记下供调试页查看，不弹提示
+    for (const { operation, reason } of result.ignored) logWarn(`${decl.id} 第 ${messageId} 楼的写入值有部分被忽略：${reason}`, operation);
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;
@@ -982,7 +984,7 @@ export async function readDataPage() {
 /**
  * 调试页的内容：已挂载的 ID 及其世界书、本次载入以来报告过的结构问题，以及最新 AI 楼各更新块的结算情况（逐块列出执行的条数和被撤销的指令）。
  * @returns {{chat: false} | {chat: true, ready: boolean, floor: number, ids: {id: string, worldbook: string}[], problems: string[],
- *   blocks: {id: string, error: string | null, applied: number, rejected: {path: string | null, reason: string}[]}[]}}
+ *   blocks: {id: string, error: string | null, applied: number, rejected: {path: string | null, reason: string}[], ignored: string[]}[]}}
  */
 export function readDebugInfo() {
   const chatKey = currentChatKey();
@@ -993,11 +995,11 @@ export function readDebugInfo() {
     const dataById = new Map();
     const blocks = (floor >= 0 ? blocksIn(isAssistantFloor(floor).message) : []).map(block => {
       const decl = ready ? state.decls.get(block.id) : undefined;
-      if (block.error || !decl) return { id: block.id, error: block.error ?? '当前聊天没有挂载这个 ID', applied: 0, rejected: [] };
+      if (block.error || !decl) return { id: block.id, error: block.error ?? '当前聊天没有挂载这个 ID', applied: 0, rejected: [], ignored: [] };
       const result = applyPatch(decl.schema, dataById.get(block.id) ?? parentBase(decl, floor), block.operations);
       dataById.set(block.id, result.data);
       const rejected = result.rejected.map(({ operation, reason }) => ({ path: typeof operation?.path === 'string' ? operation.path : null, reason }));
-      return { id: block.id, error: null, applied: result.applied.length, rejected };
+      return { id: block.id, error: null, applied: result.applied.length, rejected, ignored: result.ignored.map(item => item.reason) };
     });
     const ids = ready ? [...state.decls.values()].map(decl => ({ id: decl.id, worldbook: decl.worldbook })) : [];
     return { chat: true, ready, floor, ids, problems: [...state.reported], blocks };

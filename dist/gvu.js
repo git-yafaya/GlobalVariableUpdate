@@ -1,4 +1,4 @@
-// GlobalVarUpdate（GVU）0.4.1：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
+// GlobalVarUpdate（GVU）0.4.2：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -1787,6 +1787,37 @@ function normalizeValue(node, value, path = "") {
   }
   return { ok: true, value: result };
 }
+function lenientValue(node, value, path, ignored) {
+  if (value === null) return { ok: true, value: defaultValue(node) };
+  if (node.kind === "leaf") return normalizeValue(node, value, path);
+  if (!isPlainObject(value)) return { ok: false, error: `${path || "/"}：应为对象` };
+  const inner = (child, member, memberPath) => {
+    const normalized = lenientValue(child, member, memberPath, ignored);
+    if (!normalized.ok) ignored.push(normalized.error);
+    return normalized;
+  };
+  const result = {};
+  if (node.kind === "dynamic") {
+    for (const [key, member] of Object.entries(value)) {
+      const problem = checkName(key);
+      if (problem) {
+        ignored.push(`${path}/${key}：${problem}`);
+        continue;
+      }
+      const child = inner(node.item, member, `${path}/${key}`);
+      if (child.ok) result[key] = child.value;
+    }
+    return { ok: true, value: result };
+  }
+  for (const key of Object.keys(value)) {
+    if (!Object.hasOwn(node.children, key)) ignored.push(`${path}/${key}：不在结构中`);
+  }
+  for (const [key, child] of Object.entries(node.children)) {
+    const normalized = Object.hasOwn(value, key) ? inner(child, value[key], `${path}/${key}`) : { ok: false };
+    result[key] = normalized.ok ? normalized.value : defaultValue(child);
+  }
+  return { ok: true, value: result };
+}
 function conformData(node, value, defaults) {
   const fallback = () => defaults === void 0 ? defaultValue(node) : structuredClone(defaults);
   if (node.kind === "leaf") {
@@ -1906,11 +1937,12 @@ var isRemovable = (target) => target.parentKind === "dynamic" || target.parentKi
 function checkWrite(target, op, path, value) {
   if (target.node.kind === "element") {
     if (typeof value !== "string") return { error: "数组元素应为字符串" };
-    return { steps: [{ op, path, value }], arrayLeaf: target.arrayLeaf };
+    return { steps: [{ op, path, value }], arrayLeaf: target.arrayLeaf, ignored: [] };
   }
-  const normalized = normalizeValue(target.node, value, path);
+  const ignored = [];
+  const normalized = lenientValue(target.node, value, path, ignored);
   if (!normalized.ok) return { error: normalized.error };
-  return { steps: [{ op, path, value: normalized.value }] };
+  return { steps: [{ op, path, value: normalized.value }], ignored };
 }
 function checkOperation(schema, operation, data) {
   if (!isPlainObject(operation)) return { error: "指令应为对象" };
@@ -1932,6 +1964,8 @@ function checkOperation(schema, operation, data) {
     if (!isRemovable(source)) return { error: "只能移动动态枝的成员和数组元素" };
     const value2 = valueAt(data, fromSegments);
     if (value2 === void 0) return { error: "from 处没有数据" };
+    const parentProblem = missingParent(segments, data);
+    if (parentProblem) return { error: parentProblem };
     const indexProblem = arrayIndexProblem(target, segments, data);
     if (indexProblem) return { error: indexProblem };
     const write2 = checkWrite(target, "add", operation.path, value2);
@@ -1951,12 +1985,19 @@ function checkOperation(schema, operation, data) {
   }
   if (op === "replace" && valueAt(data, segments) === void 0) return { error: "要替换的数据不存在" };
   if (op === "add") {
+    const parentProblem = missingParent(segments, data);
+    if (parentProblem) return { error: parentProblem };
     const indexProblem = arrayIndexProblem(target, segments, data);
     if (indexProblem) return { error: indexProblem };
   }
   const write = checkWrite(target, op, operation.path, value);
   if (write.error) return write;
   return { ...write, segments, operation: write.steps[0] };
+}
+function missingParent(segments, data) {
+  const parent = segments.slice(0, -1);
+  if (valueAt(data, parent) !== void 0) return null;
+  return `上级 /${parent.map(escapeSegment).join("/")} 不存在`;
 }
 function arrayIndexProblem(target, segments, data) {
   if (target.parentKind !== "array" || segments.at(-1) === "-") return null;
@@ -1971,11 +2012,12 @@ function valueAt(data, segments) {
 }
 function applyPatch2(schema, data, operations) {
   if (!Array.isArray(operations)) {
-    return { data, applied: [], rejected: [{ operation: operations, reason: "指令列表应为数组" }] };
+    return { data, applied: [], rejected: [{ operation: operations, reason: "指令列表应为数组" }], ignored: [] };
   }
   let current2 = data;
   const applied = [];
   const rejected = [];
+  const ignored = [];
   for (const operation of operations) {
     const checked = checkOperation(schema, operation, current2);
     if (checked.error) {
@@ -1986,7 +2028,7 @@ function applyPatch2(schema, data, operations) {
     try {
       next = checked.steps.reduce((document2, step) => jsonpatch.applyOperation(document2, step, true, false).newDocument, current2);
     } catch (error) {
-      rejected.push({ operation, reason: error.message });
+      rejected.push({ operation, reason: String(error.message).split("\n")[0] });
       continue;
     }
     if (checked.arrayLeaf?.maxItems !== void 0) {
@@ -1998,8 +2040,9 @@ function applyPatch2(schema, data, operations) {
     }
     current2 = next;
     applied.push(checked.operation);
+    ignored.push(...(checked.ignored ?? []).map((reason) => ({ operation, reason })));
   }
-  return { data: current2, applied, rejected };
+  return { data: current2, applied, rejected, ignored };
 }
 var STATUS_PLACEHOLDER = /\n*<GlobalStatusPlaceHolderImpl_[a-z][a-z0-9_]{0,31}\/>/g;
 var statusPlaceholder = (id) => `<GlobalStatusPlaceHolderImpl_${id}/>`;
@@ -2133,6 +2176,7 @@ function settleBlocks(decl, baseData, blocks) {
   let data = baseData;
   let applied = 0;
   const rejected = [];
+  const ignored = [];
   for (const block of blocks) {
     if (block.id !== decl.id) continue;
     if (block.error) {
@@ -2143,8 +2187,9 @@ function settleBlocks(decl, baseData, blocks) {
     data = result.data;
     applied += result.applied.length;
     rejected.push(...result.rejected);
+    ignored.push(...result.ignored);
   }
-  return { data, applied, rejected };
+  return { data, applied, rejected, ignored };
 }
 function escapeSegment(segment) {
   return segment.replace(/~/g, "~0").replace(/\//g, "~1");
@@ -2638,6 +2683,7 @@ function settleFloor(messageId, decls) {
     }
     const result = settleBlocks(decl, parentBase(decl, messageId), blocks);
     reportRejections(decl.id, messageId, result.rejected);
+    for (const { operation, reason } of result.ignored) logWarn(`${decl.id} 第 ${messageId} 楼的写入值有部分被忽略：${reason}`, operation);
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;
@@ -3004,11 +3050,11 @@ function readDebugInfo() {
     const dataById = /* @__PURE__ */ new Map();
     const blocks = (floor >= 0 ? blocksIn(isAssistantFloor(floor).message) : []).map((block) => {
       const decl = ready ? state.decls.get(block.id) : void 0;
-      if (block.error || !decl) return { id: block.id, error: block.error ?? "当前聊天没有挂载这个 ID", applied: 0, rejected: [] };
+      if (block.error || !decl) return { id: block.id, error: block.error ?? "当前聊天没有挂载这个 ID", applied: 0, rejected: [], ignored: [] };
       const result = applyPatch2(decl.schema, dataById.get(block.id) ?? parentBase(decl, floor), block.operations);
       dataById.set(block.id, result.data);
       const rejected = result.rejected.map(({ operation, reason }) => ({ path: typeof operation?.path === "string" ? operation.path : null, reason }));
-      return { id: block.id, error: null, applied: result.applied.length, rejected };
+      return { id: block.id, error: null, applied: result.applied.length, rejected, ignored: result.ignored.map((item) => item.reason) };
     });
     const ids = ready ? [...state.decls.values()].map((decl) => ({ id: decl.id, worldbook: decl.worldbook })) : [];
     return { chat: true, ready, floor, ids, problems: [...state.reported], blocks };
@@ -4891,10 +4937,11 @@ function readInfo() {
 }
 var timeOf = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
 var levelLabel = (level) => level === "error" ? "错误" : "警告";
-var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}`;
+var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
+var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
-  const lines = [`GVU ${"0.4.1"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
+  const lines = [`GVU ${"0.4.2"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
   if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
   else {
     lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
@@ -4904,7 +4951,7 @@ function reportText(versions, info, entries2) {
     for (const block of info.blocks) {
       lines.push(`- ${block.id}：${blockState(block)}`);
       if (block.error) lines.push(`  ${block.error}`);
-      lines.push(...block.rejected.map((rejection) => `  ${rejectionLine(rejection)}`));
+      lines.push(...problemLines(block).map((line) => `  ${line}`));
     }
   }
   lines.push("", "警告与错误：");
@@ -4940,8 +4987,8 @@ function BlockRows({ info }) {
   if (info.blocks.length === 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "这一楼没有 GVU 更新块" });
   return /* @__PURE__ */ a3(Group, { children: info.blocks.map((block, index) => /* @__PURE__ */ a3("div", { class: "row", children: [
     /* @__PURE__ */ a3("span", { class: "row-label", children: /* @__PURE__ */ a3("span", { class: "mono", children: block.id }) }),
-    /* @__PURE__ */ a3(Badge, { kind: block.error ? "err" : block.rejected.length > 0 ? "warn" : "ok", children: blockState(block) }),
-    (block.error || block.rejected.length > 0) && /* @__PURE__ */ a3("ul", { class: "dbg-lines", children: block.error ? /* @__PURE__ */ a3("li", { children: block.error }) : block.rejected.map((rejection, line) => /* @__PURE__ */ a3("li", { children: rejectionLine(rejection) }, line)) })
+    /* @__PURE__ */ a3(Badge, { kind: block.error ? "err" : problemLines(block).length > 0 ? "warn" : "ok", children: blockState(block) }),
+    (block.error || problemLines(block).length > 0) && /* @__PURE__ */ a3("ul", { class: "dbg-lines", children: block.error ? /* @__PURE__ */ a3("li", { children: block.error }) : problemLines(block).map((line, index2) => /* @__PURE__ */ a3("li", { children: line }, index2)) })
   ] }, index)) });
 }
 function LogRows({ entries: entries2 }) {
@@ -4980,7 +5027,7 @@ function DebugPage() {
   ] });
   return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
     /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
-      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.1" }) }),
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.2" }) }),
       /* @__PURE__ */ a3(Row, { label: "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
       /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
     ] }) }),
@@ -7279,7 +7326,7 @@ function SettingsPage() {
     ) }) }) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "作者工具", children: /* @__PURE__ */ a3(AuthorTools, {}) }),
-    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.1" }) }) }) })
+    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.2" }) }) }) })
   ] });
 }
 

@@ -134,10 +134,53 @@ test('撤销不合法的指令，其余照常执行', () => {
     { op: 'replace', path: '/动态枝B/不存在的成员', value: { 叶4: '乙' } },
     { op: 'replace', path: '/枝A/叶2', value: '合法' },
   ]);
-  assert.equal(result.applied.length, 1);
-  assert.equal(result.rejected.length, 9);
+  assert.equal(result.applied.length, 2, '结构外的键被忽略，新建成员照常执行');
+  assert.equal(result.rejected.length, 8);
+  assert.deepEqual(result.ignored.map(item => item.reason), ['/动态枝B/x/叶5：不在结构中']);
   assert.equal(result.data.枝A.叶2, '合法');
   assert.equal(result.data.枝A.叶1, 50);
+});
+
+test('写入整个成员时宽容处理：null 取空值，结构外的键和形状不对的成员被忽略，其余照常写入', () => {
+  const { schema, defaultData } = parseStructureEntry(
+    JSON.stringify({
+      场所: { '*': { 上级: 'str', 物品: { '*': { 固有标签: 'str[]' } } } },
+      角色: { '*': { 规模: 'int 1..99', 标签: { '*': { 认可人数: 'int' } }, 隐藏: { '*': { 来源: 'enum 原生|系统写入' } }, 物品: { '*': { 固有标签: 'str[]' } } } },
+    }),
+    'a1',
+  ).decl;
+  const result = applyPatch(schema, defaultData, [
+    { op: 'add', path: '/场所/神域', value: { 上级: null, 物品: {} } },
+    { op: 'add', path: '/场所/神域/物品/轮盘', value: { 固有标签: ['发光'] } },
+    {
+      op: 'add',
+      path: '/角色/女神',
+      value: {
+        规模: 3,
+        标签: { 懒散: { 值: '懒', 认可人数: 1 } },
+        隐藏: { 怕寂寞: '原生', 摸鱼: { 来源: '原生' } },
+        物品: { 头饰: '桂冠', 白布: { 固有标签: ['白'] } },
+      },
+    },
+    { op: 'add', path: '/角色/路人', value: { 规模: 2, 物品: ['发卡'] } },
+    { op: 'replace', path: '/角色/女神/规模', value: '很多' },
+  ]);
+  assert.deepEqual(result.data.场所, { 神域: { 上级: '', 物品: { 轮盘: { 固有标签: ['发光'] } } } });
+  assert.deepEqual(result.data.角色.女神, { 规模: 3, 标签: { 懒散: { 认可人数: 1 } }, 隐藏: { 摸鱼: { 来源: '原生' } }, 物品: { 白布: { 固有标签: ['白'] } } });
+  assert.deepEqual(result.data.角色.路人.物品, {}, '固定枝形状不对时取空值');
+  assert.deepEqual(result.ignored.map(item => item.reason), [
+    '/角色/女神/标签/懒散/值：不在结构中',
+    '/角色/女神/隐藏/怕寂寞：应为对象',
+    '/角色/女神/物品/头饰：应为对象',
+    '/角色/路人/物品：应为对象',
+  ]);
+  assert.deepEqual(result.rejected.map(item => item.reason), ['/角色/女神/规模：应为整数'], '指令本身的值不对时仍整条撤销');
+});
+
+test('上级不存在时给出简短原因', () => {
+  const { schema, defaultData } = parseStructureEntry(JSON.stringify({ 场所: { '*': { 物品: { '*': 'str' } } } }), 'a1').decl;
+  const result = applyPatch(schema, defaultData, [{ op: 'add', path: '/场所/神域/物品/轮盘', value: '木' }]);
+  assert.deepEqual(result.rejected.map(item => item.reason), ['上级 /场所/神域/物品 不存在']);
 });
 
 test('与 MVU 相同的宽容：数字字符串转为数值，越界取边界，支持 insert 与 delta', () => {

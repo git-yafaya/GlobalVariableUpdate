@@ -1,12 +1,7 @@
 // 数据页的样式，由 ../style.js 并入面板样式。只用主题变量（--bg、--surface、--fg、--accent 等），不写死颜色。
 export const DATA_PAGE_CSS = `
-/* 数据页：工具条、视图切换 */
-.data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
-.data-toolbar .data-id { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
-.data-toolbar .data-id .dd-btn { width: 100%; }
+/* 数据页：视图切换（手机端的工具条样式在 style.js） */
 .seg.data-modes.is-sm button { height: 26px; padding: 0 12px; font-size: 1em; }
-.is-phone .data-modes { display: flex; margin: 0 0 14px; }
-.is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }
 .banner + .data-content, .banner + .empty { margin-top: 12px; }
 
@@ -21,6 +16,7 @@ export const DATA_PAGE_CSS = `
 .dv-row.is-changed::before, .dv-group.is-changed > .dv-head::before { content: ""; position: absolute; left: 3px; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--accent); }
 .dv-row.is-changed > .dv-key { color: var(--fg); }
 .dv-row .dv-error { flex-basis: 100%; margin: 0 0 2px calc(var(--dv-key) + 12px); }
+.dv-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dv-revert, .dv-row > .dd > .icon-btn { width: 26px; height: 26px; }
 
 .dv-group { margin-top: 4px; }
@@ -30,7 +26,7 @@ export const DATA_PAGE_CSS = `
 .dv-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dv-chev { color: var(--faint); transition: transform var(--t-mid) var(--ease); }
 .dv-toggle[aria-expanded="false"] .dv-chev { transform: rotate(-90deg); }
-.dv-count { color: var(--faint); font-weight: 400; font-size: 0.86em; }
+.dv-count { color: var(--faint); font-weight: 400; font-size: var(--fs-sub); }
 .dv-head-acts { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .dv-kids { position: relative; margin-left: 14px; padding-left: 10px; }
 .dv-kids::before { content: ""; position: absolute; left: 0; top: 0; bottom: 6px; border-left: 1px solid var(--line); }
@@ -50,7 +46,7 @@ export const DATA_PAGE_CSS = `
 .dv-step { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--muted); transition: background var(--t-fast), color var(--t-fast); }
 .dv-step:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
 .dv-step:disabled { opacity: 0.4; }
-.dv-limit { color: var(--faint); font-size: 0.82em; white-space: nowrap; }
+.dv-limit { color: var(--faint); font-size: var(--fs-sub); white-space: nowrap; }
 .dv-limit.is-over { color: var(--err); }
 .dv-text { display: inline-flex; align-items: center; gap: 8px; flex: 1; max-width: 380px; }
 .dv-text.is-long { flex-direction: column; align-items: flex-end; max-width: none; }
@@ -61,7 +57,7 @@ export const DATA_PAGE_CSS = `
 .data-pending { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .data-pending-row { display: flex; align-items: center; gap: 8px; }
 .data-pending-row .foot-info.is-err { color: var(--err); }
-.data-diff { max-height: 150px; overflow: auto; font-family: var(--mono); font-size: 0.84em; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.data-diff { max-height: 150px; overflow: auto; font-family: var(--mono); font-size: var(--fs-sub); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .data-diff-row { display: flex; gap: 10px; padding: 2px 0; white-space: nowrap; }
 .data-diff-row .op { flex: none; width: 14px; text-align: center; }
 .data-diff-row .op.is-add { color: var(--ok); }
@@ -77,26 +73,53 @@ export const DATA_PAGE_CSS = `
 
 /* 手机端：相邻的叶行是一张卡片，枝名是卡片上方的小标题 */
 .is-phone .dv-rows { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
-.is-phone .dv-rows .dv-row { min-height: 46px; padding: 8px 14px; border-radius: 0; }
-.is-phone .dv-rows .dv-row + .dv-row::after { content: ""; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid var(--line); }
+.is-phone .dv-rows .dv-row { min-height: 52px; gap: 4px 8px; padding: 6px var(--row-x); border-radius: 0; }
+.is-phone .dv-rows .dv-row + .dv-row::after { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .is-phone .dv-row:hover { background: none; }
 .is-phone .dv-key { flex: 1 1 auto; max-width: 50%; }
 .is-phone .dv.is-edit .dv-val { justify-content: flex-end; text-align: right; }
-.is-phone .dv-row.is-wide .dv-key { max-width: none; }
-.is-phone .dv.is-edit .dv-row.is-wide .dv-val { flex-basis: 100%; justify-content: flex-start; text-align: left; }
 .is-phone .dv-row .dv-error { margin-left: 0; }
-.is-phone .dv-text { max-width: none; }
-.is-phone .dv-group { margin-top: 10px; }
-.is-phone .dv > .dv-group { margin-top: 18px; }
+
+/* 编辑：标题（和下方的范围、字数提示）在左，数字和开关在右；文字、文字列表、选项的标题在上，控件占满整行 */
+.is-phone .dv.is-edit .dv-key { flex: 1 1 0; min-width: 64px; max-width: none; display: flex; flex-direction: column; }
+.is-phone .dv.is-edit .dv-val { flex: none; }
+.is-phone .dv-key .dv-limit { line-height: 1.3; }
+.is-phone .dv.is-edit .dv-row.is-wide { row-gap: 8px; }
+.is-phone .dv.is-edit .dv-row.is-wide .dv-val { order: 3; flex: 1 0 100%; justify-content: flex-start; text-align: left; }
+.is-phone .dv.is-edit .dv-row.is-wide .dv-error { order: 4; }
+.is-phone .dv-row.is-wide .dv-text, .is-phone .dv-row.is-wide .dv-tags { flex: 1; max-width: none; min-width: 0; }
+.is-phone .dv-row.is-wide .dv-val .dd { display: flex; width: 100%; }
+.is-phone .dv-row.is-wide .dv-val .dd-btn { flex: 1; }
+.is-phone .dv-row.is-wide .dv-val .seg { display: flex; width: 100%; }
+.is-phone .dv-row.is-wide .dv-val .seg button { flex: 1; }
+.is-phone .dv-numfield .input { width: 76px; }
+.is-phone .dv-step, .is-phone .dv-revert, .is-phone .dv-row > .dd > .icon-btn { width: var(--tap); height: var(--tap); }
+
+/* 标签：看起来 36px 高，删除叉和“添加”的点击区域是 44px */
+.is-phone .dv-tags { gap: 8px; }
+.is-phone .dv-tag { height: 36px; padding: 0 12px; border-radius: 10px; }
+.is-phone .dv-tag button { width: 40px; height: var(--tap); margin: -4px -8px -4px 0; border-radius: 10px; }
+.is-phone .dv-tag-add { flex: 1 1 120px; min-width: 120px; height: var(--tap); border-radius: 10px; }
+
+/* 分组标题：一级最大最粗，二级次之，更深的变小变淡；二级以下缩进并有细线 */
+.is-phone .dv-group { margin-top: 8px; }
+.is-phone .dv > .dv-group { margin-top: 12px; }
+.is-phone .dv > .dv-group:first-child { margin-top: 0; }
 .is-phone .dv-head { padding-left: 0; }
-.is-phone .dv-toggle { padding-left: 0; }
-.is-phone .dv > .dv-group > .dv-head .dv-toggle { color: var(--muted); font-size: 0.9em; }
+.is-phone .dv-toggle { height: var(--tap); padding-left: 0; }
+.is-phone .dv > .dv-group > .dv-head .dv-toggle { font-size: 1.07em; font-weight: 650; }
+.is-phone .dv-kids .dv-group .dv-head .dv-toggle { font-size: 1em; font-weight: 600; }
+.is-phone .dv-kids .dv-kids .dv-group .dv-head .dv-toggle { color: var(--muted); font-size: var(--fs-sub); font-weight: 560; }
 .is-phone .dv-kids { margin-left: 0; padding-left: 0; }
 .is-phone .dv-kids::before { display: none; }
-.is-phone .dv-kids .dv-kids .dv-kids { margin-left: 4px; padding-left: 10px; }
-.is-phone .dv-kids .dv-kids .dv-kids::before { display: block; }
+.is-phone .dv-kids .dv-kids { margin-left: 6px; padding-left: 10px; }
+.is-phone .dv-kids .dv-kids::before { display: block; }
 .is-phone .dv-kids > .dv-rows + .dv-rows, .is-phone .dv-kids > .dv-group + .dv-rows { margin-top: 10px; }
-.is-phone .data-source .textarea { min-height: 50dvh; }
+/* 源码：随内容长高，由页面滚动，不在框里另有滚动条 */
+.is-phone .data-source .textarea { min-height: 50dvh; resize: none; field-sizing: content; }
+/* 楼号：浮在内容第一行（分组标题或数据行）的右侧，与它垂直居中；源码另起一行 */
+.is-phone .data-floor { float: right; margin: 12px 0 0 12px; }
+.is-phone .data-floor + .data-source { clear: both; padding-top: 8px; }
 
 /* 粗指针：触控目标至少 40px */
 @media (pointer: coarse) {

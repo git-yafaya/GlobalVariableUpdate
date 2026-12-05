@@ -7,7 +7,7 @@ const RULES = [
   ['fg', ['bg', 'sunken', 'surface', 'hover', 'tint'], 7],
   ['muted', ['bg', 'sunken', 'surface', 'hover'], 4.5],
   ['faint', ['bg', 'surface'], 3],
-  ['accent', ['bg', 'sunken', 'surface'], 4.5],
+  ['accent', ['bg', 'sunken', 'surface', 'tint'], 4.5],
   ['onAccent', ['accent'], 4.5],
   ['ok', ['bg', 'surface'], 4.5],
   ['warn', ['bg', 'surface'], 4.5],

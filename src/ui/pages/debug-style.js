@@ -3,8 +3,8 @@ export const DEBUG_PAGE_CSS = `
 .dbg-lines { flex-basis: 100%; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.9em; overflow-wrap: anywhere; }
 .dbg-lines li + li { margin-top: 2px; }
 .dbg-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.dbg-time { font-size: 0.86em; }
-.dbg-detail { flex-basis: 100%; max-height: 140px; overflow: auto; margin: 0; padding: 8px 10px; border-radius: var(--r); background: var(--sunken); color: var(--muted); font-size: 0.85em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbg-time { font-size: var(--fs-sub); }
+.dbg-detail { flex-basis: 100%; max-height: 140px; overflow: auto; margin: 0; padding: 8px 10px; border-radius: var(--r); background: var(--sunken); color: var(--muted); font-size: var(--fs-sub); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dbg-acts { display: flex; justify-content: flex-end; margin-top: 8px; }
 .section > .banner { margin-top: 8px; }
 `;

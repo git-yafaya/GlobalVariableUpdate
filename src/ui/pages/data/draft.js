@@ -123,12 +123,12 @@ export function collectErrors(node, value, segments = [], out = {}) {
   return out;
 }
 
-/** 成员名不合法时返回原因（与 core.js 的命名规则一致）。 */
-export function memberNameError(name, siblings) {
+/** 成员名不合法时返回原因（与 core.js 的命名规则一致）；noun 是重名提示里对这个名称的叫法。 */
+export function memberNameError(name, siblings, noun = '成员') {
   if (name === '') return '名称不能为空';
   if (/[.[\]]/.test(name)) return '名称不能包含 . [ ]';
   if (FORBIDDEN_NAMES.has(name)) return '名称不能使用保留字';
-  if (siblings.includes(name)) return '已有同名成员';
+  if (siblings.includes(name)) return `已有同名${noun}`;
   return null;
 }
 
@@ -146,6 +146,17 @@ export function parseNumber(text) {
 
 /** 越界取边界，与结算的宽容规则一致。 */
 export const clamp = (leaf, number) => (leaf.min === undefined ? number : Math.min(Math.max(number, leaf.min), leaf.max));
+
+/** 约束提示：数值范围、文字字数、列表项数，over 为已超出；没有约束时为 null。 */
+export function limitText(leaf, value) {
+  if ((leaf.type === 'int' || leaf.type === 'num') && leaf.min !== undefined) return { text: `${leaf.min}–${leaf.max}`, over: false };
+  if (leaf.type === 'str' && leaf.maxLength !== undefined) {
+    const count = [...value].length;
+    return { text: `${count}/${leaf.maxLength}`, over: count > leaf.maxLength };
+  }
+  if (leaf.type === 'str[]' && leaf.maxItems !== undefined) return { text: `${value.length}/${leaf.maxItems}`, over: value.length > leaf.maxItems };
+  return null;
+}
 
 /** 步进按钮每次的增减：整数为 1；有范围的数值取范围的百分之一左右（0..1 为 0.01），无范围为 1。 */
 function stepOf(leaf) {

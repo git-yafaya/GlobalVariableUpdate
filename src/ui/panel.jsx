@@ -1,6 +1,6 @@
-// 面板外壳：电脑端是“侧栏 + 主区”的控制台，手机端是顶部页签 + 卡片的纸页。负责页面切换、主题、确认框和关闭流程；各页内容在 pages/ 下。
+// 面板外壳：电脑端是“侧栏 + 主区”的控制台，手机端是全屏的“顶部工具条 + 卡片 + 底部页签”。负责页面切换、主题、确认框和关闭流程；各页内容在 pages/ 下。
 import { Fragment } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { logWarn } from '../debug-log.js';
 import { hostWindow, reducedMotion } from '../host.js';
 import { PanelContext, usePanel } from './context.js';
@@ -10,8 +10,9 @@ import { IconButton, Segmented, cx, useReadyAfterFirstPaint, useSlidingPill } fr
 import { DataPage, idNavItems } from './pages/data.jsx';
 import { DebugPage } from './pages/debug.jsx';
 import { PackagePage } from './pages/package.jsx';
+import { SchemaPage } from './pages/schema.jsx';
 import { SettingsPage } from './pages/settings.jsx';
-import { PREF_DEBUG, PREF_PAGE, PREF_THEME, readPref, resolveTheme, writePref } from './prefs.js';
+import { PREF_DEBUG, PREF_PAGE, PREF_SCHEMA, PREF_THEME, readPref, resolveTheme, writePref } from './prefs.js';
 
 export const PANEL_TITLE = 'GlobalVarUpdate';
 export const PANEL_CLOSE_MS = 200;
@@ -20,11 +21,13 @@ const PHONE_QUERY = '(max-width: 720px)';
 const PAGES = [
   { id: 'data', label: '变量', icon: 'db', Component: DataPage },
   { id: 'package', label: 'GVU 包', icon: 'box', Component: PackagePage },
-  // 设置里打开调试后才显示
+  // 设置里打开后才显示
+  // meta 标在侧栏项右侧：结构页供世界书作者使用，玩家不必打开
+  { id: 'schema', label: '结构', icon: 'braces', meta: '作者用', Component: SchemaPage },
   { id: 'debug', label: '调试', icon: 'bug', Component: DebugPage },
   { id: 'settings', label: '设置', icon: 'gear', Component: SettingsPage },
 ];
-const pagesFor = debug => PAGES.filter(page => debug || page.id !== 'debug');
+const pagesFor = ({ debug, schema }) => PAGES.filter(page => (page.id !== 'debug' || debug) && (page.id !== 'schema' || schema));
 const pageOf = (pages, id) => pages.find(page => page.id === id) ?? pages[0];
 
 function useMedia(query) {
@@ -40,12 +43,19 @@ function useMedia(query) {
 
 /**
  * 页面框架：页面用它摆放标题、操作和底栏，外壳按布局决定摆法。
- * @param {{crumb: string[], badge?: any, onBack?: () => void, backDisabled?: boolean, actions?: any, footer?: any, children: any}} props
- *   crumb 为层级标题，最后一项是当前位置；badge 紧跟在标题后（如“第 N 楼”）；onBack 在标题前放返回按钮
+ * @param {{crumb: string[], lead?: any, badge?: any, onBack?: () => void, backDisabled?: boolean, actions?: any, footer?: any, children: any}} props
+ *   crumb 为层级标题，最后一项是当前位置；badge 紧跟在标题后（如“第 N 楼”）；onBack 在标题前放返回按钮；
+ *   lead 只在手机端用，代替标题放在工具条最前（如 ID 下拉），电脑端的标题栏不用它
  */
-export function Page({ crumb, badge, onBack, backDisabled = false, actions, footer, children }) {
+export function Page({ crumb, lead, badge, onBack, backDisabled = false, actions, footer, children }) {
   const { layout, close } = usePanel();
   const title = crumb.at(-1);
+  const body = useRef(null);
+  const hasFooter = Boolean(footer);
+  // 底栏在第一次修改时出现，内容区随之变矮：正在输入的框被它挡住时滚到能看见
+  useLayoutEffect(() => {
+    if (hasFooter) body.current?.querySelector(':focus')?.scrollIntoView({ block: 'nearest' });
+  }, [hasFooter]);
   const back = onBack && <IconButton icon="chevLeft" label="返回" disabled={backDisabled} onClick={onBack} />;
   if (layout === 'desk') {
     return (
@@ -69,25 +79,29 @@ export function Page({ crumb, badge, onBack, backDisabled = false, actions, foot
           {actions}
           <IconButton icon="x" label="关闭" onClick={close} />
         </div>
-        <div class="body page-enter">{children}</div>
+        <div ref={body} class="body page-enter">
+          {children}
+        </div>
         {footer && <div class="foot">{footer}</div>}
       </>
     );
   }
   return (
     <>
-      <div class="body page-enter">
-        {(actions || back || badge || crumb.length > 1) && (
-          <div class="toolbar">
-            {back}
-            <span class="title">{crumb.length > 1 ? title : ''}</span>
-            {badge}
-            <span class="spacer" />
-            {actions}
-          </div>
-        )}
-        {children}
+      <div class={cx('toolbar page-enter', back && 'has-back')}>
+        <div class="toolbar-start">
+          {back}
+          {lead || <span class="title">{title}</span>}
+          {badge}
+        </div>
+        <div class="toolbar-end">
+          {actions}
+          <IconButton icon="x" label="关闭" onClick={close} />
+        </div>
       </div>
+      <div ref={body} class="body page-enter">
+          {children}
+        </div>
       {footer && <div class="foot">{footer}</div>}
     </>
   );
@@ -162,6 +176,7 @@ function SideNav({ pages, page, subNav, navigate }) {
             >
               <Icon name={item.icon} />
               {item.label}
+              {item.meta && <span class="meta">{item.meta}</span>}
             </button>
             {item.id === 'data' && ids.length > 0 && <IdNav items={ids} current={page === 'data' ? lastId : null} onPick={pickId} />}
           </Fragment>
@@ -234,7 +249,8 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
   const layout = useMedia(PHONE_QUERY) ? 'phone' : 'desk';
   const [open, setOpen] = useState(false);
   const [debug, setDebugState] = useState(() => readPref(PREF_DEBUG, false) === true);
-  const pages = pagesFor(debug);
+  const [schema, setSchemaState] = useState(() => readPref(PREF_SCHEMA, false) === true);
+  const pages = pagesFor({ debug, schema });
   const [route, setRoute] = useState(() => ({ page: pageOf(pages, initial.page ?? readPref(PREF_PAGE, 'data')).id, params: initial.params ?? {} }));
   const [subNav, setSubNav] = useState(null);
   const [dialog, setDialog] = useState(null);
@@ -311,18 +327,20 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
       setDebugState(on);
       writePref(PREF_DEBUG, on);
     },
+    schema,
+    setSchema: on => {
+      setSchemaState(on);
+      writePref(PREF_SCHEMA, on);
+    },
   };
 
   const { Component } = pageOf(pages, route.page);
   const content = <Component key={route.page} />;
   return (
     <PanelContext.Provider value={api}>
-      <div class="gvu" data-theme={theme}>
-        <div
-          class={cx('overlay', open && 'is-open', layout === 'phone' && 'is-phone')}
-          onMouseDown={event => event.target === event.currentTarget && close()}
-        >
-          <div class={cx('panel', layout === 'desk' ? 'is-desk' : 'is-phone')} role="dialog" aria-modal="true" aria-label={PANEL_TITLE} tabIndex={-1}>
+      <div class={cx('gvu', layout === 'phone' && 'is-phone')} data-theme={theme}>
+        <div class={cx('overlay', open && 'is-open')} onMouseDown={event => event.target === event.currentTarget && close()}>
+          <div class={cx('panel', layout === 'desk' && 'is-desk')} role="dialog" aria-modal="true" aria-label={PANEL_TITLE} tabIndex={-1}>
             {layout === 'desk' ? (
               <>
                 <SideNav pages={pages} page={route.page} subNav={subNav} navigate={navigate} />
@@ -330,9 +348,6 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
               </>
             ) : (
               <>
-                <div class="phone-head">
-                  <IconButton icon="x" label="关闭" onClick={close} />
-                </div>
                 {content}
                 <div class="phone-tabs">
                   <Segmented

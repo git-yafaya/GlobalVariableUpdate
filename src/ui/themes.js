@@ -39,7 +39,7 @@ export const THEMES = {
     err: '#ff9191',
   },
   olive: {
-    name: '橄榄盐与日光',
+    name: '橄榄盐与日光柠檬',
     scheme: 'light',
     bg: '#f8f6ee',
     sunken: '#efece0',
@@ -58,7 +58,7 @@ export const THEMES = {
     err: '#ab2d1d',
   },
   dawn: {
-    name: '柠檬暖橙晨曦',
+    name: '暖橙晨曦',
     scheme: 'light',
     bg: '#fff9ef',
     sunken: '#fbf0dc',

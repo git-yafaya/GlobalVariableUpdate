@@ -12,10 +12,12 @@ import {
   editPatch,
   matchEntryComment,
   parseStructureEntry,
+  readEscapedJson,
   renderData,
   sameData,
   settleBlocks,
   stripStatusPlaceholders,
+  structureChanges,
   withEditedPatch,
   withStatusPlaceholders,
 } from '../src/core.js';
@@ -248,6 +250,22 @@ test('标签不区分大小写，补丁可换用其他解析方式，规划段�
   assert.deepEqual(loose[0].operations, [{ op: 'replace' }]);
 });
 
+test('整段被转义的补丁还原后读取，正常写法不受影响', () => {
+  // 模型把补丁按 JSON 字符串转义后输出，字面的 \n 和 \" 在标签之间，外面不带引号（2026-12-05 玩家报告）
+  const escaped = String.raw`
+[\n  {\"op\": \"replace\", \"path\": \"/阶段\", \"value\": \"熟络\"},\n  {\"op\": \"add\", \"path\": \"/角色/小明\", \"value\": {\n    \"好感\": 9,\n    \"备注\": \"第一行\\n第二行\"\n  }}\n]
+`;
+  assert.deepEqual(readEscapedJson(escaped), [
+    { op: 'replace', path: '/阶段', value: '熟络' },
+    { op: 'add', path: '/角色/小明', value: { 好感: 9, 备注: '第一行\n第二行' } },
+  ]);
+  const blocks = extractBlocks(`<GlobalUpdateVariable_aaa><GVUJSONPatch>${escaped}</GVUJSONPatch></GlobalUpdateVariable_aaa>`, text => readEscapedJson(text));
+  assert.equal(blocks[0].operations.length, 2);
+  assert.equal(readEscapedJson('[{"op":"replace","path":"/x","value":1}]'), undefined, '没有 \\" 时不处理');
+  assert.equal(readEscapedJson('- op: replace\n  path: /x\n  value: "他说\\"好\\""'), undefined, 'YAML 中正常转义的引号不处理');
+  assert.equal(readEscapedJson(String.raw`[{\"op\": \"replace\",]`), undefined, '还原后仍不合法时不处理');
+});
+
 test('正文前面顺带提到开始标签时，只取真正的块', () => {
   const block = '<GlobalUpdateVariable_aaa><GVUJSONPatch>[{"op":"replace","path":"/x","value":1}]</GVUJSONPatch></GlobalUpdateVariable_aaa>';
   const blocks = extractBlocks(`规划：最后附上 \`<GlobalUpdateVariable_aaa>\`。\n正文很长。\n${block}`);
@@ -470,4 +488,26 @@ test('sameData 不计键的顺序；leafError 与结算的宽容规则一致', (
   assert.equal(leafError(leaf, 999), null, '越界取边界，不算错误');
   assert.equal(leafError(leaf, '12'), null);
   assert.equal(leafError(leaf, 1.5), '应为整数');
+});
+
+test('structureChanges 列出修改结构后已有数据会受影响的叶：删除、改写法、叶与枝互改，动态枝成员写作 *', () => {
+  const schemaOf = raw => {
+    const result = parseStructureEntry(JSON.stringify(raw), 'demo');
+    assert.equal(result.ok, true, result.error);
+    return result.decl.schema;
+  };
+  const before = schemaOf({ 体力: 'int 0..100', 名字: 'str', 角色: { '*': { 好感: 'int', 备注: 'str' } }, 地点: 'str', 队伍: { 甲: 'int', 乙: 'int' } });
+  const after = schemaOf({
+    体力: 'int 0..200',
+    名字: 'str',
+    角色: { '*': { 好感: 'num' } },
+    地点: { 名称: 'str' },
+    队伍: 'int',
+    新增: 'bool',
+  });
+  assert.deepEqual(structureChanges(before, after), ['/体力', '/角色/*/好感', '/角色/*/备注', '/地点', '/队伍/甲', '/队伍/乙']);
+  assert.deepEqual(structureChanges(before, before), []);
+  assert.deepEqual(structureChanges(schemaOf({ a: 'int' }), schemaOf({ a: 'int', b: 'str' })), [], '只新增叶不影响已有数据');
+  assert.deepEqual(structureChanges(schemaOf({ a: 'int' }), schemaOf({ '*': { a: 'int' } })), ['/a']);
+  assert.deepEqual(structureChanges(schemaOf({ a: 'str<=8', b: 'enum 甲 | 乙' }), schemaOf({ a: 'str ≤8', b: 'enum 甲|乙' })), [], '只是写法不同不算改动');
 });

@@ -81,10 +81,10 @@ export function useSlidingPill(containerRef, selector, deps) {
 
 /**
  * 分段控件：同级切换，选中背景滑过去。
- * @param {{options: {value: string, label: string, icon?: string, disabled?: boolean}[], value: string, onChange: (value: string) => void, label: string, size?: 'sm', tabs?: boolean}} props
- * tabs 为真时按页签（tablist）呈现，否则按单选组呈现。
+ * @param {{options: {value: string, label: string, icon?: string, disabled?: boolean}[], value: string, onChange: (value: string) => void, label: string, size?: 'sm', tabs?: boolean, iconOnly?: boolean}} props
+ * tabs 为真时按页签（tablist）呈现，否则按单选组呈现；iconOnly 为真时只显示图标，label 作为读屏名称和悬停提示。
  */
-export function Segmented({ options, value, onChange, label, size = '', tabs = false, class: className = '' }) {
+export function Segmented({ options, value, onChange, label, size = '', tabs = false, iconOnly = false, class: className = '' }) {
   const ref = useRef(null);
   const pill = useSlidingPill(ref, '[data-on="true"]', [value, options.map(option => option.label).join('\n')]);
   const ready = useReadyAfterFirstPaint(pill);
@@ -98,7 +98,7 @@ export function Segmented({ options, value, onChange, label, size = '', tabs = f
     hostWindow.requestAnimationFrame(() => ref.current?.querySelector('[data-on="true"]')?.focus());
   };
   return (
-    <div ref={ref} class={cx('seg', size && `is-${size}`, ready && 'is-ready', className)} role={tabs ? 'tablist' : 'radiogroup'} aria-label={label}>
+    <div ref={ref} class={cx('seg', size && `is-${size}`, iconOnly && 'is-icons', ready && 'is-ready', className)} role={tabs ? 'tablist' : 'radiogroup'} aria-label={label}>
       {pill?.on && <span class="seg-pill" style={{ width: `${pill.w}px`, transform: `translateX(${pill.x}px)` }} />}
       {options.map(option => {
         const on = option.value === value;
@@ -111,6 +111,8 @@ export function Segmented({ options, value, onChange, label, size = '', tabs = f
             aria-checked={tabs ? undefined : String(on)}
             data-on={String(on)}
             tabIndex={on ? 0 : -1}
+            aria-label={iconOnly ? option.label : undefined}
+            title={iconOnly ? option.label : undefined}
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
             onKeyDown={event => {
@@ -118,8 +120,8 @@ export function Segmented({ options, value, onChange, label, size = '', tabs = f
               else if (event.key === 'ArrowLeft') move(event, -1);
             }}
           >
-            {option.icon && <Icon name={option.icon} size={15} />}
-            {option.label}
+            {option.icon && <Icon name={option.icon} size={iconOnly ? 17 : 15} />}
+            {!iconOnly && option.label}
           </button>
         );
       })}
@@ -146,6 +148,25 @@ export function usePopover(open, insideRefs, close) {
       root.removeEventListener('pointerdown', onPointerDown, true);
     };
   }, [open]);
+}
+
+/**
+ * 弹出的列表在内容区里放不下、上方空间更大时改为向上展开：内容区会裁掉超出的部分，底栏也会盖住它。
+ * 不在内容区里（如工具条）时总是向下。
+ */
+function useOpensUp(open, anchor, pop) {
+  const [up, setUp] = useState(false);
+  useLayoutEffect(() => {
+    if (!open || !pop.current) {
+      setUp(false);
+      return;
+    }
+    const frame = anchor.current.closest('.body')?.getBoundingClientRect();
+    if (!frame) return;
+    const button = anchor.current.getBoundingClientRect();
+    setUp(pop.current.getBoundingClientRect().bottom > frame.bottom && button.top - frame.top > frame.bottom - button.bottom);
+  }, [open]);
+  return up;
 }
 
 /** 在列表里按方向键移动高亮项，回车选中。 */
@@ -176,6 +197,8 @@ export function Dropdown({ value, options, onChange, label, placeholder = '请�
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   const button = useRef(null);
+  const pop = useRef(null);
+  const up = useOpensUp(open, root, pop);
   const close = () => {
     setOpen(false);
     button.current?.focus();
@@ -212,7 +235,7 @@ export function Dropdown({ value, options, onChange, label, placeholder = '请�
         <Icon name="chev" size={15} />
       </button>
       {open && (
-        <div class={cx('pop', align === 'right' && 'is-right')} role="listbox" aria-label={label}>
+        <div ref={pop} class={cx('pop', align === 'right' && 'is-right', up && 'is-up')} role="listbox" aria-label={label}>
           {options.map((option, index) => (
             <button
               type="button"
@@ -234,16 +257,20 @@ export function Dropdown({ value, options, onChange, label, placeholder = '请�
 }
 
 /**
- * 操作菜单（⋯）：电脑端在按钮下方弹出，手机端从底部弹出。
- * @param {{label: string, icon?: string, title?: string, items: ({label: string, icon?: string, onSelect: () => void, danger?: boolean, disabled?: boolean, hint?: string} | '-')[]}} props
+ * 操作菜单（默认是 ⋯ 图标按钮）：电脑端和手机端工具条里的在按钮下方弹出，手机端内容区里的从底部弹出。text 给出时触发按钮改为带文字的小按钮。
+ * @param {{label: string, icon?: string, text?: string, title?: string, items: ({label: string, icon?: string, onSelect: () => void, danger?: boolean, disabled?: boolean, hint?: string} | '-')[]}} props
  */
-export function Menu({ label, icon = 'more', title, items, align = 'right' }) {
+export function Menu({ label, icon = 'more', text, title, items, align = 'right' }) {
   const panel = usePanel();
   const { layout } = panel;
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   const sheet = useRef(null);
   const button = useRef(null);
+  const pop = useRef(null);
+  // 手机端工具条在顶部：从按钮下方弹出，手指不用再移到屏幕底部
+  const sheetMode = layout === 'phone' && !root.current?.closest('.toolbar');
+  const up = useOpensUp(open && !sheetMode, root, pop);
   const close = () => {
     setOpen(false);
     button.current?.focus();
@@ -282,7 +309,7 @@ export function Menu({ label, icon = 'more', title, items, align = 'right' }) {
       <button
         ref={button}
         type="button"
-        class="icon-btn"
+        class={text ? 'btn is-ghost is-sm' : 'icon-btn'}
         aria-label={label}
         title={label}
         aria-haspopup="menu"
@@ -290,16 +317,17 @@ export function Menu({ label, icon = 'more', title, items, align = 'right' }) {
         onClick={() => setOpen(!open)}
         onKeyDown={event => open && keys.onKeyDown(event)}
       >
-        <Icon name={icon} />
+        <Icon name={icon} size={text ? 15 : undefined} />
+        {text}
       </button>
-      {open && layout === 'desk' && (
-        <div class={cx('pop', align === 'right' && 'is-right')} role="menu" aria-label={label} style={{ minWidth: '220px' }}>
+      {open && !sheetMode && (
+        <div ref={pop} class={cx('pop', align === 'right' && 'is-right', up && 'is-up')} role="menu" aria-label={label} style={{ minWidth: '220px' }}>
           {list}
         </div>
       )}
       {/* 底部菜单铺满整个面板，渲染到面板根上：留在按钮旁会被按钮所在的小容器框住 */}
       {open &&
-        layout === 'phone' &&
+        sheetMode &&
         createPortal(
           <div class="sheet-bg" onClick={event => event.target === event.currentTarget && close()}>
             <div ref={sheet} class="sheet" role="menu" aria-label={label}>

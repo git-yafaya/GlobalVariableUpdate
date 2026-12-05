@@ -9,7 +9,7 @@ const UNSAFE_FILE_CHARS = /[\\/:*?"<>|\u0000-\u001f]/g;
 const SAVE_CHECK_INTERVAL_MS = 500;
 const SAVE_CHECK_ATTEMPTS = 12;
 // SillyTavern 世界书编辑器的延时保存为 1 秒（constants.js debounce_timeout.relaxed），多等一些再核对
-const PENDING_SAVE_WAIT_MS = 1500;
+export const PENDING_SAVE_WAIT_MS = 1500;
 // /api/settings/get 中各 API 命名预设的内容与名称字段
 const PRESET_SETTING_KEYS = {
   openai: ['openai_settings', 'openai_setting_names'],
@@ -82,7 +82,7 @@ async function writeRegexes(location, scripts) {
   await host.writeExtensionField(index, 'regex_scripts', scripts);
 }
 
-async function postJson(url, body) {
+export async function postJson(url, body) {
   const response = await parentWindow.fetch(url, { method: 'POST', headers: st().getRequestHeaders(), body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`${url} 返回 ${response.status}`);
   return response.json();
@@ -120,7 +120,7 @@ export const loadRegexes = location => readSavedRegexes(location);
 function pageMatchesServer(location, server) {
   return location.类型 === '角色' || sameJson(readRegexes(location), server);
 }
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** 等到服务器上的正则与预期一致；全局设置是延时保存的，需要多读几次。 */
 async function waitForSavedRegexes(location, expected) {
@@ -261,17 +261,22 @@ const mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错�
 
 /**
  * 让页面使用服务器上的内容：更新 SillyTavern 的世界书缓存（它没有公开刷新接口，在主页面中加载同一个模块，
- * 得到的是页面正在使用的缓存实例），并重新载入正在编辑该书的编辑器，避免编辑器之后用旧内容把导入覆盖回去。
+ * 得到的是页面正在使用的缓存实例），并重新载入正在编辑该书的编辑器，避免编辑器之后用旧内容把写入覆盖回去。
  * @param {object | null} saved 已从服务器读回的内容；读不到时清掉缓存，下次从服务器读取
  */
+export async function refreshWorldbookCache(name, saved) {
+  const moduleUrl = new URL('scripts/world-info.js', parentDocument.baseURI).href;
+  const worldInfo = await new parentWindow.Function('url', 'return import(url)')(moduleUrl);
+  if (saved) {
+    if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
+  } else worldInfo.worldInfoCache?.delete(name);
+  st().reloadWorldInfoEditor?.(name);
+}
+
+/** 导入时刷新页面缓存；失败不影响已写入的内容，只在结果中提示。 */
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    const moduleUrl = new URL('scripts/world-info.js', parentDocument.baseURI).href;
-    const worldInfo = await new parentWindow.Function('url', 'return import(url)')(moduleUrl);
-    if (saved) {
-      if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
-    } else worldInfo.worldInfoCache?.delete(name);
-    st().reloadWorldInfoEditor?.(name);
+    await refreshWorldbookCache(name, saved);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
   }

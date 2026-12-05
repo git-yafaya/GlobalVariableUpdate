@@ -8,6 +8,7 @@ import {
   changesOf,
   collectErrors,
   createDraft,
+  limitText,
   memberNameError,
   parseSource,
   removeMember,
@@ -81,4 +82,12 @@ test('草稿：步进去掉浮点误差并取边界；源码按结构校验并�
   assert.deepEqual(parseSource(schema, '{"hp": 500}', JSON.parse), { ok: true, value: { hp: 100, 默契: 0, 组: {} } });
   assert.deepEqual(parseSource(schema, '{"组": {"甲": {"人": {"张": "x"}}}}', JSON.parse), { ok: false, error: '/组/甲/人/张：应为整数' });
   assert.match(parseSource(schema, '{', JSON.parse).error, /^无法解析：/);
+});
+
+test('草稿：约束提示按类型给出范围、字数或项数，超出时标记', () => {
+  assert.deepEqual(limitText({ type: 'int', min: 0, max: 100 }, 5), { text: '0–100', over: false });
+  assert.deepEqual(limitText({ type: 'str', maxLength: 3 }, '一二三四'), { text: '4/3', over: true });
+  assert.deepEqual(limitText({ type: 'str[]', maxItems: 2 }, ['a', 'b']), { text: '2/2', over: false });
+  assert.equal(limitText({ type: 'str' }, '甲'), null);
+  assert.equal(limitText({ type: 'enum', options: ['a'] }, 'a'), null);
 });

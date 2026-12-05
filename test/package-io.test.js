@@ -403,3 +403,130 @@ test('可打包的内容：世界书名单与各位置的正则，读取失败�
   assert.deepEqual(sources.sources, []);
   assert.match(sources.errors[0], /读取全局的正则失败/);
 });
+
+// ── 结构与初始变量条目的写回 ──
+
+const entryIo = await import('../src/entry-io.js');
+
+const gvuEntry = (uid, comment, content, extra = {}) => ({ uid, comment, content, key: ['k'], constant: false, disable: true, displayIndex: uid, ...extra });
+const gvuBook = (...entries) => ({ entries: Object.fromEntries(entries.map(entry => [entry.uid, entry])) });
+const target = { worldbook: '书', id: 'demo', structureUid: 0 };
+const okCheck = calls => (structureText, initTexts) => {
+  calls.push([structureText, initTexts]);
+  return { ok: true };
+};
+
+test('保存条目：改写结构和初始变量并写入服务器，复核收到改后的结构与按条目顺序排列的初始变量', async () => {
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'), gvuEntry(1, '[GInitVar_demo] 初始变量', '{"a":1}'), gvuEntry(2, '[GInitVar_other] 初始变量', '{}'));
+  const calls = [];
+  const edits = [
+    { uid: 0, kind: 'structure', baseline: '{"a":"int"}', content: '{"a":"num"}' },
+    { uid: 1, kind: 'init', baseline: '{"a":1}', content: '{"a":2.5}' },
+  ];
+  assert.deepEqual(await entryIo.saveEntries(target, edits, okCheck(calls)), { notice: null });
+  assert.deepEqual(calls, [['{"a":"num"}', ['{"a":2.5}']]]);
+  assert.equal(env.books['书'].entries[0].content, '{"a":"num"}');
+  assert.equal(env.books['书'].entries[1].content, '{"a":2.5}');
+  assert.equal(env.books['书'].entries[2].content, '{}');
+});
+
+test('保存条目：打开后内容被别处改过时抛 stale，服务器内容不变', async () => {
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"str"}'));
+  const before = structuredClone(env.books['书']);
+  const edits = [{ uid: 0, kind: 'structure', baseline: '{"a":"int"}', content: '{"a":"num"}' }];
+  await assert.rejects(entryIo.saveEntries(target, edits, okCheck([])), error => error.stale === true && /已在别处修改/.test(error.message));
+  assert.deepEqual(env.books['书'], before);
+});
+
+test('保存条目：标题被改成别的种类或 ID、条目被删除、结构条目不再是该 ID 时抛 stale', async () => {
+  const stale = error => error.stale === true && /删除或改了标题/.test(error.message);
+  const initEdit = [{ uid: 1, kind: 'init', baseline: '{}', content: '{"a":1}' }];
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'), gvuEntry(1, '[GInitVar_other] 初始变量', '{}'));
+  await assert.rejects(entryIo.saveEntries(target, initEdit, okCheck([])), stale);
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'), gvuEntry(1, '[GSchema_demo] 初始变量', '{}'));
+  await assert.rejects(entryIo.saveEntries(target, initEdit, okCheck([])), stale);
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'));
+  await assert.rejects(entryIo.saveEntries(target, initEdit, okCheck([])), stale);
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_renamed] 结构', '{"a":"int"}'), gvuEntry(1, '[GInitVar_demo] 初始变量', '{}'));
+  await assert.rejects(entryIo.saveEntries(target, initEdit, okCheck([])), stale);
+  assert.equal(env.books['书'].entries[1].content, '{}');
+});
+
+test('保存条目：复核不合格时抛普通错误并给出原因，不写入', async () => {
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'));
+  const before = structuredClone(env.books['书']);
+  const edits = [{ uid: 0, kind: 'structure', baseline: '{"a":"int"}', content: '{' }];
+  await assert.rejects(
+    entryIo.saveEntries(target, edits, () => ({ ok: false, error: '结构条目不是合法的 JSON' })),
+    error => error.stale === undefined && error.message === '结构条目不是合法的 JSON',
+  );
+  assert.deepEqual(env.books['书'], before);
+});
+
+test('保存条目：多条初始变量按 displayIndex 升序传给复核，缺省的排最后，相同时保持 uid 顺序', async () => {
+  env.books['书'] = gvuBook(
+    gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'),
+    gvuEntry(1, '[GInitVar_demo] 甲', 'one', { displayIndex: 5 }),
+    gvuEntry(2, '[GInitVar_demo] 乙', 'two', { displayIndex: 1 }),
+    gvuEntry(3, '[GInitVar_demo] 丙', 'three', { displayIndex: undefined }),
+    gvuEntry(4, '[GInitVar_demo] 丁', 'four', { displayIndex: 1 }),
+    gvuEntry(5, '[GInitVar_other] 无关', 'other'),
+  );
+  const calls = [];
+  await entryIo.saveEntries(target, [{ uid: 1, kind: 'init', baseline: 'one', content: 'ONE' }], okCheck(calls));
+  assert.deepEqual(calls, [['{"a":"int"}', ['two', 'four', 'ONE', 'three']]]);
+});
+
+test('新建初始变量条目：复制结构条目的字段，关闭，排在最后；已有初始变量条目时抛 stale', async () => {
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}', { constant: true, group: '组' }), gvuEntry(7, '普通条目', '正文', { displayIndex: 9 }));
+  assert.deepEqual(await entryIo.createInitEntry(target, '{"a":1}'), { notice: null });
+  assert.deepEqual(env.books['书'].entries[8], {
+    ...env.books['书'].entries[0],
+    uid: 8,
+    displayIndex: 10,
+    comment: '[GInitVar_demo] 初始变量',
+    content: '{"a":1}',
+    disable: true,
+  });
+  assert.equal(env.books['书'].entries[8].constant, true);
+  assert.equal(env.books['书'].entries[8].group, '组');
+  await assert.rejects(entryIo.createInitEntry(target, '{}'), error => error.stale === true && /已有初始变量条目/.test(error.message));
+  assert.equal(Object.keys(env.books['书'].entries).length, 3);
+});
+
+test('世界书已从服务器删除时，保存和新建都抛 stale', async () => {
+  const edits = [{ uid: 0, kind: 'structure', baseline: '{}', content: '{"a":"int"}' }];
+  await assert.rejects(entryIo.saveEntries(target, edits, okCheck([])), error => error.stale === true);
+  await assert.rejects(entryIo.createInitEntry(target, '{}'), error => error.stale === true);
+  assert.deepEqual(Object.keys(env.books), []);
+});
+
+test('写入后读回核对：页面缓存刷新失败只返回提示；写入被覆盖时抛未能确认', async () => {
+  const edits = [{ uid: 0, kind: 'structure', baseline: '{"a":"int"}', content: '{"a":"num"}' }];
+  env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'));
+  const getContext = SillyTavern.getContext;
+  SillyTavern.getContext = () => ({
+    ...getContext(),
+    reloadWorldInfoEditor: () => {
+      throw new Error('编辑器不可用');
+    },
+  });
+  try {
+    const { notice } = await entryIo.saveEntries(target, edits, okCheck([]));
+    assert.match(notice, /世界书“书”的页面缓存未能刷新，请刷新页面后再编辑它：编辑器不可用/);
+    assert.equal(env.books['书'].entries[0].content, '{"a":"num"}');
+  } finally {
+    SillyTavern.getContext = getContext;
+  }
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url, init) => (url === '/api/worldinfo/edit' ? reply({}) : realFetch(url, init));
+  try {
+    await assert.rejects(
+      entryIo.saveEntries(target, [{ ...edits[0], baseline: '{"a":"num"}', content: '{"a":"str"}' }], okCheck([])),
+      error => error.stale === undefined && /未能确认写入/.test(error.message),
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

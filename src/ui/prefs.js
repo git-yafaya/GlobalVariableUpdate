@@ -5,6 +5,7 @@ import { AUTO_THEME, THEMES, luminance } from './themes.js';
 export const PREF_THEME = 'gvu_theme';
 export const PREF_PAGE = 'gvu_page';
 export const PREF_DEBUG = 'gvu_debug';
+export const PREF_SCHEMA = 'gvu_schema_page';
 // 酒馆背景亮度低于此值时，“跟随酒馆”选深色主题
 const DARK_LUMINANCE = 0.3;
 

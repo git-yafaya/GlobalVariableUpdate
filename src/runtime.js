@@ -10,6 +10,7 @@ import {
   editPatch,
   matchEntryComment,
   parseStructureEntry,
+  readEscapedJson,
   registeredIdsOf,
   stripStatusPlaceholders,
   withStatusPlaceholders,
@@ -81,12 +82,15 @@ const readInitVar = text => (globalThis.YAML ?? hostWindow.YAML).parse(substitud
 
 /**
  * 与 MVU 相同：补丁先按 JSON 解析，失败后改用 YAML（可容忍末尾多余的逗号和单引号）；都失败时报 JSON 的错误，作者更容易看懂。
+ * 整段被按字符串转义的补丁在 YAML 之前还原读取，否则 YAML 会读成乱键（MVU 不处理，此时同样读不出）。
  * 数据页的源码视图也用它读取用户输入的数据。
  */
 export function readJsonOrYaml(text) {
   try {
     return JSON.parse(text);
   } catch (jsonError) {
+    const escaped = readEscapedJson(text);
+    if (escaped !== undefined) return escaped;
     try {
       return (globalThis.YAML ?? hostWindow.YAML).parse(text);
     } catch {
@@ -163,24 +167,31 @@ function activeWorldbookNames({ strict = false } = {}) {
     // 群聊或未选择角色时没有角色世界书
     console.debug('[GVU] 无法读取角色世界书', error);
   }
-  const chat = getChatWorldbookName('current');
+  // 未打开聊天时酒馆助手读取聊天世界书会抛错（结构页在角色列表中也会扫描）
+  const chat = currentChatKey() ? getChatWorldbookName('current') : null;
   if (chat) names.push(chat);
   return [...new Set(names)];
 }
 
+/** 编辑页需要的条目信息：酒馆助手的条目把标题叫 name。 */
+const entryInfo = entry => ({ uid: entry.uid, comment: entry.name, content: entry.content });
+
 /**
  * 扫描当前生效的世界书，收集 GVU 声明；同一 ID 只加载先出现的一本。
- * @returns {Promise<{decls: Map<string, object>, mentioned: Set<string>, problems: string[], failed: string[], seq: number}>}
- * mentioned 是生效世界书中出现过结构条目的全部 ID（含未通过校验的），failed 是读取失败的世界书
+ * @returns {Promise<{decls: Map<string, object>, mentioned: Set<string>, problems: string[], failed: string[], seq: number, declared: object[]}>}
+ * mentioned 是生效世界书中出现过结构条目的全部 ID（含未通过校验的），failed 是读取失败的世界书；
+ * declared 按读到的顺序列出每个结构条目、同书同 ID 的初始变量条目，以及未加载的原因（error 或 shadowedBy）
  */
-async function scanWorldbooks() {
+async function scanWorldbooks({ quiet = false } = {}) {
   // shortcut: 每次生成都重新读取世界书，聊天很长或世界书很多时再按 WORLDINFO_UPDATED 做缓存
-  const seq = ++state.scanSeq;
+  // quiet 不递增序号：结构页的读取不能让正在进行的重演、重新读取初始变量等操作作废；期间有别的扫描时不写回结果
+  const seq = quiet ? state.scanSeq : ++state.scanSeq;
   const chatKey = currentChatKey();
   const decls = new Map();
   const mentioned = new Set();
   const problems = [];
   const failed = [];
+  const declared = [];
   for (const name of activeWorldbookNames()) {
     let entries;
     try {
@@ -194,19 +205,24 @@ async function scanWorldbooks() {
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
       // 与 MVU 相同：同一 ID 的多条初始变量按条目顺序合并
-      if (matched?.kind === 'init') inits.set(matched.id, [...(inits.get(matched.id) ?? []), entry.content]);
+      if (matched?.kind === 'init') inits.set(matched.id, [...(inits.get(matched.id) ?? []), entry]);
     }
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
       if (matched?.kind !== 'structure') continue;
       mentioned.add(matched.id);
-      const result = parseStructureEntry(entry.content, matched.id, inits.get(matched.id) ?? null, readInitVar);
+      const initEntries = inits.get(matched.id) ?? [];
+      const item = { id: matched.id, worldbook: name, structure: entryInfo(entry), inits: initEntries.map(entryInfo), error: null, shadowedBy: null };
+      declared.push(item);
+      const result = parseStructureEntry(entry.content, matched.id, initEntries.length > 0 ? initEntries.map(init => init.content) : null, readInitVar);
       if (!result.ok) {
+        item.error = result.error;
         problems.push(`世界书“${name}”的 ${entry.name} 未加载：${result.error}`);
         continue;
       }
       const existing = decls.get(result.decl.id);
       if (existing) {
+        item.shadowedBy = existing.worldbook;
         problems.push(`ID ${result.decl.id} 同时由“${existing.worldbook}”和“${name}”声明，只加载前者`);
         continue;
       }
@@ -218,7 +234,7 @@ async function scanWorldbooks() {
     state.decls = decls;
     state.declsChat = chatKey;
   }
-  return { decls, mentioned, problems, failed, seq };
+  return { decls, mentioned, problems, failed, seq, declared };
 }
 
 /** 聊天中最后一个楼层号；空聊天为 -1。不用酒馆助手的末楼函数：它会跳过正在生成的候选。 */
@@ -985,6 +1001,19 @@ export function readDebugInfo() {
     return { chat: true, ready, floor, ids, problems: [...state.reported], blocks };
   });
 }
+
+/**
+ * 结构页的内容：重新扫描生效的世界书（顺带更新本聊天生效的声明），列出每个结构条目及同书同 ID 的初始变量条目。
+ * @returns {Promise<{items: object[], failed: string[]}>} items 见 scanWorldbooks 的 declared
+ */
+export async function readSchemaPage() {
+  const { declared, failed } = await scanWorldbooks({ quiet: true });
+  return { items: declared, failed };
+}
+
+/** 按扫描世界书时的方式校验结构与初始变量：初始变量先展开宏，多条按顺序合并。 */
+export const checkDeclaration = (id, structureText, initTexts) =>
+  parseStructureEntry(structureText, id, initTexts.length > 0 ? initTexts : null, readInitVar);
 
 /** 该楼是否正在酒馆的编辑框里编辑：编辑框“完成”时会用框内旧文本整条覆盖正文（SillyTavern 8172dcd public/script.js:8212 建立 #curEditTextarea）。 */
 const isEditingFloor = floor => $(`#chat .mes[mesid="${floor}"] #curEditTextarea`).length > 0;

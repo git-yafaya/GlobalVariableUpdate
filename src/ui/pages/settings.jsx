@@ -73,11 +73,14 @@ function ScriptButtons() {
   );
 }
 
-/** 打开后，侧栏和页签在“GVU 包”之后多一个“调试”页。 */
-function DebugSwitch() {
-  const { debug, setDebug } = usePanel();
+/** 打开后，侧栏和页签在“GVU 包”之后多出“结构”页或“调试”页。 */
+function AuthorTools() {
+  const { schema, setSchema, debug, setDebug } = usePanel();
   return (
     <Group>
+      <Row label="显示结构页" hint="供世界书作者编辑结构和初始变量，玩家无须打开">
+        <Switch label="显示结构页" checked={schema} onChange={setSchema} />
+      </Row>
       <Row label="显示调试页">
         <Switch label="显示调试页" checked={debug} onChange={setDebug} />
       </Row>
@@ -109,8 +112,8 @@ export function SettingsPage() {
       <Section title="输入框上方的按钮">
         <ScriptButtons />
       </Section>
-      <Section title="调试">
-        <DebugSwitch />
+      <Section title="作者工具">
+        <AuthorTools />
       </Section>
       <Section title="关于">
         <Group>

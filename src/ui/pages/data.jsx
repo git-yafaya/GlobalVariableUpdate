@@ -1,5 +1,5 @@
 // 数据页：查看当前聊天各 ID 的数据，修改最新一楼（改写该楼正文中更新块的补丁再重算），以及对标 MVU 的维护操作。
-// 电脑端：侧栏列出各 ID，底栏列出修改差异；手机端：顶部 ID 下拉，卡片，底栏全宽保存。
+// 电脑端：侧栏列出各 ID，底栏列出修改差异；手机端：工具条里 ID 下拉、图标分段的视图切换和维护菜单，卡片，底栏全宽保存。
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { logWarn } from '../../debug-log.js';
 import { hostWindow, notifier } from '../../host.js';
@@ -17,9 +17,9 @@ import { ViewTree } from './data/tree.jsx';
 const GENERATING_POLL_MS = 1000;
 const GENERATING_NOTICE = '正在生成，结束后可修改';
 const MODES = [
-  { value: 'view', label: '查看' },
-  { value: 'edit', label: '编辑' },
-  { value: 'source', label: '源码' },
+  { value: 'view', label: '查看', icon: 'eye' },
+  { value: 'edit', label: '编辑', icon: 'edit' },
+  { value: 'source', label: '源码', icon: 'braces' },
 ];
 const OP_SIGNS = { add: ['+', 'is-add'], remove: ['−', 'is-del'], replace: ['~', 'is-mod'], move: ['→', 'is-mod'] };
 
@@ -68,15 +68,15 @@ function DiffList({ changes }) {
   );
 }
 
-/** 源码视图：编辑该 ID 的完整数据，JSON 或 YAML，错误显示路径和原因。 */
-function SourceEditor({ text, onInput, error, disabled }) {
+/** 源码编辑区：错误显示在上方；label 为读屏名称。数据页用它编辑完整数据（JSON 或 YAML），结构页用它编辑条目内容。 */
+export function SourceEditor({ text, onInput, error, disabled, label = '数据源码' }) {
   return (
     <div class="data-source">
       {error && <Banner kind="err">{error}</Banner>}
       <textarea
         class={cx('textarea', error && 'is-invalid')}
         spellcheck={false}
-        aria-label="数据源码"
+        aria-label={label}
         value={text}
         disabled={disabled}
         onInput={event => onInput(event.currentTarget.value)}
@@ -250,13 +250,16 @@ export function DataPage() {
       : []),
   ];
   const menu = <Menu label="维护" title="维护" items={menuItems} />;
-  const floorBadge = page && page.floor >= 0 && <Badge>第 {page.floor} 楼</Badge>;
+  const phone = layout === 'phone';
+  const floorBadge = page && page.floor >= 0 && <Badge>{phone ? `${page.floor} 楼` : `第 ${page.floor} 楼`}</Badge>;
   const modeSwitch = item && (
     <Segmented
-      size={layout === 'desk' ? 'sm' : ''}
+      size={phone ? '' : 'sm'}
+      iconOnly={phone}
       class="data-modes"
       label="视图"
-      options={MODES.map(option => ({ ...option, disabled: option.value !== 'view' && !editable }))}
+      // 电脑端只用文字，手机端只用图标
+      options={MODES.map(option => ({ ...option, icon: phone ? option.icon : undefined, disabled: option.value !== 'view' && !editable }))}
       value={currentMode}
       onChange={changeMode}
     />
@@ -321,36 +324,27 @@ export function DataPage() {
   return (
     <Page
       crumb={crumb}
-      badge={layout === 'desk' && floorBadge}
-      actions={
-        layout === 'desk' && (
-          <>
-            {modeSwitch}
-            {menu}
-          </>
+      lead={
+        phone &&
+        item && (
+          <Dropdown
+            class="data-id"
+            label="ID"
+            value={item.id}
+            options={items.map(entry => ({ value: entry.id, label: entry.id, hint: entry.mounted ? undefined : '未挂载' }))}
+            onChange={select}
+          />
         )
+      }
+      badge={!phone && floorBadge}
+      actions={
+        <>
+          {modeSwitch}
+          {menu}
+        </>
       }
       footer={footer}
     >
-      {layout === 'phone' && (
-        <>
-          <div class="data-toolbar">
-            {item && (
-              <Dropdown
-                class="data-id"
-                label="ID"
-                value={item.id}
-                options={items.map(entry => ({ value: entry.id, label: entry.id, hint: entry.mounted ? undefined : '未挂载' }))}
-                onChange={select}
-              />
-            )}
-            {floorBadge}
-            <span class="spacer" />
-            {menu}
-          </div>
-          {modeSwitch}
-        </>
-      )}
       {page.unsaved.length > 0 && (
         <Banner kind="warn" actions={<Button size="sm" icon="refresh" disabled={busy} onClick={run(retryClear)}>重新保存</Button>}>
           已清除 {page.unsaved.join('、')}，但聊天未能保存。
@@ -366,6 +360,8 @@ export function DataPage() {
       {item && generating && currentMode !== 'view' && <Banner kind="info">{GENERATING_NOTICE}</Banner>}
       {item && (
         <div class="data-content">
+          {/* 手机端工具条放不下楼号，放在内容第一行的右侧 */}
+          {phone && floorBadge && <span class="data-floor">{floorBadge}</span>}
           {currentMode === 'view' &&
             (item.data === null ? <Empty title="没有数据" /> : <ViewTree key={item.id} id={item.id} value={item.data} schema={item.schema} />)}
           {currentMode === 'edit' && (

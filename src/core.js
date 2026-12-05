@@ -74,7 +74,8 @@ const LEAF_PARSERS = [
   [/^enum\s+(.+)$/, m => ({ type: 'enum', options: m[1].split('|').map(option => option.trim()) })],
 ];
 
-function parseLeaf(source, path) {
+/** 叶的类型字符串 → 叶节点；写法不认识或约束不合法时抛出。 */
+export function parseLeaf(source, path = '') {
   const text = source.trim();
   for (const [pattern, build] of LEAF_PARSERS) {
     const match = text.match(pattern);
@@ -87,6 +88,28 @@ function parseLeaf(source, path) {
     return leaf;
   }
   throw new Error(`${path || '/'}：无法识别的类型“${text}”`);
+}
+
+/**
+ * 叶写回类型字符串（parseLeaf 的逆）：约束写成规范形式，如 int 0..100、str ≤8、enum 甲|乙。
+ * @param {{type: string, min?: number, max?: number, maxLength?: number, maxItems?: number, options?: string[]}} leaf
+ */
+export function formatLeaf(leaf) {
+  const range = leaf.min === undefined ? '' : ` ${leaf.min}..${leaf.max}`;
+  switch (leaf.type) {
+    case 'int':
+    case 'num':
+      return `${leaf.type}${range}`;
+    case 'str':
+      return leaf.maxLength === undefined ? 'str' : `str ≤${leaf.maxLength}`;
+    case 'bool':
+      return 'bool';
+    case 'str[]':
+      return leaf.maxItems === undefined ? 'str[]' : `str[] ≤${leaf.maxItems}`;
+    case 'enum':
+      return `enum ${leaf.options.join('|')}`;
+  }
+  throw new Error(`未知的叶类型：${leaf.type}`);
 }
 
 function parseNode(raw, path) {
@@ -253,6 +276,25 @@ export function conformData(node, value, defaults) {
 export function parseStructureEntry(text, id, initText = null, readInit = JSON.parse) {
   const idProblem = checkId(id);
   if (idProblem) return { ok: false, error: idProblem };
+  const parsed = parseStructureText(text);
+  if (!parsed.ok) return parsed;
+  const { schema } = parsed;
+  let initial;
+  try {
+    initial = parseInitVar(schema, initText, readInit);
+  } catch (error) {
+    // 嵌套极深的结构在补齐默认值时可能超出调用栈，按条目错误报告，不连累其他世界书
+    return { ok: false, error: `结构有误：${error.message}` };
+  }
+  if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
+  return { ok: true, decl: { id, schema, defaultData: initial.value } };
+}
+
+/**
+ * 只解析结构条目的文字（可包在代码块中），不涉及 ID 和初始变量。结构页的可视编辑用它读取结构。
+ * @returns {{ok: true, schema: object} | {ok: false, error: string}}
+ */
+export function parseStructureText(text) {
   let raw;
   try {
     raw = JSON.parse(stripCodeFence(String(text)));
@@ -264,21 +306,30 @@ export function parseStructureEntry(text, id, initText = null, readInit = JSON.p
   if (Object.hasOwn(raw, 'gvu') && Object.hasOwn(raw, '结构')) {
     return { ok: false, error: '结构条目只写结构本身：去掉外层的 gvu、id、分析，把“结构”中的内容直接作为条目内容' };
   }
-  let schema;
   try {
-    schema = parseNode(raw, '');
+    return { ok: true, schema: parseNode(raw, '') };
   } catch (error) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
-  let initial;
-  try {
-    initial = parseInitVar(schema, initText, readInit);
-  } catch (error) {
-    // 嵌套极深的结构在补齐默认值时可能超出调用栈，按条目错误报告，不连累其他世界书
-    return { ok: false, error: `结构有误：${error.message}` };
-  }
-  if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
-  return { ok: true, decl: { id, schema, defaultData: initial.value } };
+}
+
+/** 收集结构中每个叶的路径与规范写法（str<=8 与 str ≤8 视为相同）；动态枝的成员写作 *，根叶写作 /。 */
+function leafSources(node, path = '', found = new Map()) {
+  if (node.kind === 'leaf') found.set(path || '/', formatLeaf(node));
+  else if (node.kind === 'dynamic') leafSources(node.item, `${path}/*`, found);
+  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path}/${key}`, found);
+  return found;
+}
+
+/**
+ * 修改结构后，已有数据会受影响的叶路径：被删除的叶，以及类型或约束变了的叶（叶与枝互相改写时，原来的叶也算删除）。
+ * @param {object} before 修改前的结构（parseStructureEntry 结果中的 decl.schema）
+ * @param {object} after 修改后的结构
+ * @returns {string[]}
+ */
+export function structureChanges(before, after) {
+  const next = leafSources(after);
+  return [...leafSources(before)].filter(([path, source]) => next.get(path) !== source).map(([path]) => path);
 }
 
 /** 深合并两份初始变量：对象逐键合并，其余（含数组）由后者取代。 */
@@ -474,10 +525,27 @@ export function withStatusPlaceholders(text, ids) {
   return ids.length === 0 ? body : `${body}\n\n${ids.map(statusPlaceholder).join('\n')}`;
 }
 
-function stripCodeFence(text) {
+/** 去掉包在外层的代码块标记，并去掉首尾空白。 */
+export function stripCodeFence(text) {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n?```$/);
   return fenced ? fenced[1] : trimmed;
+}
+
+/**
+ * 读取被整段转义的 JSON：有的模型把补丁按 JSON 字符串转义后输出（换行写成 \n、引号写成 \"，外面不带引号），
+ * 此时 JSON 和 YAML 都读不对（YAML 会读成一堆带反斜杠的键）。先按字符串内容还原一次，再按 JSON 读取。
+ * 不是这种写法时返回 undefined：文本中没有 \"，或还原后不是合法 JSON（如 YAML 里正常转义的引号）。
+ */
+export function readEscapedJson(text) {
+  if (!text.includes('\\"')) return undefined;
+  // 真实的换行、制表符在 JSON 字符串中不合法，转成转义写法，还原后仍是空白
+  const body = text.trim().replace(/[\u0000-\u001f]/g, char => JSON.stringify(char).slice(1, -1));
+  try {
+    return JSON.parse(JSON.parse(`"${body}"`));
+  } catch {
+    return undefined;
+  }
 }
 
 const NESTED_ERROR = '更新块嵌套或交叉，已忽略';

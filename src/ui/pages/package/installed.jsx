@@ -70,7 +70,7 @@ function PackageCard({ card, onRemove }) {
 
 /** @param {{onImport: () => void, onCreate: () => void}} props */
 export function InstalledView({ onImport, onCreate }) {
-  const { confirm } = usePanel();
+  const { confirm, layout } = usePanel();
   const [cards, setCards] = useState(null);
   const [failure, setFailure] = useState(null);
 
@@ -92,20 +92,39 @@ export function InstalledView({ onImport, onCreate }) {
     setCards(list => list.filter(card => card.name !== name));
   });
 
-  const actions = (
+  const createButton = (
+    <Button icon="plus" onClick={onCreate}>
+      新建包
+    </Button>
+  );
+  const importButton = (
+    <Button kind="primary" icon="in" onClick={onImport}>
+      导入
+    </Button>
+  );
+  // 手机端没有包时，两个操作放进空状态，工具条里不再重复
+  const emptyOnPhone = layout === 'phone' && cards?.length === 0;
+  const actions = emptyOnPhone ? null : (
     <>
-      <Button icon="plus" onClick={onCreate}>
-        新建包
-      </Button>
-      <Button kind="primary" icon="in" onClick={onImport}>
-        导入
-      </Button>
+      {createButton}
+      {importButton}
     </>
   );
   let content;
   if (failure) content = <Banner kind="err">导入记录读取失败：{failure}</Banner>;
   else if (!cards) content = <Skeleton />;
-  else if (cards.length === 0) content = <Empty icon="box" title="尚未导入 GVU 包" />;
+  else if (cards.length === 0) {
+    content = (
+      <Empty icon="box" title="尚未导入 GVU 包">
+        {emptyOnPhone && (
+          <>
+            {importButton}
+            {createButton}
+          </>
+        )}
+      </Empty>
+    );
+  }
   else content = cards.map(card => <PackageCard key={card.name} card={card} onRemove={() => remove(card.name)} />);
   return (
     <Page crumb={['GVU 包']} actions={actions}>

@@ -20,6 +20,8 @@ import { useContext } from 'preact/hooks';
  * @property {(pref: string) => void} setThemePref
  * @property {boolean} debug 是否显示调试页
  * @property {(on: boolean) => void} setDebug
+ * @property {boolean} schema 是否显示结构页
+ * @property {(on: boolean) => void} setSchema
  */
 
 export const PanelContext = createContext(/** @type {PanelApi | null} */ (null));

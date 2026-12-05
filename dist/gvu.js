@@ -762,7 +762,7 @@ var LEAF_PARSERS = [
   [/^str\[\](?:\s*(?:≤|<=)\s*(\d+))?$/, (m3) => ({ type: "str[]", maxItems: toNumber(m3[1]) })],
   [/^enum\s+(.+)$/, (m3) => ({ type: "enum", options: m3[1].split("|").map((option) => option.trim()) })]
 ];
-function parseLeaf(source, path) {
+function parseLeaf(source, path = "") {
   const text = source.trim();
   for (const [pattern, build] of LEAF_PARSERS) {
     const match = text.match(pattern);
@@ -775,6 +775,23 @@ function parseLeaf(source, path) {
     return leaf;
   }
   throw new Error(`${path || "/"}：无法识别的类型“${text}”`);
+}
+function formatLeaf(leaf) {
+  const range = leaf.min === void 0 ? "" : ` ${leaf.min}..${leaf.max}`;
+  switch (leaf.type) {
+    case "int":
+    case "num":
+      return `${leaf.type}${range}`;
+    case "str":
+      return leaf.maxLength === void 0 ? "str" : `str ≤${leaf.maxLength}`;
+    case "bool":
+      return "bool";
+    case "str[]":
+      return leaf.maxItems === void 0 ? "str[]" : `str[] ≤${leaf.maxItems}`;
+    case "enum":
+      return `enum ${leaf.options.join("|")}`;
+  }
+  throw new Error(`未知的叶类型：${leaf.type}`);
 }
 function parseNode(raw, path) {
   if (typeof raw === "string") return parseLeaf(raw, path);
@@ -904,9 +921,22 @@ function conformData(node, value, defaults) {
     })
   );
 }
-function parseStructureEntry(text, id, initText = null, readInit = JSON.parse) {
+function parseStructureEntry(text, id, initText2 = null, readInit = JSON.parse) {
   const idProblem = checkId(id);
   if (idProblem) return { ok: false, error: idProblem };
+  const parsed = parseStructureText(text);
+  if (!parsed.ok) return parsed;
+  const { schema } = parsed;
+  let initial;
+  try {
+    initial = parseInitVar(schema, initText2, readInit);
+  } catch (error) {
+    return { ok: false, error: `结构有误：${error.message}` };
+  }
+  if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
+  return { ok: true, decl: { id, schema, defaultData: initial.value } };
+}
+function parseStructureText(text) {
   let raw;
   try {
     raw = JSON.parse(stripCodeFence(String(text)));
@@ -917,20 +947,21 @@ function parseStructureEntry(text, id, initText = null, readInit = JSON.parse) {
   if (Object.hasOwn(raw, "gvu") && Object.hasOwn(raw, "结构")) {
     return { ok: false, error: "结构条目只写结构本身：去掉外层的 gvu、id、分析，把“结构”中的内容直接作为条目内容" };
   }
-  let schema;
   try {
-    schema = parseNode(raw, "");
+    return { ok: true, schema: parseNode(raw, "") };
   } catch (error) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
-  let initial;
-  try {
-    initial = parseInitVar(schema, initText, readInit);
-  } catch (error) {
-    return { ok: false, error: `结构有误：${error.message}` };
-  }
-  if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
-  return { ok: true, decl: { id, schema, defaultData: initial.value } };
+}
+function leafSources(node, path = "", found = /* @__PURE__ */ new Map()) {
+  if (node.kind === "leaf") found.set(path || "/", formatLeaf(node));
+  else if (node.kind === "dynamic") leafSources(node.item, `${path}/*`, found);
+  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path}/${key}`, found);
+  return found;
+}
+function structureChanges(before, after) {
+  const next = leafSources(after);
+  return [...leafSources(before)].filter(([path, source]) => next.get(path) !== source).map(([path]) => path);
 }
 function mergeData(base, extra) {
   if (!isPlainObject(base) || !isPlainObject(extra)) return extra;
@@ -1097,6 +1128,15 @@ function stripCodeFence(text) {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n?```$/);
   return fenced ? fenced[1] : trimmed;
+}
+function readEscapedJson(text) {
+  if (!text.includes('\\"')) return void 0;
+  const body = text.trim().replace(/[\u0000-\u001f]/g, (char) => JSON.stringify(char).slice(1, -1));
+  try {
+    return JSON.parse(JSON.parse(`"${body}"`));
+  } catch {
+    return void 0;
+  }
 }
 var NESTED_ERROR = "更新块嵌套或交叉，已忽略";
 var OPEN_ANALYSIS_ERROR = "<analysis> 未闭合，已忽略";
@@ -1403,6 +1443,8 @@ function readJsonOrYaml(text) {
   try {
     return JSON.parse(text);
   } catch (jsonError) {
+    const escaped = readEscapedJson(text);
+    if (escaped !== void 0) return escaped;
     try {
       return (globalThis.YAML ?? hostWindow.YAML).parse(text);
     } catch {
@@ -1460,17 +1502,19 @@ function activeWorldbookNames({ strict = false } = {}) {
     if (strict && !tavernContext().groupId) throw new Error(`无法读取角色绑定的世界书：${error.message}`);
     console.debug("[GVU] 无法读取角色世界书", error);
   }
-  const chat = getChatWorldbookName("current");
+  const chat = currentChatKey() ? getChatWorldbookName("current") : null;
   if (chat) names.push(chat);
   return [...new Set(names)];
 }
-async function scanWorldbooks() {
-  const seq = ++state.scanSeq;
+var entryInfo = (entry) => ({ uid: entry.uid, comment: entry.name, content: entry.content });
+async function scanWorldbooks({ quiet = false } = {}) {
+  const seq = quiet ? state.scanSeq : ++state.scanSeq;
   const chatKey = currentChatKey();
   const decls = /* @__PURE__ */ new Map();
   const mentioned = /* @__PURE__ */ new Set();
   const problems = [];
   const failed = [];
+  const declared = [];
   for (const name of activeWorldbookNames()) {
     let entries2;
     try {
@@ -1483,19 +1527,24 @@ async function scanWorldbooks() {
     const inits = /* @__PURE__ */ new Map();
     for (const entry of entries2) {
       const matched = matchEntryComment(entry.name);
-      if (matched?.kind === "init") inits.set(matched.id, [...inits.get(matched.id) ?? [], entry.content]);
+      if (matched?.kind === "init") inits.set(matched.id, [...inits.get(matched.id) ?? [], entry]);
     }
     for (const entry of entries2) {
       const matched = matchEntryComment(entry.name);
       if (matched?.kind !== "structure") continue;
       mentioned.add(matched.id);
-      const result = parseStructureEntry(entry.content, matched.id, inits.get(matched.id) ?? null, readInitVar);
+      const initEntries = inits.get(matched.id) ?? [];
+      const item = { id: matched.id, worldbook: name, structure: entryInfo(entry), inits: initEntries.map(entryInfo), error: null, shadowedBy: null };
+      declared.push(item);
+      const result = parseStructureEntry(entry.content, matched.id, initEntries.length > 0 ? initEntries.map((init) => init.content) : null, readInitVar);
       if (!result.ok) {
+        item.error = result.error;
         problems.push(`世界书“${name}”的 ${entry.name} 未加载：${result.error}`);
         continue;
       }
       const existing = decls.get(result.decl.id);
       if (existing) {
+        item.shadowedBy = existing.worldbook;
         problems.push(`ID ${result.decl.id} 同时由“${existing.worldbook}”和“${name}”声明，只加载前者`);
         continue;
       }
@@ -1507,7 +1556,7 @@ async function scanWorldbooks() {
     state.decls = decls;
     state.declsChat = chatKey;
   }
-  return { decls, mentioned, problems, failed, seq };
+  return { decls, mentioned, problems, failed, seq, declared };
 }
 function lastMessageId() {
   return tavernContext().chat.length - 1;
@@ -2079,6 +2128,11 @@ function readDebugInfo() {
     return { chat: true, ready, floor, ids, problems: [...state.reported], blocks };
   });
 }
+async function readSchemaPage() {
+  const { declared, failed } = await scanWorldbooks({ quiet: true });
+  return { items: declared, failed };
+}
+var checkDeclaration = (id, structureText2, initTexts) => parseStructureEntry(structureText2, id, initTexts.length > 0 ? initTexts : null, readInitVar);
 var isEditingFloor = (floor) => $(`#chat .mes[mesid="${floor}"] #curEditTextarea`).length > 0;
 function prepareManualWrite(id, snapshot) {
   assertIdle();
@@ -2849,7 +2903,7 @@ function useSlidingPill(containerRef, selector, deps) {
   }, deps);
   return pill;
 }
-function Segmented({ options, value, onChange, label, size = "", tabs = false, class: className = "" }) {
+function Segmented({ options, value, onChange, label, size = "", tabs = false, iconOnly = false, class: className = "" }) {
   const ref = T2(null);
   const pill = useSlidingPill(ref, '[data-on="true"]', [value, options.map((option) => option.label).join("\n")]);
   const ready = useReadyAfterFirstPaint(pill);
@@ -2862,7 +2916,7 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, c
     onChange(next.value);
     hostWindow2.requestAnimationFrame(() => ref.current?.querySelector('[data-on="true"]')?.focus());
   };
-  return /* @__PURE__ */ a3("div", { ref, class: cx("seg", size && `is-${size}`, ready && "is-ready", className), role: tabs ? "tablist" : "radiogroup", "aria-label": label, children: [
+  return /* @__PURE__ */ a3("div", { ref, class: cx("seg", size && `is-${size}`, iconOnly && "is-icons", ready && "is-ready", className), role: tabs ? "tablist" : "radiogroup", "aria-label": label, children: [
     pill?.on && /* @__PURE__ */ a3("span", { class: "seg-pill", style: { width: `${pill.w}px`, transform: `translateX(${pill.x}px)` } }),
     options.map((option) => {
       const on = option.value === value;
@@ -2875,6 +2929,8 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, c
           "aria-checked": tabs ? void 0 : String(on),
           "data-on": String(on),
           tabIndex: on ? 0 : -1,
+          "aria-label": iconOnly ? option.label : void 0,
+          title: iconOnly ? option.label : void 0,
           disabled: option.disabled,
           onClick: () => onChange(option.value),
           onKeyDown: (event) => {
@@ -2882,8 +2938,8 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, c
             else if (event.key === "ArrowLeft") move(event, -1);
           },
           children: [
-            option.icon && /* @__PURE__ */ a3(Icon, { name: option.icon, size: 15 }),
-            option.label
+            option.icon && /* @__PURE__ */ a3(Icon, { name: option.icon, size: iconOnly ? 17 : 15 }),
+            !iconOnly && option.label
           ]
         },
         option.value
@@ -2907,6 +2963,20 @@ function usePopover(open2, insideRefs, close) {
     };
   }, [open2]);
 }
+function useOpensUp(open2, anchor, pop) {
+  const [up, setUp] = d2(false);
+  F2(() => {
+    if (!open2 || !pop.current) {
+      setUp(false);
+      return;
+    }
+    const frame = anchor.current.closest(".body")?.getBoundingClientRect();
+    if (!frame) return;
+    const button = anchor.current.getBoundingClientRect();
+    setUp(pop.current.getBoundingClientRect().bottom > frame.bottom && button.top - frame.top > frame.bottom - button.bottom);
+  }, [open2]);
+  return up;
+}
 function useListKeys(count, onPick) {
   const [active, setActive] = d2(-1);
   const onKeyDown = (event) => {
@@ -2929,6 +2999,8 @@ function Dropdown({ value, options, onChange, label, placeholder = "请选择", 
   const [open2, setOpen] = d2(false);
   const root = T2(null);
   const button = T2(null);
+  const pop = T2(null);
+  const up = useOpensUp(open2, root, pop);
   const close = () => {
     setOpen(false);
     button.current?.focus();
@@ -2967,7 +3039,7 @@ function Dropdown({ value, options, onChange, label, placeholder = "请选择", 
         ]
       }
     ),
-    open2 && /* @__PURE__ */ a3("div", { class: cx("pop", align === "right" && "is-right"), role: "listbox", "aria-label": label, children: options.map((option, index) => /* @__PURE__ */ a3(
+    open2 && /* @__PURE__ */ a3("div", { ref: pop, class: cx("pop", align === "right" && "is-right", up && "is-up"), role: "listbox", "aria-label": label, children: options.map((option, index) => /* @__PURE__ */ a3(
       "button",
       {
         type: "button",
@@ -2985,13 +3057,16 @@ function Dropdown({ value, options, onChange, label, placeholder = "请选择", 
     )) })
   ] });
 }
-function Menu({ label, icon = "more", title, items, align = "right" }) {
+function Menu({ label, icon = "more", text, title, items, align = "right" }) {
   const panel = usePanel();
   const { layout } = panel;
   const [open2, setOpen] = d2(false);
   const root = T2(null);
   const sheet = T2(null);
   const button = T2(null);
+  const pop = T2(null);
+  const sheetMode = layout === "phone" && !root.current?.closest(".toolbar");
+  const up = useOpensUp(open2 && !sheetMode, root, pop);
   const close = () => {
     setOpen(false);
     button.current?.focus();
@@ -3033,18 +3108,21 @@ function Menu({ label, icon = "more", title, items, align = "right" }) {
       {
         ref: button,
         type: "button",
-        class: "icon-btn",
+        class: text ? "btn is-ghost is-sm" : "icon-btn",
         "aria-label": label,
         title: label,
         "aria-haspopup": "menu",
         "aria-expanded": String(open2),
         onClick: () => setOpen(!open2),
         onKeyDown: (event) => open2 && keys.onKeyDown(event),
-        children: /* @__PURE__ */ a3(Icon, { name: icon })
+        children: [
+          /* @__PURE__ */ a3(Icon, { name: icon, size: text ? 15 : void 0 }),
+          text
+        ]
       }
     ),
-    open2 && layout === "desk" && /* @__PURE__ */ a3("div", { class: cx("pop", align === "right" && "is-right"), role: "menu", "aria-label": label, style: { minWidth: "220px" }, children: list }),
-    open2 && layout === "phone" && X(
+    open2 && !sheetMode && /* @__PURE__ */ a3("div", { ref: pop, class: cx("pop", align === "right" && "is-right", up && "is-up"), role: "menu", "aria-label": label, style: { minWidth: "220px" }, children: list }),
+    open2 && sheetMode && X(
       /* @__PURE__ */ a3("div", { class: "sheet-bg", onClick: (event) => event.target === event.currentTarget && close(), children: /* @__PURE__ */ a3("div", { ref: sheet, class: "sheet", role: "menu", "aria-label": label, children: [
         title && /* @__PURE__ */ a3("div", { class: "sheet-title", children: title }),
         list
@@ -3184,11 +3262,11 @@ function collectErrors(node, value, segments = [], out = {}) {
   for (const [key, child] of children) collectErrors(child, value?.[key], [...segments, key], out);
   return out;
 }
-function memberNameError(name, siblings) {
+function memberNameError(name, siblings, noun = "成员") {
   if (name === "") return "名称不能为空";
   if (/[.[\]]/.test(name)) return "名称不能包含 . [ ]";
   if (FORBIDDEN_NAMES2.has(name)) return "名称不能使用保留字";
-  if (siblings.includes(name)) return "已有同名成员";
+  if (siblings.includes(name)) return `已有同名${noun}`;
   return null;
 }
 function newMember(itemNode, presets, name) {
@@ -3200,6 +3278,15 @@ function parseNumber(text) {
   return Number.isFinite(number) ? number : null;
 }
 var clamp = (leaf, number) => leaf.min === void 0 ? number : Math.min(Math.max(number, leaf.min), leaf.max);
+function limitText(leaf, value) {
+  if ((leaf.type === "int" || leaf.type === "num") && leaf.min !== void 0) return { text: `${leaf.min}–${leaf.max}`, over: false };
+  if (leaf.type === "str" && leaf.maxLength !== void 0) {
+    const count = [...value].length;
+    return { text: `${count}/${leaf.maxLength}`, over: count > leaf.maxLength };
+  }
+  if (leaf.type === "str[]" && leaf.maxItems !== void 0) return { text: `${value.length}/${leaf.maxItems}`, over: value.length > leaf.maxItems };
+  return null;
+}
 function stepOf(leaf) {
   if (leaf.type === "int" || leaf.min === void 0 || leaf.max <= leaf.min) return 1;
   return 10 ** (Math.floor(Math.log10(leaf.max - leaf.min)) - 2);
@@ -3305,7 +3392,8 @@ function ViewTree({ id, value, schema }) {
 var SEGMENTED_MAX_OPTIONS = 4;
 var SEGMENTED_MAX_CHARS = 12;
 var LONG_TEXT = 40;
-function NumberField({ leaf, value, onChange, label, disabled }) {
+var Limit = ({ info }) => info && /* @__PURE__ */ a3("span", { class: cx("dv-limit num", info.over && "is-over"), children: info.text });
+function NumberField({ leaf, value, onChange, label, disabled, limit }) {
   const [text, setText] = d2(String(value));
   const focused = T2(false);
   A2(() => {
@@ -3349,27 +3437,18 @@ function NumberField({ leaf, value, onChange, label, disabled }) {
       }
     ),
     /* @__PURE__ */ a3("button", { type: "button", class: "dv-step", "aria-label": `${label}增加`, disabled: disabled || leaf.max !== void 0 && current2 >= leaf.max, onClick: () => step(1), children: /* @__PURE__ */ a3(Icon, { name: "plus", size: 14 }) }),
-    leaf.min !== void 0 && /* @__PURE__ */ a3("span", { class: "dv-limit num", children: [
-      leaf.min,
-      "–",
-      leaf.max
-    ] })
+    /* @__PURE__ */ a3(Limit, { info: limit })
   ] });
 }
-function TextField({ leaf, value, onChange, label, disabled }) {
+function TextField({ leaf, value, onChange, label, disabled, limit }) {
   const [long] = d2(() => (leaf.maxLength ?? 0) > LONG_TEXT || value.length > LONG_TEXT || value.includes("\n"));
-  const count = [...value].length;
   const props = { value, "aria-label": label, disabled, onInput: (event) => onChange(event.currentTarget.value) };
   return /* @__PURE__ */ a3("span", { class: cx("dv-text", long && "is-long"), children: [
     long ? /* @__PURE__ */ a3("textarea", { class: "textarea", rows: 3, ...props }) : /* @__PURE__ */ a3("input", { class: "input", type: "text", ...props }),
-    leaf.maxLength !== void 0 && /* @__PURE__ */ a3("span", { class: cx("dv-limit num", count > leaf.maxLength && "is-over"), children: [
-      count,
-      "/",
-      leaf.maxLength
-    ] })
+    /* @__PURE__ */ a3(Limit, { info: limit })
   ] });
 }
-function TagsField({ leaf, value, onChange, label, disabled }) {
+function TagsField({ leaf, value, onChange, label, disabled, limit }) {
   const [text, setText] = d2("");
   const full = leaf.maxItems !== void 0 && value.length >= leaf.maxItems;
   const add = (event) => {
@@ -3401,11 +3480,7 @@ function TagsField({ leaf, value, onChange, label, disabled }) {
         onBlur: add
       }
     ),
-    leaf.maxItems !== void 0 && /* @__PURE__ */ a3("span", { class: cx("dv-limit num", value.length > leaf.maxItems && "is-over"), children: [
-      value.length,
-      "/",
-      leaf.maxItems
-    ] })
+    /* @__PURE__ */ a3(Limit, { info: limit })
   ] });
 }
 function EnumField({ leaf, value, onChange, label, disabled }) {
@@ -3447,6 +3522,7 @@ function NameInput({ initial = "", siblings, label, onDone }) {
     return pushLayer(() => finish(null));
   }, []);
   const submit = () => {
+    if (done.current) return;
     const name = input.current.value.trim();
     if (name === "" || name === initial) return finish(null);
     const problem = memberNameError(name, siblings);
@@ -3492,11 +3568,14 @@ function MemberMenu({ name, onRename, onRemove }) {
   );
 }
 function LeafRow({ label, leaf, segments, ctx, member }) {
+  const { layout } = usePanel();
   const [renaming, setRenaming] = d2(false);
   const value = valueAt2(ctx.draft.data, segments);
   const change = changeAt(ctx.schema, ctx.loaded, ctx.draft, segments);
   const error = ctx.errors[pointer(segments)];
-  const [wide] = d2(() => leaf.type === "str[]" || leaf.type === "str" && ((leaf.maxLength ?? 0) > LONG_TEXT || value.length > LONG_TEXT || value.includes("\n")));
+  const limit = limitText(leaf, value);
+  const phone = layout === "phone";
+  const wide = leaf.type === "str" || leaf.type === "str[]" || leaf.type === "enum";
   const key = renaming ? /* @__PURE__ */ a3(
     NameInput,
     {
@@ -3508,10 +3587,23 @@ function LeafRow({ label, leaf, segments, ctx, member }) {
         if (name !== null) member.onRename(name);
       }
     }
-  ) : label;
+  ) : /* @__PURE__ */ a3("span", { class: "dv-title", children: label });
   return /* @__PURE__ */ a3("div", { class: cx("dv-row", change && "is-changed", wide && "is-wide"), children: [
-    /* @__PURE__ */ a3("span", { class: "dv-key", children: key }),
-    /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafControl, { leaf, value, label, disabled: ctx.disabled, onChange: (next) => ctx.update((draft) => setValue(draft, segments, next)) }) }),
+    /* @__PURE__ */ a3("span", { class: "dv-key", children: [
+      key,
+      phone && /* @__PURE__ */ a3(Limit, { info: limit })
+    ] }),
+    /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(
+      LeafControl,
+      {
+        leaf,
+        value,
+        label,
+        disabled: ctx.disabled,
+        limit: phone ? null : limit,
+        onChange: (next) => ctx.update((draft) => setValue(draft, segments, next))
+      }
+    ) }),
     change === "changed" && /* @__PURE__ */ a3(IconButton, { icon: "undo", label: `还原 ${label}`, class: "dv-revert", disabled: ctx.disabled, onClick: () => ctx.update((draft) => revertLeaf(ctx.schema, ctx.loaded, draft, segments)) }),
     member && !renaming && /* @__PURE__ */ a3(MemberMenu, { name: label, onRename: () => setRenaming(true), onRemove: member.onRemove }),
     error && /* @__PURE__ */ a3("span", { class: "field-error dv-error", children: error })
@@ -3599,8 +3691,8 @@ function Children({ node, segments, ctx }) {
   ]);
   return /* @__PURE__ */ a3(Runs, { items });
 }
-function Editor({ id, ...props }) {
-  const fold = useCollapsed(id);
+function Editor({ id, foldKey = id, ...props }) {
+  const fold = useCollapsed(foldKey);
   const ctx = { ...props, fold };
   const { schema } = props;
   return /* @__PURE__ */ a3("div", { class: "dv is-edit", children: schema.kind === "dynamic" ? /* @__PURE__ */ a3(NodeGroup, { label: id, node: schema, segments: [], ctx }) : /* @__PURE__ */ a3(Children, { node: schema, segments: [], ctx }) });
@@ -3610,9 +3702,9 @@ function Editor({ id, ...props }) {
 var GENERATING_POLL_MS = 1e3;
 var GENERATING_NOTICE = "正在生成，结束后可修改";
 var MODES = [
-  { value: "view", label: "查看" },
-  { value: "edit", label: "编辑" },
-  { value: "source", label: "源码" }
+  { value: "view", label: "查看", icon: "eye" },
+  { value: "edit", label: "编辑", icon: "edit" },
+  { value: "source", label: "源码", icon: "braces" }
 ];
 var OP_SIGNS = { add: ["+", "is-add"], remove: ["−", "is-del"], replace: ["~", "is-mod"], move: ["→", "is-mod"] };
 function useGenerating() {
@@ -3644,7 +3736,7 @@ function DiffList({ changes }) {
     ] }, index);
   }) });
 }
-function SourceEditor({ text, onInput, error, disabled }) {
+function SourceEditor({ text, onInput, error, disabled, label = "数据源码" }) {
   return /* @__PURE__ */ a3("div", { class: "data-source", children: [
     error && /* @__PURE__ */ a3(Banner, { kind: "err", children: error }),
     /* @__PURE__ */ a3(
@@ -3652,7 +3744,7 @@ function SourceEditor({ text, onInput, error, disabled }) {
       {
         class: cx("textarea", error && "is-invalid"),
         spellcheck: false,
-        "aria-label": "数据源码",
+        "aria-label": label,
         value: text,
         disabled,
         onInput: (event) => onInput(event.currentTarget.value)
@@ -3804,18 +3896,16 @@ function DataPage() {
     ...item && !item.mounted && !item.active ? ["-", { label: "清除此 ID 的数据", icon: "trash", danger: true, disabled: busy || Boolean(page.blocked), onSelect: run(clearId) }] : []
   ];
   const menu = /* @__PURE__ */ a3(Menu, { label: "维护", title: "维护", items: menuItems });
-  const floorBadge = page && page.floor >= 0 && /* @__PURE__ */ a3(Badge, { children: [
-    "第 ",
-    page.floor,
-    " 楼"
-  ] });
+  const phone = layout === "phone";
+  const floorBadge = page && page.floor >= 0 && /* @__PURE__ */ a3(Badge, { children: phone ? `${page.floor} 楼` : `第 ${page.floor} 楼` });
   const modeSwitch = item && /* @__PURE__ */ a3(
     Segmented,
     {
-      size: layout === "desk" ? "sm" : "",
+      size: phone ? "" : "sm",
+      iconOnly: phone,
       class: "data-modes",
       label: "视图",
-      options: MODES.map((option) => ({ ...option, disabled: option.value !== "view" && !editable })),
+      options: MODES.map((option) => ({ ...option, icon: phone ? option.icon : void 0, disabled: option.value !== "view" && !editable })),
       value: currentMode,
       onChange: changeMode
     }
@@ -3848,31 +3938,23 @@ function DataPage() {
     Page,
     {
       crumb,
-      badge: layout === "desk" && floorBadge,
-      actions: layout === "desk" && /* @__PURE__ */ a3($2, { children: [
+      lead: phone && item && /* @__PURE__ */ a3(
+        Dropdown,
+        {
+          class: "data-id",
+          label: "ID",
+          value: item.id,
+          options: items.map((entry) => ({ value: entry.id, label: entry.id, hint: entry.mounted ? void 0 : "未挂载" })),
+          onChange: select
+        }
+      ),
+      badge: !phone && floorBadge,
+      actions: /* @__PURE__ */ a3($2, { children: [
         modeSwitch,
         menu
       ] }),
       footer,
       children: [
-        layout === "phone" && /* @__PURE__ */ a3($2, { children: [
-          /* @__PURE__ */ a3("div", { class: "data-toolbar", children: [
-            item && /* @__PURE__ */ a3(
-              Dropdown,
-              {
-                class: "data-id",
-                label: "ID",
-                value: item.id,
-                options: items.map((entry) => ({ value: entry.id, label: entry.id, hint: entry.mounted ? void 0 : "未挂载" })),
-                onChange: select
-              }
-            ),
-            floorBadge,
-            /* @__PURE__ */ a3("span", { class: "spacer" }),
-            menu
-          ] }),
-          modeSwitch
-        ] }),
         page.unsaved.length > 0 && /* @__PURE__ */ a3(Banner, { kind: "warn", actions: /* @__PURE__ */ a3(Button, { size: "sm", icon: "refresh", disabled: busy, onClick: run(retryClear), children: "重新保存" }), children: [
           "已清除 ",
           page.unsaved.join("、"),
@@ -3883,6 +3965,7 @@ function DataPage() {
         item?.blocker && /* @__PURE__ */ a3(Banner, { kind: "info", children: item.blocker }),
         item && generating && currentMode !== "view" && /* @__PURE__ */ a3(Banner, { kind: "info", children: GENERATING_NOTICE }),
         item && /* @__PURE__ */ a3("div", { class: "data-content", children: [
+          phone && floorBadge && /* @__PURE__ */ a3("span", { class: "data-floor", children: floorBadge }),
           currentMode === "view" && (item.data === null ? /* @__PURE__ */ a3(Empty, { title: "没有数据" }) : /* @__PURE__ */ a3(ViewTree, { id: item.id, value: item.data, schema: item.schema }, item.id)),
           currentMode === "edit" && /* @__PURE__ */ a3(
             Editor,
@@ -4393,14 +4476,17 @@ function toPlan(bookItems, regexItems, regexBaseline) {
   };
 }
 var mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错误 });
+async function refreshWorldbookCache(name, saved) {
+  const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
+  const worldInfo = await new hostWindow2.Function("url", "return import(url)")(moduleUrl);
+  if (saved) {
+    if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
+  } else worldInfo.worldInfoCache?.delete(name);
+  tavern().reloadWorldInfoEditor?.(name);
+}
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
-    const worldInfo = await new hostWindow2.Function("url", "return import(url)")(moduleUrl);
-    if (saved) {
-      if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
-    } else worldInfo.worldInfoCache?.delete(name);
-    tavern().reloadWorldInfoEditor?.(name);
+    await refreshWorldbookCache(name, saved);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
   }
@@ -5095,7 +5181,7 @@ function PackageCard({ card, onRemove }) {
   ] });
 }
 function InstalledView({ onImport, onCreate }) {
-  const { confirm } = usePanel();
+  const { confirm, layout } = usePanel();
   const [cards, setCards] = d2(null);
   const [failure, setFailure] = d2(null);
   A2(() => {
@@ -5114,9 +5200,12 @@ function InstalledView({ onImport, onCreate }) {
     removeRecord(name);
     setCards((list) => list.filter((card) => card.name !== name));
   });
-  const actions = /* @__PURE__ */ a3($2, { children: [
-    /* @__PURE__ */ a3(Button, { icon: "plus", onClick: onCreate, children: "新建包" }),
-    /* @__PURE__ */ a3(Button, { kind: "primary", icon: "in", onClick: onImport, children: "导入" })
+  const createButton = /* @__PURE__ */ a3(Button, { icon: "plus", onClick: onCreate, children: "新建包" });
+  const importButton = /* @__PURE__ */ a3(Button, { kind: "primary", icon: "in", onClick: onImport, children: "导入" });
+  const emptyOnPhone = layout === "phone" && cards?.length === 0;
+  const actions = emptyOnPhone ? null : /* @__PURE__ */ a3($2, { children: [
+    createButton,
+    importButton
   ] });
   let content;
   if (failure) content = /* @__PURE__ */ a3(Banner, { kind: "err", children: [
@@ -5124,8 +5213,12 @@ function InstalledView({ onImport, onCreate }) {
     failure
   ] });
   else if (!cards) content = /* @__PURE__ */ a3(Skeleton, {});
-  else if (cards.length === 0) content = /* @__PURE__ */ a3(Empty, { icon: "box", title: "尚未导入 GVU 包" });
-  else content = cards.map((card) => /* @__PURE__ */ a3(PackageCard, { card, onRemove: () => remove(card.name) }, card.name));
+  else if (cards.length === 0) {
+    content = /* @__PURE__ */ a3(Empty, { icon: "box", title: "尚未导入 GVU 包", children: emptyOnPhone && /* @__PURE__ */ a3($2, { children: [
+      importButton,
+      createButton
+    ] }) });
+  } else content = cards.map((card) => /* @__PURE__ */ a3(PackageCard, { card, onRemove: () => remove(card.name) }, card.name));
   return /* @__PURE__ */ a3(Page, { crumb: ["GVU 包"], actions, children: content });
 }
 
@@ -5170,7 +5263,7 @@ var THEMES = {
     err: "#ff9191"
   },
   olive: {
-    name: "橄榄盐与日光",
+    name: "橄榄盐与日光柠檬",
     scheme: "light",
     bg: "#f8f6ee",
     sunken: "#efece0",
@@ -5189,7 +5282,7 @@ var THEMES = {
     err: "#ab2d1d"
   },
   dawn: {
-    name: "柠檬暖橙晨曦",
+    name: "暖橙晨曦",
     scheme: "light",
     bg: "#fff9ef",
     sunken: "#fbf0dc",
@@ -5239,6 +5332,7 @@ function luminance(hex) {
 var PREF_THEME = "gvu_theme";
 var PREF_PAGE = "gvu_page";
 var PREF_DEBUG = "gvu_debug";
+var PREF_SCHEMA = "gvu_schema_page";
 var DARK_LUMINANCE = 0.3;
 function readPref(key, fallback) {
   return getVariables({ type: "script" })?.[key] ?? fallback;
@@ -5507,6 +5601,852 @@ function PackagePage() {
   ] });
 }
 
+// src/entry-io.js
+var staleError2 = (message) => Object.assign(new Error(message), { stale: true });
+async function readExisting(worldbook) {
+  return (await serverWorldNames()).includes(worldbook) ? readBook(worldbook) : null;
+}
+async function readForEdit(worldbook) {
+  const book = await readExisting(worldbook);
+  if (!book) throw staleError2(`世界书“${worldbook}”已不存在，请重新读取`);
+  return book;
+}
+function entryOf(book, uid, kind, id) {
+  const entry = book.entries?.[uid];
+  const matched = entry && matchEntryComment(entry.comment);
+  if (matched?.kind !== kind || matched.id !== id) throw staleError2("条目已在别处删除或改了标题，请重新读取");
+  return entry;
+}
+function initEntriesOf(book, id) {
+  const order = (entry) => entry.displayIndex ?? Infinity;
+  return Object.values(book.entries ?? {}).filter((entry) => {
+    const matched = matchEntryComment(entry.comment);
+    return matched?.kind === "init" && matched.id === id;
+  }).sort((a4, b) => order(a4) - order(b) || 0);
+}
+async function writeAndConfirm(worldbook, book, isSaved) {
+  let postError = null;
+  try {
+    await postJson("/api/worldinfo/edit", { name: worldbook, data: book });
+  } catch (error) {
+    logWarn("写入世界书的请求失败", error);
+    postError = error;
+  }
+  await sleep(PENDING_SAVE_WAIT_MS);
+  let saved;
+  try {
+    saved = await readExisting(worldbook);
+    if (!saved) throw new Error("世界书未出现在世界书列表中");
+  } catch (error) {
+    await refreshWorldbookCache(worldbook, null).catch((refreshError) => logWarn("清除世界书缓存失败", refreshError));
+    throw new Error(`读回失败：${error.message}`);
+  }
+  let notice = null;
+  try {
+    await refreshWorldbookCache(worldbook, saved);
+  } catch (error) {
+    notice = `世界书“${worldbook}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`;
+  }
+  if (isSaved(saved)) return { notice };
+  if (postError) throw new Error(`写入失败：${postError.message}`);
+  throw new Error("未能确认写入：可能被世界书编辑器中尚未保存的修改覆盖，请重新读取后再试");
+}
+async function saveEntries({ worldbook, id, structureUid }, edits, check) {
+  const book = await readForEdit(worldbook);
+  const structure = entryOf(book, structureUid, "structure", id);
+  for (const edit of edits) {
+    const entry = entryOf(book, edit.uid, edit.kind, id);
+    if (entry.content !== edit.baseline) throw staleError2("条目已在别处修改，请重新读取");
+    entry.content = edit.content;
+  }
+  const result = check(structure.content, initEntriesOf(book, id).map((entry) => entry.content));
+  if (!result.ok) throw new Error(result.error);
+  return writeAndConfirm(worldbook, book, (saved) => edits.every((edit) => saved.entries?.[edit.uid]?.content === edit.content));
+}
+async function createInitEntry({ worldbook, id, structureUid }, content) {
+  const book = await readForEdit(worldbook);
+  const structure = entryOf(book, structureUid, "structure", id);
+  if (initEntriesOf(book, id).length > 0) throw staleError2("已有初始变量条目，请重新读取");
+  const entries2 = Object.values(book.entries);
+  const entry = {
+    ...structuredClone(structure),
+    uid: Math.max(...entries2.map((item) => item.uid)) + 1,
+    displayIndex: Math.max(...entries2.map((item) => item.displayIndex ?? item.uid)) + 1,
+    comment: `[GInitVar_${id}] 初始变量`,
+    content,
+    disable: true
+  };
+  book.entries[entry.uid] = entry;
+  return writeAndConfirm(worldbook, book, (saved) => {
+    const found = saved.entries?.[entry.uid];
+    return found?.comment === entry.comment && found?.content === content;
+  });
+}
+
+// src/ui/pages/schema/init-data.js
+var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function misfitPath(raw, data, path = []) {
+  if (!isObject4(raw) || !isObject4(data)) return sameData(raw, data) ? null : path;
+  for (const key of Object.keys(raw)) {
+    const found = Object.hasOwn(data, key) ? misfitPath(raw[key], data[key], [...path, key]) : [...path, key];
+    if (found) return found;
+  }
+  return null;
+}
+function readInitData(schema, text) {
+  if (text.includes("{{")) return { ok: false, error: "初始变量含宏，无法可视编辑" };
+  const body = stripCodeFence(text);
+  if (body === "") return { ok: true, data: conformData(schema, {}) };
+  let raw;
+  try {
+    raw = JSON.parse(body);
+  } catch {
+    return { ok: false, error: "初始变量不是 JSON，无法可视编辑" };
+  }
+  if (!isObject4(raw)) return { ok: false, error: "初始变量应为对象，无法可视编辑" };
+  const data = conformData(schema, raw);
+  const misfit = misfitPath(raw, data);
+  if (misfit) return { ok: false, error: `初始变量的“${misfit.join(" › ")}”与结构不符，无法可视编辑` };
+  return { ok: true, data };
+}
+var initText = (data) => JSON.stringify(data, null, 2);
+
+// src/ui/pages/schema/unavailable.jsx
+function Unavailable({ reason, onSource }) {
+  return /* @__PURE__ */ a3(Empty, { icon: "braces", title: reason, children: /* @__PURE__ */ a3(Button, { onClick: onSource, children: "改用源码" }) });
+}
+
+// src/ui/pages/schema/init-editor.jsx
+function InitForm({ id, schema, initial, loaded, onInput, disabled }) {
+  const [draft, setDraft] = d2(() => createDraft(initial));
+  const latest = T2(draft);
+  const update = (change) => {
+    const next = change(latest.current);
+    latest.current = next;
+    setDraft(next);
+    onInput(initText(next.data));
+  };
+  const errors = w2(() => collectErrors(schema, draft.data), [schema, draft]);
+  return /* @__PURE__ */ a3("div", { class: "sv", children: /* @__PURE__ */ a3(Editor, { id, foldKey: `${id}
+初始变量`, schema, loaded, defaults: {}, draft, update, errors, disabled }) });
+}
+function InitEditor({ id, schema, text, savedText, onInput, onSource, disabled }) {
+  const [start] = d2(() => {
+    const current2 = readInitData(schema, text);
+    if (!current2.ok) return current2;
+    const saved = readInitData(schema, savedText);
+    return { ...current2, loaded: saved.ok ? saved.data : current2.data };
+  });
+  if (!start.ok) return /* @__PURE__ */ a3(Unavailable, { reason: start.error, onSource });
+  return /* @__PURE__ */ a3(InitForm, { id, schema, initial: start.data, loaded: start.loaded, onInput, disabled });
+}
+
+// src/ui/pages/schema/ops.js
+var MEMBER = "*";
+var MEMBER_NAME = "成员";
+var DEFAULT_OPTIONS = ["选项一", "选项二"];
+var LEAF_TYPES = [
+  { value: "int", label: "整数" },
+  { value: "num", label: "数值" },
+  { value: "str", label: "文字" },
+  { value: "bool", label: "开关" },
+  { value: "str[]", label: "文字列表" },
+  { value: "enum", label: "选项" }
+];
+var typeLabel = (type) => LEAF_TYPES.find((entry) => entry.value === type).label;
+var leafLimits = (leaf) => ({ min: leaf.min, max: leaf.max, limit: leaf.maxLength ?? leaf.maxItems, options: leaf.options });
+function makeLeaf(type, { min, max, limit, options } = {}) {
+  const leaf = { kind: "leaf", type };
+  if ((type === "int" || type === "num") && min !== void 0) Object.assign(leaf, { min, max });
+  if (type === "str" && limit !== void 0) leaf.maxLength = limit;
+  if (type === "str[]" && limit !== void 0) leaf.maxItems = limit;
+  if (type === "enum") leaf.options = options?.length ? options : DEFAULT_OPTIONS;
+  return leaf;
+}
+function changeLeafType(leaf, type) {
+  if (leaf.type === type) return leaf;
+  const limits = leafLimits(leaf);
+  if (type === "int" && !(Number.isSafeInteger(limits.min) && Number.isSafeInteger(limits.max))) Object.assign(limits, { min: void 0, max: void 0 });
+  return makeLeaf(type, limits);
+}
+function leafSummary(leaf) {
+  const label = typeLabel(leaf.type);
+  switch (leaf.type) {
+    case "int":
+    case "num":
+      return leaf.min === void 0 ? label : `${label} ${leaf.min}–${leaf.max}`;
+    case "str":
+      return leaf.maxLength === void 0 ? label : `${label} ≤${leaf.maxLength}`;
+    case "str[]":
+      return leaf.maxItems === void 0 ? label : `${label} ≤${leaf.maxItems}`;
+    case "enum":
+      return `${label} ${leaf.options.join("/")}`;
+    default:
+      return label;
+  }
+}
+var DECIMAL = /^-?\d+(?:\.\d+)?$/;
+var INTEGER = /^-?\d+$/;
+function parseBound(text, integer) {
+  if (!(integer ? INTEGER : DECIMAL).test(text)) return null;
+  const number = Number(text);
+  if (integer && !Number.isSafeInteger(number)) return null;
+  return DECIMAL.test(String(number)) ? number + 0 : null;
+}
+function rangeFromText(type, minText, maxText) {
+  const [min, max] = [minText, maxText].map((text) => text.trim());
+  if (min === "" && max === "") return { ok: true };
+  if (min === "" || max === "") return { ok: false, pending: true, error: "最小和最大需同时填写" };
+  const [low, high] = [min, max].map((text) => parseBound(text, type === "int"));
+  if (low === null || high === null) return { ok: false, error: type === "int" ? "应为整数" : "应为数值" };
+  if (low > high) return { ok: false, error: "最小不能大于最大" };
+  return { ok: true, min: low, max: high };
+}
+function limitFromText(text) {
+  const trimmed = text.trim();
+  if (trimmed === "") return { ok: true };
+  const limit = /^\d+$/.test(trimmed) ? Number(trimmed) : 0;
+  return Number.isSafeInteger(limit) && limit > 0 ? { ok: true, limit } : { ok: false, error: "应为正整数" };
+}
+function optionError(name, options) {
+  if (name === "") return "选项不能为空";
+  if (name.includes("|")) return "选项不能包含 |";
+  if (options.includes(name)) return "已有同名选项";
+  return null;
+}
+var fieldNameError = (name, siblings) => name === "*" ? "名称不能为 *" : memberNameError(name, siblings, "字段");
+var childEntries = (node) => node.kind === "branch" ? Object.entries(node.children) : [[MEMBER, node.item]];
+var withChildren = (node, entries2) => node.kind === "branch" ? { kind: "branch", children: Object.fromEntries(entries2) } : { kind: "dynamic", item: entries2[0][1] };
+var nodeAt = (root, path) => path.reduce((node, key) => node.kind === "branch" ? node.children[key] : node.item, root);
+function updateAt(node, path, change) {
+  if (path.length === 0) return change(node);
+  const [head, ...rest] = path;
+  return withChildren(node, childEntries(node).map(([key, child]) => [key, key === head ? updateAt(child, rest, change) : child]));
+}
+var setNode = (root, path, node) => updateAt(root, path, () => node);
+var uniqueName = (base, taken) => {
+  let name = base;
+  for (let count = 2; taken.includes(name); count += 1) name = `${base} ${count}`;
+  return name;
+};
+var newBranch = () => ({ kind: "branch", children: { 新字段: makeLeaf("str") } });
+var NEW_NODES = {
+  leaf: ["新字段", () => makeLeaf("str")],
+  branch: ["新枝", newBranch],
+  dynamic: ["新动态枝", () => ({ kind: "dynamic", item: newBranch() })]
+};
+function addChild(root, path, kind) {
+  const [base, create] = NEW_NODES[kind];
+  const name = uniqueName(base, Object.keys(nodeAt(root, path).children));
+  return { root: updateAt(root, path, (branch) => withChildren(branch, [...childEntries(branch), [name, create()]])), path: [...path, name] };
+}
+function canRemove(root, path) {
+  if (path.length === 0) return false;
+  const parent = nodeAt(root, path.slice(0, -1));
+  return parent.kind === "branch" && Object.keys(parent.children).length > 1;
+}
+function removeAt(root, path) {
+  if (!canRemove(root, path)) return root;
+  return updateAt(root, path.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).filter(([key]) => key !== path.at(-1))));
+}
+function renameAt(root, path, to) {
+  return updateAt(root, path.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).map(([key, child]) => [key === path.at(-1) ? to : key, child])));
+}
+function moveAt(root, path, delta) {
+  return updateAt(root, path.slice(0, -1), (parent) => {
+    if (parent.kind !== "branch") return parent;
+    const entries2 = childEntries(parent);
+    const from = entries2.findIndex(([key]) => key === path.at(-1));
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= entries2.length) return parent;
+    [entries2[from], entries2[to]] = [entries2[to], entries2[from]];
+    return withChildren(parent, entries2);
+  });
+}
+function canMove(root, path, delta) {
+  const name = path.at(-1);
+  const position = (node) => Object.keys(nodeAt(node, path.slice(0, -1)).children ?? {}).indexOf(name);
+  return position(root) >= 0 && position(moveAt(root, path, delta)) === position(root) + delta;
+}
+var toDynamic = (root, path) => updateAt(root, path, (node) => node.kind === "branch" ? { kind: "dynamic", item: node } : node);
+var toBranch = (root, path) => updateAt(root, path, (node) => {
+  if (node.kind !== "dynamic") return node;
+  return { kind: "branch", children: node.item.kind === "branch" ? node.item.children : { [MEMBER_NAME]: node.item } };
+});
+function structureJson(node) {
+  if (node.kind === "leaf") return node.source ?? formatLeaf(node);
+  if (node.kind === "dynamic") return { [MEMBER]: structureJson(node.item) };
+  return Object.fromEntries(Object.entries(node.children).map(([key, child]) => [key, structureJson(child)]));
+}
+var structureText = (node) => JSON.stringify(structureJson(node), null, 2);
+
+// src/ui/pages/schema/structure-editor.jsx
+function useProblem(report2, error) {
+  const token = T2({});
+  A2(() => report2(token.current, error), [error]);
+  A2(() => () => report2(token.current, null), []);
+}
+function Field2({ label, error, children }) {
+  return /* @__PURE__ */ a3("div", { class: "sv-field", children: [
+    /* @__PURE__ */ a3("span", { class: "sv-label", children: label }),
+    /* @__PURE__ */ a3("div", { class: "sv-ctl", children: [
+      children,
+      error && /* @__PURE__ */ a3("span", { class: "field-error", children: error })
+    ] })
+  ] });
+}
+function NameField({ value, siblings, label, autoFocus = false, report: report2, onCommit, onCancel }) {
+  const { pushLayer } = usePanel();
+  const [text, setText] = d2(value);
+  const input = T2(null);
+  const layer = T2(null);
+  const cancelled = T2(false);
+  const done = T2(false);
+  const name = text.trim();
+  const error = name === value ? null : fieldNameError(name, siblings);
+  useProblem(report2, error);
+  const unlisten = () => {
+    layer.current?.();
+    layer.current = null;
+  };
+  A2(() => {
+    if (autoFocus) {
+      input.current.focus();
+      input.current.select();
+    }
+    return unlisten;
+  }, []);
+  const finish = () => {
+    unlisten();
+    if (done.current || error && !cancelled.current) return;
+    if (cancelled.current || name === value) {
+      cancelled.current = false;
+      setText(value);
+      onCancel?.();
+      return;
+    }
+    done.current = true;
+    onCommit(name);
+  };
+  return /* @__PURE__ */ a3("span", { class: "sv-name", children: [
+    /* @__PURE__ */ a3(
+      "input",
+      {
+        ref: input,
+        class: cx("input", error && "is-invalid"),
+        type: "text",
+        value: text,
+        "aria-label": label,
+        "aria-invalid": error ? "true" : void 0,
+        onInput: (event) => setText(event.currentTarget.value),
+        onFocus: () => {
+          layer.current ??= pushLayer(() => {
+            cancelled.current = true;
+            input.current.blur();
+          });
+        },
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          if (!error) event.currentTarget.blur();
+        },
+        onBlur: finish
+      }
+    ),
+    error && /* @__PURE__ */ a3("span", { class: "field-error", children: error })
+  ] });
+}
+function RangeField({ leaf, set, report: report2 }) {
+  const [texts, setTexts] = d2({ min: String(leaf.min ?? ""), max: String(leaf.max ?? "") });
+  const [active, setActive] = d2(false);
+  const result = rangeFromText(leaf.type, texts.min, texts.max);
+  const error = result.ok || result.pending && active ? null : result.error;
+  useProblem(report2, result.ok ? null : `范围：${result.error}`);
+  const change = (key) => (event) => {
+    const next = { ...texts, [key]: event.currentTarget.value };
+    setTexts(next);
+    const parsed = rangeFromText(leaf.type, next.min, next.max);
+    if (parsed.ok && (parsed.min !== leaf.min || parsed.max !== leaf.max)) set(makeLeaf(leaf.type, parsed));
+  };
+  const box = (key, label) => /* @__PURE__ */ a3(
+    "input",
+    {
+      class: cx("input", error && "is-invalid"),
+      type: "text",
+      value: texts[key],
+      placeholder: label,
+      "aria-label": label,
+      onInput: change(key),
+      onFocus: () => setActive(true),
+      onBlur: () => setActive(false)
+    }
+  );
+  return /* @__PURE__ */ a3(Field2, { label: "范围", error, children: /* @__PURE__ */ a3("span", { class: "sv-pair", children: [
+    box("min", "最小"),
+    /* @__PURE__ */ a3("span", { class: "sv-dash", "aria-hidden": "true", children: "–" }),
+    box("max", "最大")
+  ] }) });
+}
+function LimitField({ leaf, set, report: report2 }) {
+  const current2 = leaf.maxLength ?? leaf.maxItems;
+  const [text, setText] = d2(current2 === void 0 ? "" : String(current2));
+  const label = leaf.type === "str" ? "最多字数" : "最多项数";
+  const result = limitFromText(text);
+  useProblem(report2, result.ok ? null : `${label}：${result.error}`);
+  return /* @__PURE__ */ a3(Field2, { label, error: result.ok ? null : result.error, children: /* @__PURE__ */ a3(
+    "input",
+    {
+      class: cx("input sv-limit", !result.ok && "is-invalid"),
+      type: "text",
+      inputMode: "numeric",
+      value: text,
+      placeholder: "不限",
+      "aria-label": label,
+      onInput: (event) => {
+        const value = event.currentTarget.value;
+        setText(value);
+        const parsed = limitFromText(value);
+        if (parsed.ok && parsed.limit !== current2) set(makeLeaf(leaf.type, { limit: parsed.limit }));
+      }
+    }
+  ) });
+}
+function OptionsField({ leaf, set, report: report2 }) {
+  const [text, setText] = d2("");
+  const [error, setError] = d2(null);
+  useProblem(report2, error);
+  const { options } = leaf;
+  const commit = (next) => set(makeLeaf("enum", { options: next }));
+  const add = (value) => {
+    const name = value.trim();
+    const problem = name === "" ? null : optionError(name, options);
+    setError(problem);
+    if (name === "" || problem) return;
+    commit([...options, name]);
+    setText("");
+  };
+  return /* @__PURE__ */ a3(Field2, { label: "选项", error, children: /* @__PURE__ */ a3("div", { class: "sv-opts", children: [
+    options.map((option, index) => /* @__PURE__ */ a3("span", { class: "sv-opt", children: [
+      index === 0 ? /* @__PURE__ */ a3("span", { class: "sv-opt-name is-first", title: option, children: [
+        /* @__PURE__ */ a3("span", { class: "sv-default", children: "默认" }),
+        /* @__PURE__ */ a3("span", { class: "sv-opt-text", children: option })
+      ] }) : /* @__PURE__ */ a3("button", { type: "button", class: "sv-opt-name", title: `设为第一项：${option}`, "aria-label": `设 ${option} 为第一项`, onClick: () => commit([option, ...options.filter((other) => other !== option)]), children: /* @__PURE__ */ a3("span", { class: "sv-opt-text", children: option }) }),
+      /* @__PURE__ */ a3("button", { type: "button", class: "sv-opt-x", "aria-label": `移除 ${option}`, disabled: options.length === 1, onClick: () => commit(options.filter((other) => other !== option)), children: /* @__PURE__ */ a3(Icon, { name: "x", size: 12 }) })
+    ] }, option)),
+    /* @__PURE__ */ a3(
+      "input",
+      {
+        class: cx("sv-opt-add", error && "is-invalid"),
+        type: "text",
+        placeholder: "添加",
+        "aria-label": "添加选项",
+        value: text,
+        onInput: (event) => {
+          setText(event.currentTarget.value);
+          setError(null);
+        },
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          add(event.currentTarget.value);
+        },
+        onBlur: (event) => add(event.currentTarget.value)
+      }
+    )
+  ] }) });
+}
+var CONSTRAINTS = { int: RangeField, num: RangeField, str: LimitField, "str[]": LimitField, enum: OptionsField };
+function LeafEditor({ node, path, place, fresh, ctx }) {
+  const set = (next) => ctx.change(setNode(ctx.root, path, next));
+  const Constraint = CONSTRAINTS[node.type];
+  A2(() => {
+    if (fresh) ctx.setFresh(null);
+  }, []);
+  return /* @__PURE__ */ a3("div", { class: "sv-edit", children: [
+    place && /* @__PURE__ */ a3(Field2, { label: "名称", children: /* @__PURE__ */ a3(
+      NameField,
+      {
+        value: path.at(-1),
+        siblings: place.siblings,
+        label: "名称",
+        autoFocus: fresh,
+        report: ctx.report,
+        onCommit: (name) => ctx.restructure(renameAt(ctx.root, path, name), pointer([...path.slice(0, -1), name]))
+      }
+    ) }),
+    /* @__PURE__ */ a3(Field2, { label: "类型", children: /* @__PURE__ */ a3(Dropdown, { label: "类型", options: LEAF_TYPES, value: node.type, onChange: (type) => set(changeLeafType(node, type)) }) }),
+    Constraint && /* @__PURE__ */ a3(Constraint, { leaf: node, set, report: ctx.report }, node.type)
+  ] });
+}
+function FieldMenu({ name, node, path, place, onRename, ctx }) {
+  const remove = async () => {
+    const message = { title: `删除“${name}”？`, body: "其中的所有字段也会一起删除。", confirmLabel: "删除", danger: true };
+    if (node.kind !== "leaf" && !await ctx.confirm(message)) return;
+    ctx.restructure(removeAt(ctx.root, path));
+  };
+  const convert = node.kind === "dynamic" ? { label: "改为普通枝", change: toBranch } : { label: "改为动态枝", change: toDynamic };
+  const items = [
+    ...onRename ? [{ label: "改名", icon: "edit", onSelect: onRename }] : [],
+    ...place ? [
+      { label: "上移", icon: "chevUp", disabled: !canMove(ctx.root, path, -1), onSelect: () => ctx.change(moveAt(ctx.root, path, -1)) },
+      { label: "下移", icon: "chev", disabled: !canMove(ctx.root, path, 1), onSelect: () => ctx.change(moveAt(ctx.root, path, 1)) }
+    ] : [],
+    ...node.kind === "leaf" ? [] : [{ label: convert.label, icon: "layers", onSelect: () => ctx.restructure(convert.change(ctx.root, path)) }],
+    ...place ? [{ label: "删除", icon: "trash", danger: true, disabled: !canRemove(ctx.root, path), onSelect: remove }] : []
+  ];
+  if (items.every((item) => item.disabled)) return null;
+  return /* @__PURE__ */ a3(Menu, { label: `${name} 的操作`, title: name, items });
+}
+function LeafRow2({ name, node, path, place, ctx }) {
+  const key = pointer(path);
+  const open2 = ctx.open === key;
+  return /* @__PURE__ */ a3("div", { class: cx("dv-row sv-leaf", open2 && "is-open"), children: [
+    /* @__PURE__ */ a3("button", { type: "button", class: "sv-line", "aria-expanded": String(open2), onClick: () => ctx.setOpen(open2 ? null : key), children: [
+      /* @__PURE__ */ a3("span", { class: "dv-key", children: name }),
+      /* @__PURE__ */ a3("span", { class: "sv-summary", children: leafSummary(node) })
+    ] }),
+    place && /* @__PURE__ */ a3(FieldMenu, { name, node, path, place, ctx }),
+    open2 && /* @__PURE__ */ a3(LeafEditor, { node, path, place, fresh: ctx.fresh === key, ctx })
+  ] });
+}
+function Branch({ name, node, path, place, ctx }) {
+  const key = pointer(path);
+  const rename = place && (() => ctx.setRenaming(key));
+  const title = ctx.renaming === key ? /* @__PURE__ */ a3(
+    NameField,
+    {
+      value: name,
+      siblings: place.siblings,
+      label: `${name} 的新名称`,
+      autoFocus: true,
+      report: ctx.report,
+      onCommit: (next) => ctx.restructure(renameAt(ctx.root, path, next)),
+      onCancel: () => ctx.setRenaming(null)
+    }
+  ) : void 0;
+  return /* @__PURE__ */ a3(
+    Group2,
+    {
+      segments: path,
+      label: /* @__PURE__ */ a3($2, { children: [
+        name,
+        node.kind === "dynamic" && /* @__PURE__ */ a3("span", { class: "sv-dyn", children: "动态" })
+      ] }),
+      title,
+      actions: /* @__PURE__ */ a3(FieldMenu, { name, node, path, place, onRename: rename, ctx }),
+      fold: ctx.fold,
+      children: /* @__PURE__ */ a3(Body, { node, path, ctx })
+    }
+  );
+}
+function AddMenu({ path, ctx }) {
+  const add = (kind) => {
+    const added = addChild(ctx.root, path, kind);
+    const key = pointer(added.path);
+    ctx.restructure(added.root, kind === "leaf" ? key : null);
+    if (kind === "leaf") ctx.setFresh(key);
+    else ctx.setRenaming(key);
+  };
+  const items = [
+    { label: "叶", icon: "file", onSelect: () => add("leaf") },
+    { label: "枝", icon: "box", onSelect: () => add("branch") },
+    { label: "动态枝", icon: "layers", onSelect: () => add("dynamic") }
+  ];
+  return /* @__PURE__ */ a3("div", { class: cx("sv-add", path.length === 0 && "is-root"), children: /* @__PURE__ */ a3(Menu, { label: "添加", text: "添加", icon: "plus", title: "添加", align: "left", items }) });
+}
+function Member({ node, path, ctx }) {
+  if (node.kind === "branch") return /* @__PURE__ */ a3(Body, { node, path, ctx });
+  if (node.kind === "leaf") return /* @__PURE__ */ a3(Runs, { items: [[true, /* @__PURE__ */ a3(LeafRow2, { name: MEMBER_NAME, node, path, place: null, ctx }, MEMBER)]] });
+  return /* @__PURE__ */ a3(Branch, { name: MEMBER_NAME, node, path, place: null, ctx });
+}
+function Body({ node, path, ctx }) {
+  if (node.kind === "dynamic") return /* @__PURE__ */ a3(Member, { node: node.item, path: [...path, MEMBER], ctx });
+  const names = Object.keys(node.children);
+  const items = names.map((name, index) => {
+    const child = node.children[name];
+    const props = { name, node: child, path: [...path, name], place: { index, count: names.length, siblings: names.filter((other) => other !== name) }, ctx };
+    return child.kind === "leaf" ? [true, /* @__PURE__ */ a3(LeafRow2, { ...props }, name)] : [false, /* @__PURE__ */ a3(Branch, { ...props }, name)];
+  });
+  return /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(Runs, { items }),
+    /* @__PURE__ */ a3(AddMenu, { path, ctx })
+  ] });
+}
+function StructureEditor({ id, schema, onChange, onProblem, disabled }) {
+  const { confirm } = usePanel();
+  const problems = T2(/* @__PURE__ */ new Map());
+  const fold = useCollapsed(`${id}
+结构`);
+  const [open2, setOpen] = d2(null);
+  const [renaming, setRenaming] = d2(null);
+  const [fresh, setFresh] = d2(null);
+  const ctx = {
+    root: schema,
+    fold,
+    open: open2,
+    setOpen,
+    renaming,
+    setRenaming,
+    fresh,
+    setFresh,
+    confirm,
+    report: (token, error) => {
+      if (error) problems.current.set(token, error);
+      else problems.current.delete(token);
+      onProblem([...problems.current.values()][0] ?? null);
+    },
+    // 只改了叶的内容或顺序：路径不变，展开和改名的状态保留
+    change: onChange,
+    // 路径变了（改名、增删、枝与动态枝互转）：展开的叶改为 openKey，改名的状态清掉
+    restructure: (next, openKey = null) => {
+      setRenaming(null);
+      setOpen(openKey);
+      onChange(next);
+    }
+  };
+  return (
+    // fieldset 的 disabled 会一并禁用里面的按钮和输入框，保存期间不再接受修改
+    /* @__PURE__ */ a3("fieldset", { class: "dv sv", disabled, children: schema.kind === "dynamic" ? /* @__PURE__ */ a3(Branch, { name: id, node: schema, path: [], place: null, ctx }) : /* @__PURE__ */ a3(Body, { node: schema, path: [], ctx }) })
+  );
+}
+
+// src/ui/pages/schema.jsx
+var STRUCTURE_VIEW = "structure";
+var initView = (index) => `init-${index}`;
+var keyOf = (item) => `${item.worldbook}
+${item.structure.uid}`;
+var textIn = (drafts, entry) => drafts[entry.uid] ?? entry.content;
+var readablePath = (path) => path === "/" ? "根" : path.slice(1).split("/").map((key) => key === "*" ? MEMBER_NAME : key).join(" › ");
+var hintOf = (item) => item.shadowedBy ? `${item.worldbook}（未加载）` : item.error ? `${item.worldbook}（有误）` : item.worldbook;
+function viewOptions(inits) {
+  const names = inits.length <= 1 ? ["初始变量"] : inits.map((_3, index) => `初始变量 ${index + 1}`);
+  return [{ value: STRUCTURE_VIEW, label: "结构" }, ...names.map((label, index) => ({ value: initView(index), label }))];
+}
+function SchemaPage() {
+  const { layout, confirm, setLeaveGuard } = usePanel();
+  const [load, setLoad] = d2({ status: "loading" });
+  const [selected, setSelected] = d2(null);
+  const [view, setView] = d2(STRUCTURE_VIEW);
+  const [mode, setMode] = d2("visual");
+  const [drafts, setDrafts] = d2({});
+  const [epoch, setEpoch] = d2(0);
+  const [busy, setBusy] = d2(false);
+  const [saveError, setSaveError] = d2(null);
+  const [stale, setStale] = d2(null);
+  const [fieldProblem, setFieldProblem] = d2(null);
+  const page = load.status === "ready" ? load.page : null;
+  const items = page?.items ?? [];
+  const item = items.find((entry2) => keyOf(entry2) === selected) ?? items[0] ?? null;
+  const options = viewOptions(item?.inits ?? []);
+  const currentView = options.some((option) => option.value === view) ? view : STRUCTURE_VIEW;
+  const initIndex = currentView === STRUCTURE_VIEW ? -1 : Number(currentView.slice(initView("").length));
+  const entry = item && (initIndex < 0 ? item.structure : item.inits[initIndex]);
+  const edits = w2(() => {
+    if (!item) return [];
+    const all = [{ kind: "structure", entry: item.structure }, ...item.inits.map((init) => ({ kind: "init", entry: init }))];
+    return all.filter(({ entry: { uid, content } }) => drafts[uid] !== void 0 && drafts[uid] !== content).map(({ kind, entry: { uid, content } }) => ({ uid, kind, baseline: content, content: drafts[uid] }));
+  }, [item, drafts]);
+  const check = w2(
+    () => item && checkDeclaration(item.id, textIn(drafts, item.structure), item.inits.map((init) => textIn(drafts, init))),
+    [item, drafts]
+  );
+  const structure = w2(() => parseStructureText(item ? textIn(drafts, item.structure) : ""), [item, drafts]);
+  const dirty = edits.length > 0;
+  const blockedSave = check && !check.ok ? check.error : fieldProblem;
+  const dirtyRef = T2(dirty);
+  dirtyRef.current = dirty;
+  const reload = async () => {
+    try {
+      setLoad({ status: "ready", page: await readSchemaPage() });
+    } catch (error) {
+      logWarn("读取结构条目失败", error);
+      setLoad({ status: "error", message: error.message });
+    }
+  };
+  const resetDrafts = () => {
+    setDrafts({});
+    setEpoch((count) => count + 1);
+    setSaveError(null);
+    setStale(null);
+  };
+  const setDraft = (uid, text) => setDrafts((current2) => ({ ...current2, [uid]: text }));
+  const refresh = async () => {
+    await reload();
+    resetDrafts();
+  };
+  A2(() => {
+    reload();
+  }, []);
+  const askDiscard = () => confirm({ title: "放弃未保存的修改？", confirmLabel: "放弃", cancelLabel: "继续编辑", danger: true });
+  const mayDiscard = async () => !dirtyRef.current || askDiscard();
+  A2(() => setLeaveGuard(dirty ? askDiscard : null), [dirty]);
+  const select = async (key) => {
+    if (key === keyOf(item) || !await mayDiscard()) return;
+    setSelected(key);
+    setView(STRUCTURE_VIEW);
+    resetDrafts();
+  };
+  const fail = (error, label, record2) => {
+    if (error.stale) {
+      notifier2?.warning(error.message, "GVU");
+      setStale(error.message);
+      return;
+    }
+    logWarn(label, error);
+    record2?.(error.message);
+    notifier2?.error(error.message, "GVU");
+  };
+  const target = () => ({ worldbook: item.worldbook, id: item.id, structureUid: item.structure.uid });
+  const confirmStructureChange = async () => {
+    if (!edits.some((edit) => edit.kind === "structure")) return true;
+    const saved = parseStructureText(item.structure.content);
+    if (!saved.ok || !structure.ok) return true;
+    const paths = structureChanges(saved.schema, structure.schema);
+    if (paths.length === 0) return true;
+    return confirm({
+      title: "部分字段的已有数据会受影响",
+      body: `${paths.map(readablePath).join("、")}。已有聊天在下次结算时，这些字段的旧值可能被丢弃或调整。`,
+      confirmLabel: "保存"
+    });
+  };
+  const save = async () => {
+    if (busy || blockedSave || !dirty || !await confirmStructureChange()) return;
+    setBusy(true);
+    setSaveError(null);
+    try {
+      const { notice: notice2 } = await saveEntries(target(), edits, (structure2, inits) => checkDeclaration(item.id, structure2, inits));
+      notifier2?.success(`已保存到世界书“${item.worldbook}”`, "GVU");
+      if (notice2) notifier2?.warning(notice2, "GVU");
+      await refresh();
+    } catch (error) {
+      fail(error, "保存结构页的条目失败", setSaveError);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const createInit = async () => {
+    if (busy || !await mayDiscard()) return;
+    const saved = checkDeclaration(item.id, item.structure.content, []);
+    setBusy(true);
+    try {
+      const { notice: notice2 } = await createInitEntry(target(), saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : "{}");
+      notifier2?.success(`已保存到世界书“${item.worldbook}”`, "GVU");
+      if (notice2) notifier2?.warning(notice2, "GVU");
+      await refresh();
+      setView(initView(0));
+    } catch (error) {
+      fail(error, "新建初始变量条目失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (load.status === "loading") {
+    return /* @__PURE__ */ a3(Page, { crumb: ["结构"], children: /* @__PURE__ */ a3(Skeleton, { rows: 6 }) });
+  }
+  if (load.status === "error") {
+    return /* @__PURE__ */ a3(Page, { crumb: ["结构"], children: /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: reload, children: "重试" }) }) });
+  }
+  const failedBanner = page.failed.length > 0 && /* @__PURE__ */ a3(Banner, { kind: "warn", children: [
+    "未能读取世界书：",
+    page.failed.join("、")
+  ] });
+  if (!item) {
+    return /* @__PURE__ */ a3(Page, { crumb: ["结构"], children: [
+      failedBanner,
+      /* @__PURE__ */ a3(Empty, { icon: "braces", title: "挂载的世界书中没有结构条目" })
+    ] });
+  }
+  const notice = stale ?? saveError ?? blockedSave;
+  const footer = (dirty || saveError || stale) && /* @__PURE__ */ a3("div", { class: "data-pending", children: [
+    /* @__PURE__ */ a3("div", { class: "data-pending-row", children: [
+      layout === "desk" && /* @__PURE__ */ a3("span", { class: cx("foot-info", notice && "is-err"), role: "status", title: notice ?? void 0, children: notice ?? "未保存的修改" }),
+      stale ? /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: async () => await mayDiscard() && refresh(), children: "重新读取" }) : /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: resetDrafts, children: "放弃" }),
+      /* @__PURE__ */ a3(Button, { kind: "primary", disabled: busy || Boolean(blockedSave) || Boolean(stale) || !dirty, onClick: save, children: [
+        busy && /* @__PURE__ */ a3(Spinner, { label: "正在保存" }),
+        "保存"
+      ] })
+    ] }),
+    layout === "phone" && notice && /* @__PURE__ */ a3("div", { class: "field-error", role: "alert", children: notice })
+  ] });
+  const picker = /* @__PURE__ */ a3(
+    Dropdown,
+    {
+      class: "data-id",
+      label: "ID",
+      align: layout === "desk" ? "right" : void 0,
+      value: keyOf(item),
+      options: items.map((candidate) => ({ value: keyOf(candidate), label: candidate.id, hint: hintOf(candidate) })),
+      onChange: select
+    }
+  );
+  const viewSwitch = /* @__PURE__ */ a3(Segmented, { size: layout === "desk" ? "sm" : "", class: "data-modes", label: "视图", options, value: currentView, onChange: setView });
+  const book = /* @__PURE__ */ a3("span", { class: "schema-book", title: item.worldbook, children: /* @__PURE__ */ a3(Badge, { children: item.worldbook }) });
+  const sourceMode = mode === "source";
+  const sourceSwitch = /* @__PURE__ */ a3(IconButton, { icon: "braces", label: "源码", class: "sv-mode", "aria-pressed": String(sourceMode), onClick: () => setMode(sourceMode ? "visual" : "source") });
+  const showSource = () => setMode("source");
+  const visual = !entry ? null : !structure.ok ? /* @__PURE__ */ a3(Unavailable, { reason: "结构有误，无法可视编辑", onSource: showSource }) : initIndex < 0 ? /* @__PURE__ */ a3(
+    StructureEditor,
+    {
+      id: item.id,
+      schema: structure.schema,
+      onChange: (next) => setDraft(entry.uid, structureText(next)),
+      onProblem: setFieldProblem,
+      disabled: busy
+    },
+    `${entry.uid}:${epoch}`
+  ) : item.inits.length > 1 ? /* @__PURE__ */ a3(Unavailable, { reason: "有多条初始变量，无法可视编辑", onSource: showSource }) : /* @__PURE__ */ a3(
+    InitEditor,
+    {
+      id: item.id,
+      schema: structure.schema,
+      text: textIn(drafts, entry),
+      savedText: entry.content,
+      onInput: (text) => setDraft(entry.uid, text),
+      onSource: showSource,
+      disabled: busy
+    },
+    `${entry.uid}:${epoch}`
+  );
+  return /* @__PURE__ */ a3(
+    Page,
+    {
+      crumb: layout === "desk" ? ["结构", item.id] : ["结构"],
+      lead: layout === "phone" && picker,
+      badge: layout === "desk" && book,
+      actions: /* @__PURE__ */ a3($2, { children: [
+        layout === "desk" && picker,
+        viewSwitch,
+        sourceSwitch
+      ] }),
+      footer,
+      children: [
+        failedBanner,
+        item.shadowedBy && /* @__PURE__ */ a3(Banner, { kind: "info", children: [
+          "与世界书“",
+          item.shadowedBy,
+          "”中的同名 ID 重复，此条未加载"
+        ] }),
+        entry && !sourceMode && !check.ok && /* @__PURE__ */ a3(Banner, { kind: "err", children: check.error }),
+        /* @__PURE__ */ a3("div", { class: "data-content", children: [
+          entry && sourceMode && /* @__PURE__ */ a3(
+            SourceEditor,
+            {
+              label: initIndex < 0 ? "结构源码" : "初始变量源码",
+              text: textIn(drafts, entry),
+              onInput: (text) => setDraft(entry.uid, text),
+              error: check.ok ? null : check.error,
+              disabled: busy
+            },
+            entry.uid
+          ),
+          !sourceMode && visual,
+          !entry && /* @__PURE__ */ a3(Empty, { title: "没有初始变量条目", children: /* @__PURE__ */ a3(Button, { disabled: busy, onClick: createInit, children: "新建" }) })
+        ] })
+      ]
+    }
+  );
+}
+
 // src/ui/pages/settings.jsx
 function Swatch({ theme }) {
   return /* @__PURE__ */ a3("span", { class: "theme-swatch", style: { background: theme.bg }, "aria-hidden": "true", children: [
@@ -5553,9 +6493,12 @@ function ScriptButtons() {
   };
   return /* @__PURE__ */ a3(Group, { children: [BUTTON_NAME, ...MAINTENANCE_NAMES].map((name) => /* @__PURE__ */ a3(Row, { label: name, children: /* @__PURE__ */ a3(Switch, { label: name, checked: visible(name), onChange: (on) => toggle(name, on) }) }, name)) });
 }
-function DebugSwitch() {
-  const { debug, setDebug } = usePanel();
-  return /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "显示调试页", children: /* @__PURE__ */ a3(Switch, { label: "显示调试页", checked: debug, onChange: setDebug }) }) });
+function AuthorTools() {
+  const { schema, setSchema, debug, setDebug } = usePanel();
+  return /* @__PURE__ */ a3(Group, { children: [
+    /* @__PURE__ */ a3(Row, { label: "显示结构页", hint: "供世界书作者编辑结构和初始变量，玩家无须打开", children: /* @__PURE__ */ a3(Switch, { label: "显示结构页", checked: schema, onChange: setSchema }) }),
+    /* @__PURE__ */ a3(Row, { label: "显示调试页", children: /* @__PURE__ */ a3(Switch, { label: "显示调试页", checked: debug, onChange: setDebug }) })
+  ] });
 }
 function SettingsPage() {
   const [display, setDisplay] = d2(isDataDisplayOn);
@@ -5573,7 +6516,7 @@ function SettingsPage() {
       }
     ) }) }) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
-    /* @__PURE__ */ a3(Section, { title: "调试", children: /* @__PURE__ */ a3(DebugSwitch, {}) }),
+    /* @__PURE__ */ a3(Section, { title: "作者工具", children: /* @__PURE__ */ a3(AuthorTools, {}) }),
     /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.3.0" }) }) }) })
   ] });
 }
@@ -5585,11 +6528,13 @@ var PHONE_QUERY = "(max-width: 720px)";
 var PAGES = [
   { id: "data", label: "变量", icon: "db", Component: DataPage },
   { id: "package", label: "GVU 包", icon: "box", Component: PackagePage },
-  // 设置里打开调试后才显示
+  // 设置里打开后才显示
+  // meta 标在侧栏项右侧：结构页供世界书作者使用，玩家不必打开
+  { id: "schema", label: "结构", icon: "braces", meta: "作者用", Component: SchemaPage },
   { id: "debug", label: "调试", icon: "bug", Component: DebugPage },
   { id: "settings", label: "设置", icon: "gear", Component: SettingsPage }
 ];
-var pagesFor = (debug) => PAGES.filter((page) => debug || page.id !== "debug");
+var pagesFor = ({ debug, schema }) => PAGES.filter((page) => (page.id !== "debug" || debug) && (page.id !== "schema" || schema));
 var pageOf = (pages, id) => pages.find((page) => page.id === id) ?? pages[0];
 function useMedia(query) {
   const media = w2(() => hostWindow2.matchMedia(query), [query]);
@@ -5601,9 +6546,14 @@ function useMedia(query) {
   }, [media]);
   return matches;
 }
-function Page({ crumb, badge, onBack, backDisabled = false, actions, footer, children }) {
+function Page({ crumb, lead, badge, onBack, backDisabled = false, actions, footer, children }) {
   const { layout, close } = usePanel();
   const title = crumb.at(-1);
+  const body = T2(null);
+  const hasFooter = Boolean(footer);
+  F2(() => {
+    if (hasFooter) body.current?.querySelector(":focus")?.scrollIntoView({ block: "nearest" });
+  }, [hasFooter]);
   const back = onBack && /* @__PURE__ */ a3(IconButton, { icon: "chevLeft", label: "返回", disabled: backDisabled, onClick: onBack });
   if (layout === "desk") {
     return /* @__PURE__ */ a3($2, { children: [
@@ -5620,21 +6570,23 @@ function Page({ crumb, badge, onBack, backDisabled = false, actions, footer, chi
         actions,
         /* @__PURE__ */ a3(IconButton, { icon: "x", label: "关闭", onClick: close })
       ] }),
-      /* @__PURE__ */ a3("div", { class: "body page-enter", children }),
+      /* @__PURE__ */ a3("div", { ref: body, class: "body page-enter", children }),
       footer && /* @__PURE__ */ a3("div", { class: "foot", children: footer })
     ] });
   }
   return /* @__PURE__ */ a3($2, { children: [
-    /* @__PURE__ */ a3("div", { class: "body page-enter", children: [
-      (actions || back || badge || crumb.length > 1) && /* @__PURE__ */ a3("div", { class: "toolbar", children: [
+    /* @__PURE__ */ a3("div", { class: cx("toolbar page-enter", back && "has-back"), children: [
+      /* @__PURE__ */ a3("div", { class: "toolbar-start", children: [
         back,
-        /* @__PURE__ */ a3("span", { class: "title", children: crumb.length > 1 ? title : "" }),
-        badge,
-        /* @__PURE__ */ a3("span", { class: "spacer" }),
-        actions
+        lead || /* @__PURE__ */ a3("span", { class: "title", children: title }),
+        badge
       ] }),
-      children
+      /* @__PURE__ */ a3("div", { class: "toolbar-end", children: [
+        actions,
+        /* @__PURE__ */ a3(IconButton, { icon: "x", label: "关闭", onClick: close })
+      ] })
     ] }),
+    /* @__PURE__ */ a3("div", { ref: body, class: "body page-enter", children }),
     footer && /* @__PURE__ */ a3("div", { class: "foot", children: footer })
   ] });
 }
@@ -5697,7 +6649,8 @@ function SideNav({ pages, page, subNav, navigate }) {
             onClick: () => navigate(item.id, item.id === "data" && lastId !== void 0 ? { id: lastId } : {}),
             children: [
               /* @__PURE__ */ a3(Icon, { name: item.icon }),
-              item.label
+              item.label,
+              item.meta && /* @__PURE__ */ a3("span", { class: "meta", children: item.meta })
             ]
           }
         ),
@@ -5747,7 +6700,8 @@ function Panel({ initial, root, layers, onClosed, expose }) {
   const layout = useMedia(PHONE_QUERY) ? "phone" : "desk";
   const [open2, setOpen] = d2(false);
   const [debug, setDebugState] = d2(() => readPref(PREF_DEBUG, false) === true);
-  const pages = pagesFor(debug);
+  const [schema, setSchemaState] = d2(() => readPref(PREF_SCHEMA, false) === true);
+  const pages = pagesFor({ debug, schema });
   const [route, setRoute] = d2(() => ({ page: pageOf(pages, initial.page ?? readPref(PREF_PAGE, "data")).id, params: initial.params ?? {} }));
   const [subNav, setSubNav] = d2(null);
   const [dialog, setDialog] = d2(null);
@@ -5817,48 +6771,40 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     setDebug: (on) => {
       setDebugState(on);
       writePref(PREF_DEBUG, on);
+    },
+    schema,
+    setSchema: (on) => {
+      setSchemaState(on);
+      writePref(PREF_SCHEMA, on);
     }
   };
   const { Component } = pageOf(pages, route.page);
   const content = /* @__PURE__ */ a3(Component, {}, route.page);
-  return /* @__PURE__ */ a3(PanelContext.Provider, { value: api, children: /* @__PURE__ */ a3("div", { class: "gvu", "data-theme": theme, children: /* @__PURE__ */ a3(
-    "div",
-    {
-      class: cx("overlay", open2 && "is-open", layout === "phone" && "is-phone"),
-      onMouseDown: (event) => event.target === event.currentTarget && close(),
-      children: [
-        /* @__PURE__ */ a3("div", { class: cx("panel", layout === "desk" ? "is-desk" : "is-phone"), role: "dialog", "aria-modal": "true", "aria-label": PANEL_TITLE, tabIndex: -1, children: layout === "desk" ? /* @__PURE__ */ a3($2, { children: [
-          /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
-          /* @__PURE__ */ a3("div", { class: "main", children: content })
-        ] }) : /* @__PURE__ */ a3($2, { children: [
-          /* @__PURE__ */ a3("div", { class: "phone-head", children: /* @__PURE__ */ a3(IconButton, { icon: "x", label: "关闭", onClick: close }) }),
-          content,
-          /* @__PURE__ */ a3("div", { class: "phone-tabs", children: /* @__PURE__ */ a3(
-            Segmented,
-            {
-              tabs: true,
-              label: "页面",
-              options: pages.map((item) => ({ value: item.id, label: item.label, icon: item.icon })),
-              value: route.page,
-              onChange: navigate
-            }
-          ) })
-        ] }) }),
-        dialog && /* @__PURE__ */ a3(Dialog, { dialog, finish: finishDialog })
-      ]
-    }
-  ) }) });
+  return /* @__PURE__ */ a3(PanelContext.Provider, { value: api, children: /* @__PURE__ */ a3("div", { class: cx("gvu", layout === "phone" && "is-phone"), "data-theme": theme, children: /* @__PURE__ */ a3("div", { class: cx("overlay", open2 && "is-open"), onMouseDown: (event) => event.target === event.currentTarget && close(), children: [
+    /* @__PURE__ */ a3("div", { class: cx("panel", layout === "desk" && "is-desk"), role: "dialog", "aria-modal": "true", "aria-label": PANEL_TITLE, tabIndex: -1, children: layout === "desk" ? /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
+      /* @__PURE__ */ a3("div", { class: "main", children: content })
+    ] }) : /* @__PURE__ */ a3($2, { children: [
+      content,
+      /* @__PURE__ */ a3("div", { class: "phone-tabs", children: /* @__PURE__ */ a3(
+        Segmented,
+        {
+          tabs: true,
+          label: "页面",
+          options: pages.map((item) => ({ value: item.id, label: item.label, icon: item.icon })),
+          value: route.page,
+          onChange: navigate
+        }
+      ) })
+    ] }) }),
+    dialog && /* @__PURE__ */ a3(Dialog, { dialog, finish: finishDialog })
+  ] }) }) });
 }
 
 // src/ui/pages/data-style.js
 var DATA_PAGE_CSS = `
-/* 数据页：工具条、视图切换 */
-.data-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 40px; }
-.data-toolbar .data-id { flex: 0 1 auto; min-width: 128px; max-width: 60%; }
-.data-toolbar .data-id .dd-btn { width: 100%; }
+/* 数据页：视图切换（手机端的工具条样式在 style.js） */
 .seg.data-modes.is-sm button { height: 26px; padding: 0 12px; font-size: 1em; }
-.is-phone .data-modes { display: flex; margin: 0 0 14px; }
-.is-phone .data-modes button { flex: 1; }
 .data-content { margin-top: 4px; }
 .banner + .data-content, .banner + .empty { margin-top: 12px; }
 
@@ -5873,6 +6819,7 @@ var DATA_PAGE_CSS = `
 .dv-row.is-changed::before, .dv-group.is-changed > .dv-head::before { content: ""; position: absolute; left: 3px; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--accent); }
 .dv-row.is-changed > .dv-key { color: var(--fg); }
 .dv-row .dv-error { flex-basis: 100%; margin: 0 0 2px calc(var(--dv-key) + 12px); }
+.dv-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dv-revert, .dv-row > .dd > .icon-btn { width: 26px; height: 26px; }
 
 .dv-group { margin-top: 4px; }
@@ -5882,7 +6829,7 @@ var DATA_PAGE_CSS = `
 .dv-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dv-chev { color: var(--faint); transition: transform var(--t-mid) var(--ease); }
 .dv-toggle[aria-expanded="false"] .dv-chev { transform: rotate(-90deg); }
-.dv-count { color: var(--faint); font-weight: 400; font-size: 0.86em; }
+.dv-count { color: var(--faint); font-weight: 400; font-size: var(--fs-sub); }
 .dv-head-acts { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .dv-kids { position: relative; margin-left: 14px; padding-left: 10px; }
 .dv-kids::before { content: ""; position: absolute; left: 0; top: 0; bottom: 6px; border-left: 1px solid var(--line); }
@@ -5902,7 +6849,7 @@ var DATA_PAGE_CSS = `
 .dv-step { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--muted); transition: background var(--t-fast), color var(--t-fast); }
 .dv-step:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
 .dv-step:disabled { opacity: 0.4; }
-.dv-limit { color: var(--faint); font-size: 0.82em; white-space: nowrap; }
+.dv-limit { color: var(--faint); font-size: var(--fs-sub); white-space: nowrap; }
 .dv-limit.is-over { color: var(--err); }
 .dv-text { display: inline-flex; align-items: center; gap: 8px; flex: 1; max-width: 380px; }
 .dv-text.is-long { flex-direction: column; align-items: flex-end; max-width: none; }
@@ -5913,7 +6860,7 @@ var DATA_PAGE_CSS = `
 .data-pending { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .data-pending-row { display: flex; align-items: center; gap: 8px; }
 .data-pending-row .foot-info.is-err { color: var(--err); }
-.data-diff { max-height: 150px; overflow: auto; font-family: var(--mono); font-size: 0.84em; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.data-diff { max-height: 150px; overflow: auto; font-family: var(--mono); font-size: var(--fs-sub); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .data-diff-row { display: flex; gap: 10px; padding: 2px 0; white-space: nowrap; }
 .data-diff-row .op { flex: none; width: 14px; text-align: center; }
 .data-diff-row .op.is-add { color: var(--ok); }
@@ -5929,26 +6876,53 @@ var DATA_PAGE_CSS = `
 
 /* 手机端：相邻的叶行是一张卡片，枝名是卡片上方的小标题 */
 .is-phone .dv-rows { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
-.is-phone .dv-rows .dv-row { min-height: 46px; padding: 8px 14px; border-radius: 0; }
-.is-phone .dv-rows .dv-row + .dv-row::after { content: ""; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid var(--line); }
+.is-phone .dv-rows .dv-row { min-height: 52px; gap: 4px 8px; padding: 6px var(--row-x); border-radius: 0; }
+.is-phone .dv-rows .dv-row + .dv-row::after { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .is-phone .dv-row:hover { background: none; }
 .is-phone .dv-key { flex: 1 1 auto; max-width: 50%; }
 .is-phone .dv.is-edit .dv-val { justify-content: flex-end; text-align: right; }
-.is-phone .dv-row.is-wide .dv-key { max-width: none; }
-.is-phone .dv.is-edit .dv-row.is-wide .dv-val { flex-basis: 100%; justify-content: flex-start; text-align: left; }
 .is-phone .dv-row .dv-error { margin-left: 0; }
-.is-phone .dv-text { max-width: none; }
-.is-phone .dv-group { margin-top: 10px; }
-.is-phone .dv > .dv-group { margin-top: 18px; }
+
+/* 编辑：标题（和下方的范围、字数提示）在左，数字和开关在右；文字、文字列表、选项的标题在上，控件占满整行 */
+.is-phone .dv.is-edit .dv-key { flex: 1 1 0; min-width: 64px; max-width: none; display: flex; flex-direction: column; }
+.is-phone .dv.is-edit .dv-val { flex: none; }
+.is-phone .dv-key .dv-limit { line-height: 1.3; }
+.is-phone .dv.is-edit .dv-row.is-wide { row-gap: 8px; }
+.is-phone .dv.is-edit .dv-row.is-wide .dv-val { order: 3; flex: 1 0 100%; justify-content: flex-start; text-align: left; }
+.is-phone .dv.is-edit .dv-row.is-wide .dv-error { order: 4; }
+.is-phone .dv-row.is-wide .dv-text, .is-phone .dv-row.is-wide .dv-tags { flex: 1; max-width: none; min-width: 0; }
+.is-phone .dv-row.is-wide .dv-val .dd { display: flex; width: 100%; }
+.is-phone .dv-row.is-wide .dv-val .dd-btn { flex: 1; }
+.is-phone .dv-row.is-wide .dv-val .seg { display: flex; width: 100%; }
+.is-phone .dv-row.is-wide .dv-val .seg button { flex: 1; }
+.is-phone .dv-numfield .input { width: 76px; }
+.is-phone .dv-step, .is-phone .dv-revert, .is-phone .dv-row > .dd > .icon-btn { width: var(--tap); height: var(--tap); }
+
+/* 标签：看起来 36px 高，删除叉和“添加”的点击区域是 44px */
+.is-phone .dv-tags { gap: 8px; }
+.is-phone .dv-tag { height: 36px; padding: 0 12px; border-radius: 10px; }
+.is-phone .dv-tag button { width: 40px; height: var(--tap); margin: -4px -8px -4px 0; border-radius: 10px; }
+.is-phone .dv-tag-add { flex: 1 1 120px; min-width: 120px; height: var(--tap); border-radius: 10px; }
+
+/* 分组标题：一级最大最粗，二级次之，更深的变小变淡；二级以下缩进并有细线 */
+.is-phone .dv-group { margin-top: 8px; }
+.is-phone .dv > .dv-group { margin-top: 12px; }
+.is-phone .dv > .dv-group:first-child { margin-top: 0; }
 .is-phone .dv-head { padding-left: 0; }
-.is-phone .dv-toggle { padding-left: 0; }
-.is-phone .dv > .dv-group > .dv-head .dv-toggle { color: var(--muted); font-size: 0.9em; }
+.is-phone .dv-toggle { height: var(--tap); padding-left: 0; }
+.is-phone .dv > .dv-group > .dv-head .dv-toggle { font-size: 1.07em; font-weight: 650; }
+.is-phone .dv-kids .dv-group .dv-head .dv-toggle { font-size: 1em; font-weight: 600; }
+.is-phone .dv-kids .dv-kids .dv-group .dv-head .dv-toggle { color: var(--muted); font-size: var(--fs-sub); font-weight: 560; }
 .is-phone .dv-kids { margin-left: 0; padding-left: 0; }
 .is-phone .dv-kids::before { display: none; }
-.is-phone .dv-kids .dv-kids .dv-kids { margin-left: 4px; padding-left: 10px; }
-.is-phone .dv-kids .dv-kids .dv-kids::before { display: block; }
+.is-phone .dv-kids .dv-kids { margin-left: 6px; padding-left: 10px; }
+.is-phone .dv-kids .dv-kids::before { display: block; }
 .is-phone .dv-kids > .dv-rows + .dv-rows, .is-phone .dv-kids > .dv-group + .dv-rows { margin-top: 10px; }
-.is-phone .data-source .textarea { min-height: 50dvh; }
+/* 源码：随内容长高，由页面滚动，不在框里另有滚动条 */
+.is-phone .data-source .textarea { min-height: 50dvh; resize: none; field-sizing: content; }
+/* 楼号：浮在内容第一行（分组标题或数据行）的右侧，与它垂直居中；源码另起一行 */
+.is-phone .data-floor { float: right; margin: 12px 0 0 12px; }
+.is-phone .data-floor + .data-source { clear: both; padding-top: 8px; }
 
 /* 粗指针：触控目标至少 40px */
 @media (pointer: coarse) {
@@ -5965,8 +6939,8 @@ var DEBUG_PAGE_CSS = `
 .dbg-lines { flex-basis: 100%; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.9em; overflow-wrap: anywhere; }
 .dbg-lines li + li { margin-top: 2px; }
 .dbg-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.dbg-time { font-size: 0.86em; }
-.dbg-detail { flex-basis: 100%; max-height: 140px; overflow: auto; margin: 0; padding: 8px 10px; border-radius: var(--r); background: var(--sunken); color: var(--muted); font-size: 0.85em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbg-time { font-size: var(--fs-sub); }
+.dbg-detail { flex-basis: 100%; max-height: 140px; overflow: auto; margin: 0; padding: 8px 10px; border-radius: var(--r); background: var(--sunken); color: var(--muted); font-size: var(--fs-sub); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dbg-acts { display: flex; justify-content: flex-end; margin-top: 8px; }
 .section > .banner { margin-top: 8px; }
 `;
@@ -5987,15 +6961,15 @@ var PACKAGE_PAGE_CSS = `
 .pk-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pk-card-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; flex: 1; min-width: 0; }
 .pk-card-name { font-weight: 600; overflow-wrap: anywhere; }
-.pk-card-meta, .pk-card-time, .pk-card-foot { color: var(--muted); font-size: 0.86em; }
+.pk-card-meta, .pk-card-time, .pk-card-foot { color: var(--muted); font-size: var(--fs-sub); }
 .pk-card-time { white-space: nowrap; }
 .pk-lines { display: grid; gap: 10px; margin: 10px 0 0; padding: 0 6px 0 0; list-style: none; }
 .pk-line { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
 .pk-line > .gvu-ico { margin-top: 3px; color: var(--faint); }
 .pk-line-label { color: var(--muted); font-size: 0.9em; }
-.pk-gone-tag { margin-left: 8px; color: var(--faint); font-size: 0.86em; }
+.pk-gone-tag { margin-left: 8px; color: var(--faint); font-size: var(--fs-sub); }
 .pk-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.pk-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 1px 8px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: 0.86em; }
+.pk-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 1px 8px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: var(--fs-sub); }
 .pk-card .is-gone { color: var(--faint); text-decoration: line-through; }
 .pk-card-foot { margin-top: 10px; padding-left: 26px; }
 
@@ -6003,7 +6977,7 @@ var PACKAGE_PAGE_CSS = `
 .pk-head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
 .pk-head-text { flex: 1; min-width: 0; }
 .pk-head-name { font-size: 1.12em; font-weight: 650; overflow-wrap: anywhere; }
-.pk-head-meta { color: var(--muted); font-size: 0.88em; }
+.pk-head-meta { color: var(--muted); font-size: var(--fs-sub); }
 
 /* 导入：正则位置 */
 .pk-locs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
@@ -6012,23 +6986,23 @@ var PACKAGE_PAGE_CSS = `
 .pk-loc[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .pk-loc:disabled { opacity: 0.45; }
 .pk-loc-name { font-weight: 560; }
-.pk-loc-sub { max-width: 100%; overflow: hidden; color: var(--muted); font-size: 0.86em; text-overflow: ellipsis; white-space: nowrap; }
+.pk-loc-sub { max-width: 100%; overflow: hidden; color: var(--muted); font-size: var(--fs-sub); text-overflow: ellipsis; white-space: nowrap; }
 .pk-loc-warn { margin-top: 10px; }
 
 /* 导入：将要写入的项目 */
 .pk-item { position: relative; }
-.pk-item + .pk-item::before { content: ""; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid var(--line); }
+.pk-item + .pk-item::before { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .pk-item-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 52px; padding: 8px 8px 8px 14px; }
 .pk-item-icon { color: var(--faint); }
 .pk-item-text { flex: 1; min-width: 160px; }
 .pk-item-name { display: flex; align-items: center; gap: 7px; font-weight: 550; overflow-wrap: anywhere; }
-.pk-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 2px; color: var(--muted); font-size: 0.86em; overflow-wrap: anywhere; }
+.pk-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 2px; color: var(--muted); font-size: var(--fs-sub); overflow-wrap: anywhere; }
 .pk-item-side { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.pk-new { padding: 0 4px; color: var(--faint); font-size: 0.86em; }
+.pk-new { padding: 0 4px; color: var(--faint); font-size: var(--fs-sub); }
 .pk-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 .pk-warn-text { color: var(--warn); }
-.pk-raw { max-height: 320px; overflow: auto; margin: 0 8px 10px 40px; padding: 10px 12px; border-radius: var(--r); background: var(--sunken); font-family: var(--mono); font-size: 0.82em; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
-.pk-notes { margin: 14px 0 0; padding: 0 4px 0 1.4em; color: var(--muted); font-size: 0.88em; }
+.pk-raw { max-height: 320px; overflow: auto; margin: 0 8px 10px 40px; padding: 10px 12px; border-radius: var(--r); background: var(--sunken); font-family: var(--mono); font-size: var(--fs-sub); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
+.pk-notes { margin: 14px 0 0; padding: 0 4px 0 1.4em; color: var(--muted); font-size: var(--fs-sub); }
 .pk-notes li + li { margin-top: 3px; }
 
 /* 新建包：选择列表 */
@@ -6037,7 +7011,7 @@ var PACKAGE_PAGE_CSS = `
 .pk-tabs { display: flex; margin-bottom: 12px; }
 .pk-tabs button { flex: 1; }
 .pk-group { margin-top: 8px; }
-.pk-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.86em; }
+.pk-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: var(--fs-sub); }
 .pk-pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 4px 10px; border: 0; border-radius: var(--r); background: none; color: var(--fg); text-align: left; transition: background var(--t-fast); }
 .pk-pick:hover { background: var(--hover); }
 .pk-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6050,15 +7024,96 @@ var PACKAGE_PAGE_CSS = `
 /* 新建包：信息 */
 .pk-form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .pk-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.pk-field-label { color: var(--muted); font-size: 0.86em; }
+.pk-field-label { color: var(--muted); font-size: var(--fs-sub); }
 .pk-step > .section + .pk-banners { margin-top: 18px; }
 
 .is-phone .pk-form { grid-template-columns: minmax(0, 1fr); }
+.is-phone .pk-pick { min-height: var(--tap); }
 
 @media (pointer: coarse) {
   .pk-loc { min-height: 56px; }
   .pk-pick { min-height: 44px; }
 }
+`;
+
+// src/ui/pages/schema-style.js
+var SCHEMA_PAGE_CSS = `
+/* 世界书名称可能很长：在标题栏和工具条里截断，完整名称见悬停提示 */
+.schema-book { display: flex; min-width: 0; max-width: 220px; }
+.schema-book .badge { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
+.sv-mode[aria-pressed="true"] { background: var(--hover); color: var(--fg); }
+
+/* 可视编辑：fieldset 只用来整体禁用，去掉它自带的边框和最小宽度 */
+.sv { min-width: 0; margin: 0; padding: 0; border: 0; }
+.sv-dyn { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: var(--fs-sub); font-weight: 400; }
+.dv-head .sv-name { flex: 1; margin: 3px 0; }
+/* 分组的 ⋯ 与各行的 ⋯ 同宽、同一竖线：让出行的右内边距 */
+.sv .dv-head-acts { margin-right: 8px; }
+.sv .dv-head-acts .icon-btn { width: 26px; height: 26px; }
+@media (pointer: coarse) {
+  .sv .dv-head-acts .icon-btn { width: 40px; height: 40px; }
+}
+.sv-add { padding: 2px 0 4px 4px; }
+/* 最外层的“添加”与分组标题对齐，不与组内的“添加”混在一起 */
+.sv-add.is-root { margin-top: 8px; padding-left: 0; }
+.sv-add.is-root .btn { margin-left: -6px; }
+
+/* 叶：名称和类型摘要一行，点开后在下方展开编辑区 */
+.sv-line { flex: 1 1 0; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 30px; padding: 0; border: 0; background: none; color: inherit; text-align: left; }
+.sv-line .dv-key { color: var(--fg); }
+.sv-leaf.is-open > .sv-line .dv-key { font-weight: 560; }
+.sv-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.dv-row.sv-leaf.is-open:hover { background: none; }
+.sv-edit { flex: 1 0 100%; min-width: 0; display: flex; flex-direction: column; gap: 10px; margin: 4px 0 6px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--sunken); }
+.sv-field { display: flex; align-items: flex-start; gap: 12px; }
+.sv-label { flex: 0 0 64px; display: flex; align-items: center; min-height: var(--ctl); color: var(--muted); }
+.sv-ctl { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.sv-ctl .field-error, .sv-name .field-error { margin: 0; }
+.sv-name { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 240px; }
+.sv-ctl .dd-btn { min-width: 140px; }
+.sv-ctl .sv-limit { width: 120px; }
+.sv-pair { display: inline-flex; align-items: center; gap: 8px; }
+.sv-pair .input { width: 96px; }
+.sv-dash { color: var(--faint); }
+
+/* 选项：标签式，第一项标出“默认” */
+.sv-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sv-opt { display: inline-flex; align-items: center; max-width: 100%; height: 28px; border-radius: 6px; background: var(--hover); font-size: 0.92em; }
+.sv-opt-name, .sv-opt-x { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 100%; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: inherit; }
+button.sv-opt-name:hover, .sv-opt-x:hover:not(:disabled) { background: var(--line); }
+.sv-opt-x { flex: none; padding: 0 7px; color: var(--faint); }
+/* 选项很长时截断，不换行撑高标签 */
+.sv-opt-name { min-width: 0; }
+.sv-opt-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-opt-x:hover:not(:disabled) { color: var(--fg); }
+.sv-opt-x:disabled { opacity: 0.4; }
+.sv-default { color: var(--muted); font-size: var(--fs-sub); }
+.sv-opt-add { width: 84px; height: 28px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: 6px; background: none; color: var(--fg); font-size: 0.92em; }
+.sv-opt-add::placeholder { color: var(--faint); }
+.sv-opt-add:focus, .sv-opt-add:focus-visible { border-style: solid; border-color: var(--muted); outline: none; }
+.sv-opt-add.is-invalid { border-color: var(--err); }
+
+/* 手机端：编辑区的标题在上、控件占满宽度；触控尺寸和输入框字号见 style.js */
+/* 分组的 ⋯ 与卡片里各行的 ⋯ 对齐：让出卡片的边框和行的内边距 */
+.is-phone .sv .dv-head-acts { margin-right: calc(var(--row-x) + 1px); }
+.is-phone .sv .dv-head-acts .icon-btn { width: var(--tap); height: var(--tap); }
+.is-phone .sv .sv-line { min-height: var(--tap); }
+.is-phone .sv .sv-summary { text-align: right; }
+.is-phone .sv .sv-field { flex-direction: column; gap: 4px; }
+.is-phone .sv .sv-label { flex: none; min-height: 0; }
+.is-phone .sv .sv-ctl { align-self: stretch; align-items: stretch; }
+.is-phone .sv .sv-name, .is-phone .sv .sv-ctl .sv-limit { width: 100%; max-width: none; }
+.is-phone .sv .sv-ctl .dd-btn { flex: 1; }
+.is-phone .sv .sv-pair { display: flex; }
+.is-phone .sv .sv-pair .input { flex: 1; width: 0; min-width: 0; }
+
+/* 选项：看起来 36px 高，点击区域 44px */
+.is-phone .sv-opts { gap: 8px; }
+.is-phone .sv-opt { height: 36px; border-radius: 10px; }
+.is-phone .sv-opt-name, .is-phone .sv-opt-x { height: var(--tap); margin: -4px 0; border-radius: 10px; }
+.is-phone .sv-opt-name { padding: 0 12px; }
+.is-phone .sv-opt-x { width: 40px; padding: 0; }
+.is-phone .sv-opt-add { flex: 1 1 120px; min-width: 120px; height: var(--tap); border-radius: 10px; }
 `;
 
 // src/ui/style.js
@@ -6068,7 +7123,8 @@ var themeRules = Object.entries(THEMES).map(([id, theme]) => {
   const shadow = theme.scheme === "dark" ? "0 24px 64px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.04)" : "0 24px 64px rgb(20 24 22 / 0.22)";
   return `.gvu[data-theme="${id}"] { ${vars} --shadow: ${shadow}; color-scheme: ${theme.scheme}; }`;
 }).join("\n");
-var PANEL_CSS = `
+var hoverOnly = (css) => css.replace(/^[^@\n]*:hover[^\n]*\}$/gm, (rule) => `@media (hover: hover) { ${rule} }`);
+var PANEL_CSS = hoverOnly(`
 ${themeRules}
 
 /* 根：断开从酒馆页面继承来的字体、颜色、文字阴影 */
@@ -6077,13 +7133,17 @@ ${themeRules}
   display: block;
   position: absolute; inset: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  font-size: 14px; line-height: 1.5; color: var(--fg);
+  font-size: var(--fs); line-height: 1.5; color: var(--fg);
   -webkit-font-smoothing: antialiased;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --t-fast: 120ms; --t-mid: 180ms; --t-slow: 240ms;
   --r: 8px; --r-card: 12px;
   --ctl: 30px;
+  /* 字号层级：正文 --fs，次要说明 --fs-sub，徽章与计数 --fs-cap；手机端只改 --fs，其余按比例跟随 */
+  --fs: 14px; --fs-sub: 0.86em; --fs-cap: 0.8em;
+  /* 间距：页面左右留白，卡片内一行的左右留白（分隔线也从这里起），分组之间的间隔 */
+  --pad: 24px; --row-x: 14px; --gap-section: 22px;
 }
 .gvu *, .gvu *::before, .gvu *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 .gvu :focus { outline: none; }
@@ -6111,11 +7171,6 @@ ${themeRules}
   transform: scale(0.97); transition: transform var(--t-slow) var(--ease);
 }
 .overlay.is-open .panel { transform: none; }
-.overlay.is-phone { place-items: end stretch; }
-.panel.is-phone {
-  flex-direction: column; width: 100%; height: 94dvh; border-radius: 16px 16px 0 0;
-  transform: translateY(32px); transition: transform var(--t-slow) var(--ease);
-}
 
 /* 电脑端：侧栏 + 主区 */
 .side { flex: none; width: 212px; display: flex; flex-direction: column; padding: 14px 8px 10px; background: var(--sunken); border-right: 1px solid var(--line); }
@@ -6129,7 +7184,7 @@ ${themeRules}
 .nav-item { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: color var(--t-fast); }
 .nav-item:hover { color: var(--fg); }
 .nav-item[aria-current="page"], .nav-item[aria-current="true"] { color: var(--fg); font-weight: 560; }
-.nav-item .meta { margin-left: auto; color: var(--faint); font-size: 0.82em; font-weight: 400; }
+.nav-item .meta { margin-left: auto; color: var(--faint); font-size: var(--fs-sub); font-weight: 400; }
 /* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
 /* 两个类名：要压过 .gvu button 的 margin: 0 */
 /* 变量下的 ID 列表：最多显示约 6 个，多了在列表内滚动 */
@@ -6151,20 +7206,6 @@ ${themeRules}
 .page-enter { animation: gvu-fade var(--t-mid) ease both; }
 .foot { flex: none; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 14px 10px 24px; border-top: 1px solid var(--line); background: var(--bg); }
 .foot-info { flex: 1; min-width: 0; color: var(--muted); }
-
-/* 手机端：抓手 + 关闭，页面，底部页签 */
-.phone-head { flex: none; position: relative; display: flex; justify-content: flex-end; padding: 4px 8px 0; }
-.phone-head::before { content: ""; position: absolute; top: 7px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: var(--line-strong); }
-.phone-tabs { flex: none; padding: 6px 8px max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
-.phone-tabs .seg { display: flex; padding: 0; background: none; }
-.phone-tabs .seg-pill { top: 0; height: 100%; }
-.phone-tabs .seg button { flex: 1; flex-direction: column; gap: 3px; height: 50px; padding: 0 4px; font-size: 0.8em; }
-.phone-tabs .seg svg { width: 19px; height: 19px; }
-.is-phone .body { padding: 6px 14px 28px; }
-.is-phone .foot { padding: 10px 14px; }
-.is-phone .foot .btn.is-primary { flex: 1; }
-.toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; min-height: 40px; }
-.toolbar .title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 按钮 */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--ctl); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--fg); white-space: nowrap; transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast); }
@@ -6196,6 +7237,7 @@ ${themeRules}
 .seg button[aria-selected="true"], .seg button[aria-checked="true"] { color: var(--fg); font-weight: 560; }
 .seg button:disabled { opacity: 0.4; }
 .seg.is-sm button { height: 24px; padding: 0 10px; font-size: 0.92em; }
+.seg.is-icons button { padding: 0 10px; }
 
 /* 输入框：聚焦只把边框加深 */
 .input, .textarea { width: 100%; height: var(--ctl); padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--fg); transition: border-color var(--t-fast); }
@@ -6205,7 +7247,7 @@ ${themeRules}
 .input:focus, .textarea:focus, .input:focus-visible, .textarea:focus-visible { outline: none; border-color: var(--muted); }
 .input.is-invalid, .textarea.is-invalid { border-color: var(--err); }
 .input[type="number"] { font-variant-numeric: tabular-nums; }
-.field-error { margin-top: 4px; color: var(--err); font-size: 0.88em; }
+.field-error { margin-top: 4px; color: var(--err); font-size: var(--fs-sub); }
 .search { position: relative; display: flex; align-items: center; }
 .search .gvu-ico { position: absolute; left: 9px; color: var(--faint); pointer-events: none; }
 .search .input { padding-left: 30px; }
@@ -6217,22 +7259,23 @@ ${themeRules}
 .dd-btn .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .dd-btn .gvu-ico { color: var(--faint); transition: transform var(--t-mid) var(--ease); }
 .dd.is-open .dd-btn .gvu-ico { transform: rotate(180deg); }
-.pop { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 100%; max-width: 360px; max-height: 300px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px rgb(0 0 0 / 0.18); animation: gvu-pop var(--t-mid) var(--ease) both; scrollbar-width: thin; }
+.pop { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: max-content; min-width: 100%; max-width: 360px; max-height: 300px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px rgb(0 0 0 / 0.18); animation: gvu-pop var(--t-mid) var(--ease) both; scrollbar-width: thin; }
 .pop.is-right { left: auto; right: 0; }
+.pop.is-up { top: auto; bottom: calc(100% + 4px); animation-name: gvu-pop-up; }
 .pop-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 7px; background: none; color: var(--fg); text-align: left; }
 .pop-item:hover, .pop-item.is-active { background: var(--hover); }
 .pop-item[aria-selected="true"] { color: var(--accent); font-weight: 560; }
 .pop-item[aria-selected="true"]::after { content: ""; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.pop-item .hint { margin-left: auto; color: var(--faint); font-size: 0.86em; }
+.pop-item .hint { margin-left: auto; padding-left: 12px; color: var(--faint); font-size: var(--fs-sub); }
 .pop-item.is-danger { color: var(--err); }
 .pop-item:disabled { opacity: 0.45; }
 .pop-sep { height: 1px; margin: 4px 6px; background: var(--line); }
-.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: 0.86em; }
+.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: var(--fs-sub); }
 
 /* 底部弹出（手机端的菜单） */
 .sheet-bg { position: absolute; inset: 0; z-index: 30; display: flex; align-items: flex-end; background: rgb(0 0 0 / 0.3); animation: gvu-fade var(--t-mid) ease both; }
 .sheet { width: 100%; max-height: 80%; overflow: auto; padding: 8px 8px max(10px, env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; background: var(--surface); animation: gvu-up var(--t-slow) var(--ease) both; }
-.sheet .pop-item { min-height: 46px; font-size: 1.02em; }
+.sheet .pop-item { min-height: 48px; font-size: 1.02em; }
 .sheet-title { padding: 8px 12px 6px; color: var(--muted); font-size: 0.9em; }
 
 /* 居中确认框：淡入加轻微放大 */
@@ -6241,10 +7284,10 @@ ${themeRules}
 .dialog-title { font-size: 1.08em; font-weight: 650; }
 .dialog-body { margin-top: 8px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-.is-phone .dialog-acts .btn { flex: 1; height: 40px; }
+.is-phone .dialog-acts .btn { flex: 1; }
 
 /* 提示条、空状态、徽章 */
-.banner { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); }
+.banner { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: var(--r-card); border: 1px solid var(--line); background: var(--surface); }
 .banner > .gvu-ico { margin-top: 2px; }
 .banner .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .banner .acts { display: flex; gap: 6px; margin-top: 8px; }
@@ -6256,20 +7299,20 @@ ${themeRules}
 .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 56px 16px; color: var(--muted); text-align: center; }
 .empty > .gvu-ico { color: var(--faint); }
 .empty .acts { display: flex; gap: 8px; margin-top: 6px; }
-.badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: 0.8em; white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: var(--fs-cap); white-space: nowrap; }
 .badge.is-accent { background: var(--tint); color: var(--fg); }
 .badge.is-warn { color: var(--warn); }
 .badge.is-err { color: var(--err); }
 .badge.is-ok { color: var(--ok); }
 
 /* 分组卡片（设置等列表） */
-.section + .section { margin-top: 22px; }
-.section-title { margin: 0 0 8px 2px; color: var(--muted); font-size: 0.86em; font-weight: 560; }
+.section + .section { margin-top: var(--gap-section); }
+.section-title { margin: 0 0 8px 2px; color: var(--muted); font-size: var(--fs-sub); font-weight: 560; }
 .group { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
-.row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 46px; padding: 8px 14px; }
-.row + .row::before { content: ""; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid var(--line); }
+.row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 46px; padding: 8px var(--row-x); }
+.row + .row::before { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-.row-label .hint { color: var(--faint); font-size: 0.86em; }
+.row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
 /* 主题选择：每张卡片是该主题的缩略样张 */
@@ -6289,6 +7332,7 @@ ${themeRules}
 @keyframes gvu-fade { from { opacity: 0; } }
 @keyframes gvu-zoom { from { opacity: 0; transform: scale(0.96); } }
 @keyframes gvu-pop { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes gvu-pop-up { from { opacity: 0; transform: translateY(4px); } }
 @keyframes gvu-up { from { transform: translateY(100%); } }
 @keyframes gvu-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @keyframes gvu-spin { to { transform: rotate(360deg); } }
@@ -6305,16 +7349,75 @@ ${themeRules}
   .pop-item { min-height: 42px; }
 }
 
+/* 手机端：全屏。尺寸变量集中在这里：可点元素至少 --tap（44px），输入框 16px（小于 16px 时 iOS Safari 聚焦会放大页面） */
+.gvu.is-phone { --fs: 15px; --ctl: 44px; --tap: 44px; --fs-input: 16px; --r-card: 14px; --pad: 16px; --row-x: 16px; --gap-section: 24px; }
+.gvu.is-phone input, .gvu.is-phone textarea { font-size: var(--fs-input); }
+.is-phone .overlay { place-items: stretch; background: none; }
+.is-phone .panel { flex-direction: column; width: 100%; height: 100%; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); border: 0; border-radius: 0; box-shadow: none; }
+
+/* 顶部工具条：标题或 ID、页面的操作、关闭。放不下时整组操作换到下一行 */
+/* 工具条和内容区都有淡入动画，各成一层；工具条须在上层，它弹出的下拉才不被内容盖住 */
+.toolbar { position: relative; z-index: 2; flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; min-height: 56px; padding: 4px 8px 4px var(--pad); border-bottom: 1px solid var(--line); background: var(--bg); }
+.toolbar.has-back { padding-left: 8px; }
+.toolbar-start { flex: 1 1 80px; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.toolbar-end { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 2px; margin-left: auto; }
+.toolbar .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.12em; font-weight: 650; }
+.toolbar .data-id { flex: 0 1 auto; max-width: 100%; }
+.toolbar .data-id .dd-btn { width: 100%; gap: 4px; padding-right: 6px; }
+
+/* 页面内容排成一列且不被压缩，空状态才能靠自动外边距在页面里居中 */
+.is-phone .body { display: flex; flex-direction: column; padding: 12px var(--pad) 28px; }
+.is-phone .body > * { flex: none; }
+.is-phone .foot { padding: 10px var(--pad); }
+.is-phone .foot .btn.is-primary { flex: 1; }
+
+/* 底部页签：图标加文字，选中为主题色，选中背景滑动 */
+.phone-tabs { flex: none; padding: 4px 8px max(4px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
+/* 前缀 .is-phone：须压过下面手机端通用的 .is-phone .seg */
+.is-phone .phone-tabs .seg { display: flex; gap: 0; padding: 0; border-radius: 0; background: none; }
+.is-phone .phone-tabs .seg-pill { top: 0; height: 100%; border-radius: 12px; background: var(--tint); box-shadow: none; }
+.is-phone .phone-tabs .seg button { flex: 1; flex-direction: column; gap: 2px; height: 48px; padding: 0 2px; border-radius: 12px; font-size: var(--fs-cap); }
+.is-phone .phone-tabs .seg button[aria-selected="true"] { color: var(--accent); font-weight: 600; }
+.is-phone .phone-tabs .seg svg { width: 20px; height: 20px; }
+
+.is-phone .icon-btn { width: var(--tap); height: var(--tap); }
+.is-phone .btn.is-sm { height: var(--tap); }
+.is-phone .seg { padding: 2px; }
+.is-phone .seg-pill { top: 2px; height: calc(100% - 4px); }
+.is-phone .seg button, .is-phone .seg.is-sm button { height: var(--tap); }
+.toolbar .seg button { padding: 0 12px; }
+.toolbar .seg.is-icons button { min-width: var(--tap); padding: 0 9px; }
+.is-phone .pop { max-width: calc(100vw - 32px); }
+.is-phone .pop-item { min-height: var(--tap); }
+/* 开关：按钮本身 44px 高，轨道和滑块画在里面 */
+.is-phone .switch { width: 52px; height: var(--tap); border-radius: 0; background: none; }
+.is-phone .switch::before { content: ""; position: absolute; left: 4px; top: 9px; width: 44px; height: 26px; border-radius: 13px; background: var(--line-strong); transition: background var(--t-mid); }
+.is-phone .switch::after { top: 11px; left: 6px; width: 22px; height: 22px; }
+.is-phone .switch[aria-checked="true"] { background: none; }
+.is-phone .switch[aria-checked="true"]::before { background: var(--accent); }
+.is-phone .switch[aria-checked="true"]::after { transform: translateX(18px); }
+
+.is-phone .section-title { margin-left: 4px; font-weight: 600; }
+.is-phone .row { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
+
+/* 空状态：在页面里居中，主要操作在下方整行排开 */
+.is-phone .empty { gap: 8px; padding: 28px 16px; }
+.is-phone .body > .empty { margin-block: auto; padding: 32px 24px; }
+.is-phone .body > .empty > .gvu-ico { width: 36px; height: 36px; margin-bottom: 4px; }
+.is-phone .body > .empty > div:not(.acts) { color: var(--fg); font-size: 1.07em; font-weight: 560; }
+.is-phone .empty .acts { flex-direction: column; width: 100%; max-width: 260px; margin-top: 16px; }
+
 /* 各页自己的样式 */
 ${DATA_PAGE_CSS}
 ${PACKAGE_PAGE_CSS}
 ${DEBUG_PAGE_CSS}
+${SCHEMA_PAGE_CSS}
 
 /* 系统开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {
   .gvu *, .gvu *::before, .gvu *::after { transition: none !important; animation: none !important; }
 }
-`;
+`);
 
 // src/ui/mount.jsx
 var HOST_ID = "gvu-panel-host";

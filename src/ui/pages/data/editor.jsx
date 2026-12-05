@@ -7,6 +7,7 @@ import {
   addMember,
   changeAt,
   clamp,
+  limitText,
   memberNameError,
   newMember,
   parseNumber,
@@ -38,8 +39,11 @@ const LONG_TEXT = 40;
  * @property {{closed: Set<string>, toggle: (path: string) => void}} fold
  */
 
+/** 约束提示（见 limitText）：电脑端放在控件旁，手机端放在标题下方；超出时标红。 */
+const Limit = ({ info }) => info && <span class={cx('dv-limit num', info.over && 'is-over')}>{info.text}</span>;
+
 /** 数字框：可输入、两侧步进，失焦时越界取边界；输入的不是数字时原样记下，由校验报错。 */
-function NumberField({ leaf, value, onChange, label, disabled }) {
+function NumberField({ leaf, value, onChange, label, disabled, limit }) {
   const [text, setText] = useState(String(value));
   const focused = useRef(false);
   useEffect(() => {
@@ -85,35 +89,26 @@ function NumberField({ leaf, value, onChange, label, disabled }) {
       <button type="button" class="dv-step" aria-label={`${label}增加`} disabled={disabled || (leaf.max !== undefined && current >= leaf.max)} onClick={() => step(1)}>
         <Icon name="plus" size={14} />
       </button>
-      {leaf.min !== undefined && (
-        <span class="dv-limit num">
-          {leaf.min}–{leaf.max}
-        </span>
-      )}
+      <Limit info={limit} />
     </span>
   );
 }
 
 /** 文字：单行，字数上限较大或内容较长时多行；有上限时显示字数。 */
-function TextField({ leaf, value, onChange, label, disabled }) {
+function TextField({ leaf, value, onChange, label, disabled, limit }) {
   // 只在显示时决定一次：输入中途换控件会丢失焦点
   const [long] = useState(() => (leaf.maxLength ?? 0) > LONG_TEXT || value.length > LONG_TEXT || value.includes('\n'));
-  const count = [...value].length;
   const props = { value, 'aria-label': label, disabled, onInput: event => onChange(event.currentTarget.value) };
   return (
     <span class={cx('dv-text', long && 'is-long')}>
       {long ? <textarea class="textarea" rows={3} {...props} /> : <input class="input" type="text" {...props} />}
-      {leaf.maxLength !== undefined && (
-        <span class={cx('dv-limit num', count > leaf.maxLength && 'is-over')}>
-          {count}/{leaf.maxLength}
-        </span>
-      )}
+      <Limit info={limit} />
     </span>
   );
 }
 
 /** 字符串数组：标签，可删除，末尾输入后回车添加；到达项数上限时不再显示输入框。 */
-function TagsField({ leaf, value, onChange, label, disabled }) {
+function TagsField({ leaf, value, onChange, label, disabled, limit }) {
   const [text, setText] = useState('');
   const full = leaf.maxItems !== undefined && value.length >= leaf.maxItems;
   // 从输入框本身取值：回车或失焦时状态可能还没更新
@@ -150,11 +145,7 @@ function TagsField({ leaf, value, onChange, label, disabled }) {
           onBlur={add}
         />
       )}
-      {leaf.maxItems !== undefined && (
-        <span class={cx('dv-limit num', value.length > leaf.maxItems && 'is-over')}>
-          {value.length}/{leaf.maxItems}
-        </span>
-      )}
+      <Limit info={limit} />
     </span>
   );
 }
@@ -202,6 +193,8 @@ function NameInput({ initial = '', siblings, label, onDone }) {
     return pushLayer(() => finish(null));
   }, []);
   const submit = () => {
+    // 回车确认后输入框随即移除，随后的失焦不再处理
+    if (done.current) return;
     const name = input.current.value.trim();
     if (name === '' || name === initial) return finish(null);
     const problem = memberNameError(name, siblings);
@@ -252,12 +245,15 @@ function MemberMenu({ name, onRename, onRemove }) {
  * @param {{label: string, leaf: object, segments: string[], ctx: EditContext, member?: {siblings: string[], onRename: (name: string) => void, onRemove: () => void}}} props
  */
 function LeafRow({ label, leaf, segments, ctx, member }) {
+  const { layout } = usePanel();
   const [renaming, setRenaming] = useState(false);
   const value = valueAt(ctx.draft.data, segments);
   const change = changeAt(ctx.schema, ctx.loaded, ctx.draft, segments);
   const error = ctx.errors[pointer(segments)];
-  // 与 TextField 相同，只在显示时决定一次
-  const [wide] = useState(() => leaf.type === 'str[]' || (leaf.type === 'str' && ((leaf.maxLength ?? 0) > LONG_TEXT || value.length > LONG_TEXT || value.includes('\n'))));
+  const limit = limitText(leaf, value);
+  const phone = layout === 'phone';
+  // 手机端文字、文字列表、选项的控件占满整行，标题在上
+  const wide = leaf.type === 'str' || leaf.type === 'str[]' || leaf.type === 'enum';
   const key = renaming ? (
     <NameInput
       initial={label}
@@ -269,13 +265,23 @@ function LeafRow({ label, leaf, segments, ctx, member }) {
       }}
     />
   ) : (
-    label
+    <span class="dv-title">{label}</span>
   );
   return (
     <div class={cx('dv-row', change && 'is-changed', wide && 'is-wide')}>
-      <span class="dv-key">{key}</span>
+      <span class="dv-key">
+        {key}
+        {phone && <Limit info={limit} />}
+      </span>
       <span class="dv-val">
-        <LeafControl leaf={leaf} value={value} label={label} disabled={ctx.disabled} onChange={next => ctx.update(draft => setValue(draft, segments, next))} />
+        <LeafControl
+          leaf={leaf}
+          value={value}
+          label={label}
+          disabled={ctx.disabled}
+          limit={phone ? null : limit}
+          onChange={next => ctx.update(draft => setValue(draft, segments, next))}
+        />
       </span>
       {change === 'changed' && (
         <IconButton icon="undo" label={`还原 ${label}`} class="dv-revert" disabled={ctx.disabled} onClick={() => ctx.update(draft => revertLeaf(ctx.schema, ctx.loaded, draft, segments))} />
@@ -379,10 +385,11 @@ function Children({ node, segments, ctx }) {
 
 /**
  * 编辑视图。
- * @param {{id: string, schema: object, loaded: object, defaults: object, draft: import('./draft.js').Draft, update: EditContext['update'], errors: Record<string, string>, disabled: boolean}} props
+ * @param {{id: string, foldKey?: string, schema: object, loaded: object, defaults: object, draft: import('./draft.js').Draft, update: EditContext['update'], errors: Record<string, string>, disabled: boolean}} props
+ *   foldKey 是记住折叠状态用的键，默认为 id；别处复用编辑视图时另给一个，免得与变量页互相影响
  */
-export function Editor({ id, ...props }) {
-  const fold = useCollapsed(id);
+export function Editor({ id, foldKey = id, ...props }) {
+  const fold = useCollapsed(foldKey);
   const ctx = { ...props, fold };
   const { schema } = props;
   return (

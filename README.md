@@ -56,9 +56,9 @@
 
 ```js
 try {
-  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
-} catch {
   await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
+} catch {
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
 }
 ```
 

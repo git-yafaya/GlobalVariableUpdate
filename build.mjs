@@ -46,7 +46,7 @@ for (const [ref, suffix, note] of scripts) {
     type: 'script',
     enabled: false,
     name: 'GlobalVarUpdate（GVU）',
-    content: `try {\n  await import('${cdn('testingcf.jsdelivr.net')}');\n} catch {\n  await import('${cdn('cdn.jsdelivr.net')}');\n}\n`,
+    content: `try {\n  await import('${cdn('cdn.jsdelivr.net')}');\n} catch {\n  await import('${cdn('testingcf.jsdelivr.net')}');\n}\n`,
     info: `${intro}\n${note}\n说明：https://github.com/${REPO}`,
     button: { enabled: true, buttons: [] },
     data: {},

@@ -56,9 +56,9 @@ Requires SillyTavern and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Run
 
 ```js
 try {
-  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
-} catch {
   await import('https://cdn.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
+} catch {
+  await import('https://testingcf.jsdelivr.net/gh/git-yafaya/GlobalVariableUpdate@latest/dist/gvu.js');
 }
 ```
 

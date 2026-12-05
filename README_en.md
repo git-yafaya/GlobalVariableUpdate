@@ -8,7 +8,7 @@ Lets global worldbooks keep their own floor variables, without interfering with 
 
 [中文](README.md) · [Release notes](NOTICE.md) (Chinese) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
 
-![version](https://img.shields.io/badge/version-0.3.0_dev-4c6ef5)
+![version](https://img.shields.io/badge/version-0.4.0_dev-4c6ef5)
 ![license](https://img.shields.io/badge/license-MIT-2f9e44)
 ![runs on](https://img.shields.io/badge/runs_on-SillyTavern_%2B_Tavern_Helper-868e96)
 
@@ -62,7 +62,7 @@ try {
 }
 ```
 
-If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. The script always loads the latest release, possibly a few days late. To stay on one minor version, replace latest in the addresses with that version (such as 0.3); you will then only receive its fixes automatically.
+If the first address is unreachable, the script falls back to the second. If neither works, paste the entire content of [`dist/gvu.js`](dist/gvu.js) into the script instead. The script always loads the latest release, possibly a few days late. To stay on one minor version, replace latest in the addresses with that version (such as 0.4); you will then only receive its fixes automatically.
 
 ## Usage
 
@@ -72,8 +72,9 @@ Click "GVU 面板" in the magic wand menu to open the panel (the interface is in
 | --- | --- |
 | 变量 (Variables) | View the GVU data in the current chat, edit the data of the latest reply, run maintenance, and clear data left by unmounted worldbooks |
 | GVU 包 (GVU packages) | Review imported GVU packages; import a GVU package, with regexes placed globally, in the current preset, or in the current character; create a package: pick worldbooks and regexes, set their pairing, and generate a GVU package (a JSON file) |
+| 结构 (Structure) | For worldbook authors, shown after turning it on in 设置 (Settings): edit each ID's structure and initial variables visually or as source, and save them back to the worldbook |
 | 调试 (Debug) | Shown after turning it on in 设置 (Settings): versions, mounted IDs, how each update block in the latest reply was applied, and warnings and errors; can be copied as a report |
-| 设置 (Settings) | Choose a theme, configure the data display under replies and the script buttons above the input box, and turn on the debug page |
+| 设置 (Settings) | Choose a theme, configure the data display under replies and the script buttons above the input box, and turn on the structure and debug pages |
 
 By default, a "GVU 面板" button appears above the input box. Each maintenance operation also has a button, hidden by default; turn them on in the panel's 设置 (Settings) page.
 

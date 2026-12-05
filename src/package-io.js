@@ -53,6 +53,13 @@ export function locationLabel(location) {
   return `角色 · ${location.目标}`;
 }
 
+/**
+ * 提示词模板扩展（ST-Prompt-Template）的 activateRegex 把临时正则直接放进本页的全局正则：名称为零宽空格加 ID，
+ * 不单独保存，载入时清掉（该扩展 dist/index.js）。它只存在于本页，碰上别的保存时也会被带到服务器。核对和写入都不计入，写入时原样留在本页。
+ */
+const isTemporaryRegex = script => String(script?.scriptName ?? '').startsWith('\u200b');
+const persistentRegexes = scripts => scripts.filter(script => !isTemporaryRegex(script));
+
 /** 读取目标位置当前的正则（内存）。角色列表中的卡片可能只是精简数据，写入前用 loadRegexes。 */
 function readRegexes(location) {
   const ctx = st();
@@ -68,7 +75,7 @@ function readRegexes(location) {
 async function writeRegexes(location, scripts) {
   const ctx = st();
   if (location.类型 === '全局') {
-    ctx.extensionSettings.regex = scripts;
+    ctx.extensionSettings.regex = [...scripts, ...ctx.extensionSettings.regex.filter(isTemporaryRegex)];
     ctx.saveSettingsDebounced();
     return;
   }
@@ -105,7 +112,7 @@ async function fetchCharacterRegexes(avatar) {
 async function readSavedRegexes(location) {
   if (location.类型 === '角色') return fetchCharacterRegexes(location.avatar);
   const saved = await postJson('/api/settings/get', {});
-  if (location.类型 === '全局') return JSON.parse(saved.settings)?.extension_settings?.regex ?? [];
+  if (location.类型 === '全局') return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
   const keys = PRESET_SETTING_KEYS[location.api];
   if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
   const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
@@ -120,9 +127,9 @@ export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** 用于生成计划和写入的正则列表，一律以服务器上的为准。 */
 export const loadRegexes = location => readSavedRegexes(location);
 
-/** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。不计字段顺序。 */
+/** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。不计字段顺序和临时正则。 */
 function pageMatchesServer(location, server) {
-  return location.类型 === '角色' || sameData(readRegexes(location), server);
+  return location.类型 === '角色' || sameData(persistentRegexes(readRegexes(location)), server);
 }
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -419,7 +426,7 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     return;
   }
   if (!pageMatchesServer(location, scripts)) {
-    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
+    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;
   }

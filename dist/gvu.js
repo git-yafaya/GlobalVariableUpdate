@@ -5193,6 +5193,8 @@ function locationLabel(location) {
   if (location.类型 === "预设") return `预设 · ${location.目标}`;
   return `角色 · ${location.目标}`;
 }
+var isTemporaryRegex = (script) => String(script?.scriptName ?? "").startsWith("​");
+var persistentRegexes = (scripts) => scripts.filter((script) => !isTemporaryRegex(script));
 function readRegexes(location) {
   const ctx = st();
   let scripts;
@@ -5205,7 +5207,7 @@ function readRegexes(location) {
 async function writeRegexes(location, scripts) {
   const ctx = st();
   if (location.类型 === "全局") {
-    ctx.extensionSettings.regex = scripts;
+    ctx.extensionSettings.regex = [...scripts, ...ctx.extensionSettings.regex.filter(isTemporaryRegex)];
     ctx.saveSettingsDebounced();
     return;
   }
@@ -5234,7 +5236,7 @@ async function fetchCharacterRegexes(avatar) {
 async function readSavedRegexes(location) {
   if (location.类型 === "角色") return fetchCharacterRegexes(location.avatar);
   const saved = await postJson("/api/settings/get", {});
-  if (location.类型 === "全局") return JSON.parse(saved.settings)?.extension_settings?.regex ?? [];
+  if (location.类型 === "全局") return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
   const keys = PRESET_SETTING_KEYS[location.api];
   if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
   const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
@@ -5246,7 +5248,7 @@ async function readSavedRegexes(location) {
 var sameJson = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var loadRegexes = (location) => readSavedRegexes(location);
 function pageMatchesServer(location, server) {
-  return location.类型 === "角色" || sameData(readRegexes(location), server);
+  return location.类型 === "角色" || sameData(persistentRegexes(readRegexes(location)), server);
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function settleWithServer(location, server) {
@@ -5473,7 +5475,7 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     return;
   }
   if (!pageMatchesServer(location, scripts)) {
-    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
+    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
     return;
   }

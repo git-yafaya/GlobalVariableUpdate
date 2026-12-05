@@ -302,6 +302,22 @@ test('正则写入的安全核对：本页与服务器只是字段顺序不同�
   assert.equal(env.serverRegex.length, 3);
 });
 
+test('正则写入的安全核对：提示词模板放在本页的临时正则不计入核对，写入后仍留在本页', async () => {
+  const existing = nativeRegex('已有');
+  const savedTemporary = { ...nativeRegex('旧临时'), scriptName: '\u200bold' };
+  const pageTemporary = { ...nativeRegex('临时'), scriptName: '\u200bnew' };
+  env.serverRegex = [existing, savedTemporary];
+  env.extensionSettings.regex = [structuredClone(existing), pageTemporary];
+  const pkg = demoPackage();
+  const location = { 类型: '全局' };
+  const preview = await io.buildPreview(pkg, location);
+  const plan = io.toPlan([], preview.regexes, preview.baseline);
+  await io.writePending(pkg, plan, location);
+  assert.deepEqual(states(plan.regexes), ['已写入', '已写入']);
+  assert.equal(env.extensionSettings.regex.length, 4);
+  assert.deepEqual(env.extensionSettings.regex.at(-1), pageTemporary);
+});
+
 test('覆盖同名正则时沿用它的唯一 ID，原地替换；ID 重复时改用新 ID', async () => {
   env.serverRegex = [nativeRegex('隐藏', { id: 'keep', findRegex: '/old/' }), nativeRegex('其他', { id: 'dup' }), nativeRegex('隐藏', { id: 'dup' })];
   env.extensionSettings.regex = structuredClone(env.serverRegex);

@@ -350,8 +350,10 @@ function initializeMissing(decls, floor) {
   return updates.map(update => update.id);
 }
 
-/** 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>）。 */
+/** 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>），开场白除外。 */
 function placeStatusPlaceholders(messageId) {
+  // 开场白是角色卡写好的正文，有的卡按开场白原文挂载自己的开场页，补了占位符就认不出；与 MVU 相同，开场白不补（第六节）
+  if (messageId === 0) return;
   const message = isAssistantFloor(messageId);
   // 新建 swipe 时切换事件早于生成，此时正文为空：不往空候选里补占位符
   if (!message || stripStatusPlaceholders(message.message).trim() === '') return;

@@ -873,10 +873,17 @@ test('状态栏占位符：结算后补在回复末尾，续写后挪回末尾�
   assert.doesNotMatch(combined.prompt, /PlaceHolder/);
 });
 
-test('打开聊天时初始化开场白楼层，同时补上状态栏占位符', async () => {
-  const env = await setup({ chat: [ai('开场白')] });
+test('打开聊天时初始化开场白楼层，但不改开场白正文；之后的 AI 回复照常补占位符', async () => {
+  const env = await setup({ chat: [ai('[[开场页]]')] });
   assert.equal(valueOf(env, 0), 1);
-  assert.equal(env.chat[0].message, '开场白\n\n<GlobalStatusPlaceHolderImpl_aaa/>');
+  assert.equal(env.chat[0].message, '[[开场页]]');
+  await env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    return env.chat.push(ai(`正文${set('aaa', 7)}`)) - 1;
+  });
+  assert.equal(valueOf(env, 2), 7);
+  assert.match(env.chat[2].message, /\n\n<GlobalStatusPlaceHolderImpl_aaa\/>$/);
+  assert.equal(env.chat[0].message, '[[开场页]]');
 });
 
 test('作者配了对模型隐藏占位符的正则：续写写回的正文不含占位符，结算后补回末尾', async () => {

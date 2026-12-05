@@ -1,7 +1,11 @@
 // GVU 包的导入、导出与正则读写：读取包文件、正则位置、导入预览与计划、写入与服务器核对、导入记录、新建包。不涉及界面。
+import { sameData } from './core.js';
 import { logWarn } from './debug-log.js';
 import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKey, validatePackage } from './package.js';
-import { hostDocument as parentDocument, hostWindow as parentWindow, tavern as st } from './host.js';
+import { hostDocument as parentDocument, hostWindow as parentWindow } from './host.js';
+
+/** 主页面的 SillyTavern：正则和设置直接在它的内存上读写，不经过酒馆助手给脚本的那一层。 */
+const st = () => parentWindow.SillyTavern.getContext();
 
 const INDEX_KEY = '导入记录';
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
@@ -116,11 +120,29 @@ export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** 用于生成计划和写入的正则列表，一律以服务器上的为准。 */
 export const loadRegexes = location => readSavedRegexes(location);
 
-/** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。 */
+/** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。不计字段顺序。 */
 function pageMatchesServer(location, server) {
-  return location.类型 === '角色' || sameJson(readRegexes(location), server);
+  return location.类型 === '角色' || sameData(readRegexes(location), server);
 }
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** 本页与服务器不一致时先等一会儿再读：可能只是酒馆还没把刚才的修改存下（全局设置延时保存）。返回最后读到的服务器正则。 */
+async function settleWithServer(location, server) {
+  let latest = server;
+  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS && !pageMatchesServer(location, latest); attempt += 1) {
+    await sleep(SAVE_CHECK_INTERVAL_MS);
+    latest = structuredClone(await loadRegexes(location));
+  }
+  return latest;
+}
+
+/** 本页与服务器的正则差在哪，写进调试页，供排查。 */
+function describeMismatch(page, server) {
+  if (page.length !== server.length) return `本页 ${page.length} 条，服务器上 ${server.length} 条`;
+  const index = page.findIndex((script, at) => !sameData(script, server[at]));
+  const fields = Object.keys({ ...page[index], ...server[index] }).filter(key => !sameData(page[index]?.[key], server[index]?.[key]));
+  return `第 ${index + 1} 条（${page[index]?.scriptName ?? '无名'}）的 ${fields.join('、')} 不同`;
+}
 
 /** 等到服务器上的正则与预期一致；全局设置是延时保存的，需要多读几次。 */
 async function waitForSavedRegexes(location, expected) {
@@ -390,7 +412,14 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     items = items.filter(item => item.状态 !== '已写入');
     if (items.length === 0) return;
   }
+  try {
+    scripts = await settleWithServer(location, scripts);
+  } catch (error) {
+    for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', error.message);
+    return;
+  }
   if (!pageMatchesServer(location, scripts)) {
+    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;
   }

@@ -4281,6 +4281,7 @@ function regexStage(regex) {
 }
 
 // src/package-io.js
+var st = () => hostWindow2.SillyTavern.getContext();
 var INDEX_KEY = "导入记录";
 var DOWNLOAD_URL_LIFETIME_MS = 6e4;
 var UNSAFE_FILE_CHARS = /[\\/:*?"<>|\u0000-\u001f]/g;
@@ -4294,7 +4295,7 @@ var PRESET_SETTING_KEYS = {
   novel: ["novelai_settings", "novelai_setting_names"]
 };
 function currentLocations() {
-  const ctx = tavern();
+  const ctx = st();
   const presetManager = ctx.getPresetManager();
   const presetName = presetManager?.getSelectedPresetName();
   const character = ctx.characterId === void 0 ? null : ctx.characters[ctx.characterId];
@@ -4315,7 +4316,7 @@ function locationLabel(location) {
   return `角色 · ${location.目标}`;
 }
 function readRegexes(location) {
-  const ctx = tavern();
+  const ctx = st();
   let scripts;
   if (location.类型 === "全局") scripts = ctx.extensionSettings.regex;
   else if (location.类型 === "预设") {
@@ -4324,7 +4325,7 @@ function readRegexes(location) {
   return Array.isArray(scripts) ? scripts : [];
 }
 async function writeRegexes(location, scripts) {
-  const ctx = tavern();
+  const ctx = st();
   if (location.类型 === "全局") {
     ctx.extensionSettings.regex = scripts;
     ctx.saveSettingsDebounced();
@@ -4342,7 +4343,7 @@ async function writeRegexes(location, scripts) {
   await host.writeExtensionField(index, "regex_scripts", scripts);
 }
 async function postJson(url, body) {
-  const response = await hostWindow2.fetch(url, { method: "POST", headers: tavern().getRequestHeaders(), body: JSON.stringify(body) });
+  const response = await hostWindow2.fetch(url, { method: "POST", headers: st().getRequestHeaders(), body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`${url} 返回 ${response.status}`);
   return response.json();
 }
@@ -4367,9 +4368,23 @@ async function readSavedRegexes(location) {
 var sameJson = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var loadRegexes = (location) => readSavedRegexes(location);
 function pageMatchesServer(location, server) {
-  return location.类型 === "角色" || sameJson(readRegexes(location), server);
+  return location.类型 === "角色" || sameData(readRegexes(location), server);
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function settleWithServer(location, server) {
+  let latest = server;
+  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS && !pageMatchesServer(location, latest); attempt += 1) {
+    await sleep(SAVE_CHECK_INTERVAL_MS);
+    latest = structuredClone(await loadRegexes(location));
+  }
+  return latest;
+}
+function describeMismatch(page, server) {
+  if (page.length !== server.length) return `本页 ${page.length} 条，服务器上 ${server.length} 条`;
+  const index = page.findIndex((script, at) => !sameData(script, server[at]));
+  const fields = Object.keys({ ...page[index], ...server[index] }).filter((key) => !sameData(page[index]?.[key], server[index]?.[key]));
+  return `第 ${index + 1} 条（${page[index]?.scriptName ?? "无名"}）的 ${fields.join("、")} 不同`;
+}
 async function waitForSavedRegexes(location, expected) {
   let saved = [];
   for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
@@ -4380,7 +4395,7 @@ async function waitForSavedRegexes(location, expected) {
   return saved;
 }
 function isLocationAllowed(location) {
-  const settings = tavern().extensionSettings;
+  const settings = st().extensionSettings;
   if (location.类型 === "全局") return true;
   if (location.类型 === "预设") return Boolean(settings.preset_allowed_regex?.[location.api]?.includes(location.目标));
   return Boolean(settings.character_allowed_regex?.includes(location.avatar));
@@ -4445,7 +4460,7 @@ function finalRegexName(item) {
   return item.choice === "overwrite" ? item.matches[item.matchIndex].script.scriptName : item.rename;
 }
 function toPlan(bookItems, regexItems, regexBaseline) {
-  const ctx = tavern();
+  const ctx = st();
   return {
     notices: /* @__PURE__ */ new Set(),
     /** 预览时目标位置的整组正则；写入时目标须仍是这个样子，或是上次写入后的样子 */
@@ -4482,7 +4497,7 @@ async function refreshWorldbookCache(name, saved) {
   if (saved) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
-  tavern().reloadWorldInfoEditor?.(name);
+  st().reloadWorldInfoEditor?.(name);
 }
 async function refreshWorldbookPage(plan, name, saved) {
   try {
@@ -4573,7 +4588,14 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     items = items.filter((item) => item.状态 !== "已写入");
     if (items.length === 0) return;
   }
+  try {
+    scripts = await settleWithServer(location, scripts);
+  } catch (error) {
+    for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", error.message);
+    return;
+  }
   if (!pageMatchesServer(location, scripts)) {
+    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
     return;
   }
@@ -4644,7 +4666,7 @@ async function writePending(pkg, plan, location, onProgress = () => {
   }
   if (books.length > 0) {
     try {
-      await tavern().updateWorldInfoList();
+      await st().updateWorldInfoList();
     } catch (error) {
       plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
     }
@@ -4661,7 +4683,7 @@ async function refreshRegexView(plan, location) {
     return;
   }
   try {
-    await tavern().reloadCurrentChat();
+    await st().reloadCurrentChat();
   } catch (error) {
     logWarn("导入正则后重新载入聊天失败", error);
     plan.notices.add("正则未出现，请刷新页面");
@@ -4775,7 +4797,7 @@ async function packingSources() {
       errors.push(`读取${locationLabel(location)}的正则失败：${error.message}`);
     }
   }
-  return { books: tavern().getWorldInfoNames(), sources, errors };
+  return { books: st().getWorldInfoNames(), sources, errors };
 }
 function pairRegexes(bookNames, regexNames, owners) {
   if (bookNames.length === 1) return /* @__PURE__ */ new Map([[bookNames[0], [...regexNames]]]);
@@ -4788,7 +4810,7 @@ async function makePackage(meta, bookNames, regexes, owners) {
   const pairs = pairRegexes(bookNames, [...new Set(selected.map((script) => script.scriptName))], owners);
   const worldbooks = [];
   for (const name of bookNames) {
-    const data = await tavern().loadWorldInfo(name);
+    const data = await st().loadWorldInfo(name);
     if (!data) throw new Error(`读取世界书“${name}”失败`);
     worldbooks.push({ name, data: structuredClone(data), regexNames: pairs.get(name) });
   }

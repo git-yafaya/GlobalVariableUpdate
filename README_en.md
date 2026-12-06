@@ -14,6 +14,8 @@ Lets global worldbooks keep their own floor variables, without interfering with 
 
 </div>
 
+https://github.com/user-attachments/assets/e79763f1-5378-4902-856b-d2dce7e76e4c
+
 ---
 
 ## What it does
@@ -107,6 +109,14 @@ await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
 ```
 
 After changing the code, build again, then disable and re-enable the script to load the new version. The install addresses read `dist/gvu.js` from the repository, so rebuild and commit it together with source changes.
+
+[`video/`](video/) is the Remotion project for the promo video and the beginner tutorial video (both in Chinese). Run in that folder:
+
+```bash
+npm install
+npm run music            # generate the soundtrack
+npm run render:tutorial  # render the tutorial to video/out/; use render:promo for the promo
+```
 
 ## Acknowledgements
 

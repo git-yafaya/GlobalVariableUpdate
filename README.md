@@ -14,6 +14,8 @@
 
 </div>
 
+https://github.com/user-attachments/assets/e79763f1-5378-4902-856b-d2dce7e76e4c
+
 ---
 
 ## 它做什么
@@ -105,6 +107,14 @@ await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
 ```
 
 改完代码后先构建，再关闭并重新启用该脚本，即可加载新版本。安装地址读取的是仓库中的 `dist/gvu.js`，修改源码后须重新构建并一并提交。
+
+[`video/`](video/) 是宣传片和新手教程视频的 Remotion 工程，在该目录下运行：
+
+```bash
+npm install
+npm run music            # 生成配乐
+npm run render:tutorial  # 渲染新手教程到 video/out/，宣传片用 render:promo
+```
 
 ## 致谢
 

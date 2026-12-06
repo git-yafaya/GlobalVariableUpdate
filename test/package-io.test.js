@@ -350,7 +350,7 @@ test('覆盖同名正则时沿用它的唯一 ID，原地替换；ID 重复时�
   assert.notEqual(io.toPlan([], preview.regexes, preview.baseline).regexes[0].id, 'dup');
 });
 
-test('已安装：按导入时间从新到旧，标出已不存在和未写入的项，读不到时不判断', async t => {
+test('已安装：按导入时间从新到旧，标出已不存在和未写入的项，只读本页内存', async t => {
   t.mock.method(console, 'warn', () => {});
   await importAll(demoPackage());
   io.updateRecord('更早', () => ({ 时间: '2000-01-01T00:00:00.000Z', 世界书: {}, 正则: {} }));
@@ -371,8 +371,8 @@ test('已安装：按导入时间从新到旧，标出已不存在和未写入�
 
   env.settingsFail = true;
   cards = await io.loadInstalled();
-  assert.equal(cards[0].books[0].exists, true, '名单读不到时不判断');
-  assert.equal(cards[0].others[0].exists, true);
+  assert.equal(cards[0].books[0].exists, false, '读本页内存，不请求整份设置');
+  assert.equal(cards[0].others[0].exists, false);
 
   const partial = io.describeRecord({ 世界书: { 书: { 名称: '书', 正则: ['没写入'] } }, 正则: {} }, new Set(['书']), new Set());
   assert.deepEqual(partial.books[0].regexes, [{ name: '没写入', exists: false, written: false }]);

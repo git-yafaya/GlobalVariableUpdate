@@ -635,11 +635,12 @@ export const isPlanDone = plan => [...plan.books, ...plan.regexes].every(item =>
 
 // ── 已安装（导入记录） ──
 
-/** 记录位置现有的正则 ID；读取失败时为 null，此时不判断是否已删除。 */
+/** 记录位置现有的正则 ID；读取失败时为 null，此时不判断是否已删除。全局和预设读本页内存：从服务器读要下载整份设置（含全部预设，常有数 MB），网速慢时包页会一直停在加载中。 */
 async function existingRegexIds(location) {
   if (!location) return new Set();
   try {
-    return new Set((await loadRegexes(location)).map(script => script.id));
+    const scripts = location.类型 === '角色' ? await loadRegexes(location) : readRegexes(location);
+    return new Set(scripts.map(script => script.id));
   } catch (error) {
     logWarn('读取导入记录的正则位置失败', error);
     return null;
@@ -648,7 +649,7 @@ async function existingRegexIds(location) {
 
 /**
  * 记录卡片的内容：每本世界书及其配对正则、其他正则，各项是否仍存在。未写入的正则按原名列出并视为不存在。
- * @param {Set<string> | null} bookNames 服务器上的世界书名单；读不到时为 null，不判断世界书是否还在
+ * @param {Set<string>} bookNames 现有的世界书名单
  * @param {Set<string> | null} regexIds 记录位置现有的正则 ID；读不到时为 null
  */
 export function describeRecord(record, bookNames, regexIds) {
@@ -660,22 +661,16 @@ export function describeRecord(record, bookNames, regexIds) {
   const recordBooks = Object.values(record.世界书 ?? {});
   const paired = new Set(recordBooks.flatMap(book => book.正则 ?? []));
   return {
-    books: recordBooks.map(book => ({ name: book.名称, exists: bookNames === null || bookNames.has(book.名称), regexes: (book.正则 ?? []).map(regex) })),
+    books: recordBooks.map(book => ({ name: book.名称, exists: bookNames.has(book.名称), regexes: (book.正则 ?? []).map(regex) })),
     others: Object.keys(record.正则 ?? {})
       .filter(original => !paired.has(original))
       .map(regex),
   };
 }
 
-/** 已安装的包，按导入时间从新到旧。世界书名单以服务器为准：页面名单刷新失败时不会报错。 */
+/** 已安装的包，按导入时间从新到旧。世界书名单读本页内存，原因同上。 */
 export async function loadInstalled() {
-  const bookNames = await serverWorldNames().then(
-    names => new Set(names),
-    error => {
-      logWarn('读取世界书名单失败', error);
-      return null;
-    },
-  );
+  const bookNames = new Set(st().getWorldInfoNames());
   const records = Object.entries(readIndex()).sort(([, a], [, b]) => String(b.时间).localeCompare(String(a.时间)));
   const regexIds = await Promise.all(records.map(([, record]) => existingRegexIds(record.位置)));
   return records.map(([name, record], index) => ({ name, record, ...describeRecord(record, bookNames, regexIds[index]) }));

@@ -1,4 +1,4 @@
-// GlobalVarUpdate（GVU）0.4.2：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
+// GlobalVarUpdate（GVU）0.4.3：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -4941,7 +4941,7 @@ var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied}
 var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
-  const lines = [`GVU ${"0.4.2"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
+  const lines = [`GVU ${"0.4.3"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
   if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
   else {
     lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
@@ -5027,7 +5027,7 @@ function DebugPage() {
   ] });
   return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
     /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
-      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.2" }) }),
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.3" }) }),
       /* @__PURE__ */ a3(Row, { label: "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
       /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
     ] }) }),
@@ -5683,7 +5683,8 @@ var isPlanDone = (plan) => [...plan.books, ...plan.regexes].every((item) => item
 async function existingRegexIds(location) {
   if (!location) return /* @__PURE__ */ new Set();
   try {
-    return new Set((await loadRegexes(location)).map((script) => script.id));
+    const scripts = location.类型 === "角色" ? await loadRegexes(location) : readRegexes(location);
+    return new Set(scripts.map((script) => script.id));
   } catch (error) {
     logWarn("读取导入记录的正则位置失败", error);
     return null;
@@ -5698,18 +5699,12 @@ function describeRecord(record2, bookNames, regexIds) {
   const recordBooks = Object.values(record2.世界书 ?? {});
   const paired = new Set(recordBooks.flatMap((book) => book.正则 ?? []));
   return {
-    books: recordBooks.map((book) => ({ name: book.名称, exists: bookNames === null || bookNames.has(book.名称), regexes: (book.正则 ?? []).map(regex) })),
+    books: recordBooks.map((book) => ({ name: book.名称, exists: bookNames.has(book.名称), regexes: (book.正则 ?? []).map(regex) })),
     others: Object.keys(record2.正则 ?? {}).filter((original) => !paired.has(original)).map(regex)
   };
 }
 async function loadInstalled() {
-  const bookNames = await serverWorldNames().then(
-    (names) => new Set(names),
-    (error) => {
-      logWarn("读取世界书名单失败", error);
-      return null;
-    }
-  );
+  const bookNames = new Set(st().getWorldInfoNames());
   const records = Object.entries(readIndex()).sort(([, a4], [, b]) => String(b.时间).localeCompare(String(a4.时间)));
   const regexIds = await Promise.all(records.map(([, record2]) => existingRegexIds(record2.位置)));
   return records.map(([name, record2], index) => ({ name, record: record2, ...describeRecord(record2, bookNames, regexIds[index]) }));
@@ -7326,7 +7321,7 @@ function SettingsPage() {
     ) }) }) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "作者工具", children: /* @__PURE__ */ a3(AuthorTools, {}) }),
-    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.2" }) }) }) })
+    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.4.3" }) }) }) })
   ] });
 }
 

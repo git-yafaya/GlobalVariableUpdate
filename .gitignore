@@ -13,3 +13,6 @@ dist/*
 CLAUDE.local.md
 .claude/launch.json
 examples/
+
+# Agent Team 工作目录
+.team/

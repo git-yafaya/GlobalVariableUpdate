@@ -108,10 +108,18 @@ async function fetchCharacterRegexes(avatar) {
 }
 
 
-/** 从服务器读回已保存的正则；读不到时抛出错误。 */
-async function readSavedRegexes(location) {
+const readSettings = () => postJson('/api/settings/get', {});
+
+/** 每一轮核对各用自己的响应；只读角色卡时无需请求整份设置。 */
+function settingsForRound() {
+  let response;
+  return () => (response ??= readSettings());
+}
+
+/** 用于核对和写入的正则列表，一律以服务器上的为准。 */
+export async function loadRegexes(location, getSettings = readSettings) {
   if (location.类型 === '角色') return fetchCharacterRegexes(location.avatar);
-  const saved = await postJson('/api/settings/get', {});
+  const saved = await getSettings();
   if (location.类型 === '全局') return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
   const keys = PRESET_SETTING_KEYS[location.api];
   if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
@@ -124,24 +132,11 @@ async function readSavedRegexes(location) {
 
 export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-/** 用于生成计划和写入的正则列表，一律以服务器上的为准。 */
-export const loadRegexes = location => readSavedRegexes(location);
-
 /** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。不计字段顺序和临时正则。 */
 function pageMatchesServer(location, server) {
   return location.类型 === '角色' || sameData(persistentRegexes(readRegexes(location)), server);
 }
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-/** 本页与服务器不一致时先等一会儿再读：可能只是酒馆还没把刚才的修改存下（全局设置延时保存）。返回最后读到的服务器正则。 */
-async function settleWithServer(location, server) {
-  let latest = server;
-  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS && !pageMatchesServer(location, latest); attempt += 1) {
-    await sleep(SAVE_CHECK_INTERVAL_MS);
-    latest = structuredClone(await loadRegexes(location));
-  }
-  return latest;
-}
 
 /** 本页与服务器的正则差在哪，写进调试页，供排查。 */
 function describeMismatch(page, server) {
@@ -149,17 +144,6 @@ function describeMismatch(page, server) {
   const index = page.findIndex((script, at) => !sameData(script, server[at]));
   const fields = Object.keys({ ...page[index], ...server[index] }).filter(key => !sameData(page[index]?.[key], server[index]?.[key]));
   return `第 ${index + 1} 条（${page[index]?.scriptName ?? '无名'}）的 ${fields.join('、')} 不同`;
-}
-
-/** 等到服务器上的正则与预期一致；全局设置是延时保存的，需要多读几次。 */
-async function waitForSavedRegexes(location, expected) {
-  let saved = [];
-  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
-    saved = await readSavedRegexes(location);
-    if (sameJson(saved, expected)) break;
-    await sleep(SAVE_CHECK_INTERVAL_MS);
-  }
-  return saved;
 }
 
 export function isLocationAllowed(location) {
@@ -204,8 +188,8 @@ export function removeRecord(packageName) {
 // ── 导入计划与写入 ──
 
 /** 服务器上的世界书名单；SillyTavern 刷新名单失败时不会报错，因此自己读取。 */
-export async function serverWorldNames() {
-  const saved = await postJson('/api/settings/get', {});
+export async function serverWorldNames(getSettings = readSettings) {
+  const saved = await getSettings();
   return Array.isArray(saved.world_names) ? saved.world_names : [];
 }
 
@@ -223,7 +207,7 @@ export function planBooks(pkg, names) {
   });
 }
 
-/** @param {object[]} target 目标位置当前的正则，来自 loadRegexes */
+/** @param {object[]} target 预览中目标位置的整组正则 */
 export function planRegexes(pkg, target) {
   const taken = new Set([...target.map(script => nameKey(script.scriptName ?? '')), ...pkg.正则.map(regex => nameKey(regex.scriptName))]);
   return pkg.正则.map(regex => {
@@ -293,19 +277,47 @@ const mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错�
  * 得到的是页面正在使用的缓存实例），并重新载入正在编辑该书的编辑器，避免编辑器之后用旧内容把写入覆盖回去。
  * @param {object | null} saved 已从服务器读回的内容；读不到时清掉缓存，下次从服务器读取
  */
-export async function refreshWorldbookCache(name, saved) {
-  const moduleUrl = new URL('scripts/world-info.js', parentDocument.baseURI).href;
-  const worldInfo = await new parentWindow.Function('url', 'return import(url)')(moduleUrl);
+export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
+  const worldInfo = await worldInfoModule();
   if (saved) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
+  if (onlyOpenEditor) {
+    // 名单更新后，酒馆 reloadEditor 会把“未选择”的空值当作第 0 本书。
+    const selected = parentDocument.getElementById('world_editor_select')?.selectedOptions[0];
+    if (!selected?.value || selected.text !== name) return;
+  }
   st().reloadWorldInfoEditor?.(name);
+}
+
+function worldInfoModule() {
+  const moduleUrl = new URL('scripts/world-info.js', parentDocument.baseURI).href;
+  return new parentWindow.Function('url', 'return import(url)')(moduleUrl);
+}
+
+/** 酒馆的 updateWorldInfoList 会再下载整份设置。用刚读回的名单同步它的数组与两个选择框，并保留当前选择。 */
+async function refreshWorldbookList(names) {
+  const { world_names, selected_world_info } = await worldInfoModule();
+  if (sameJson(world_names, names)) return;
+  if (!Array.isArray(world_names)) throw new Error('酒馆的世界书名单尚未初始化');
+  const globalSelect = parentDocument.getElementById('world_info');
+  const editor = parentDocument.getElementById('world_editor_select');
+  const selected = editor.selectedOptions[0];
+  const editing = selected?.value ? selected.text : null;
+  for (const select of [globalSelect, editor]) {
+    for (const option of Array.from(select.options)) if (option.value !== '') option.remove();
+  }
+  world_names.splice(0, world_names.length, ...names);
+  names.forEach((name, index) => {
+    globalSelect.add(new parentWindow.Option(name, String(index), false, selected_world_info.includes(name)));
+    editor.add(new parentWindow.Option(name, String(index), false, name === editing));
+  });
 }
 
 /** 导入时刷新页面缓存；失败不影响已写入的内容，只在结果中提示。 */
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    await refreshWorldbookCache(name, saved);
+    await refreshWorldbookCache(name, saved, true);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
   }
@@ -320,30 +332,27 @@ function recordSafely(plan, packageName, mutate) {
   }
 }
 
-/** 按实际文件名核对：名称归一后相同的另一本书（如 Café 与 Cafe）不算存在，读取不存在的书会得到空书。 */
-async function bookOnServer(name) {
-  return (await serverWorldNames()).includes(name) ? readBook(name) : null;
-}
-
 /**
  * 写入前的现状：同一份名单中按实际文件名找目标（读取不存在的书会得到空书），
  * 并看有没有名称归一后相同、拼写不同的另一本书：大小写不敏感的文件系统上写入会覆盖它。
  */
-async function targetState(name) {
-  const names = await serverWorldNames();
-  const current = names.includes(name) ? await readBook(name) : null;
-  return { current, clash: !current && names.some(other => nameKey(other) === nameKey(name)) };
+async function targetState(name, names) {
+  const listed = names.includes(name);
+  if (!listed && names.some(other => nameKey(other) === nameKey(name))) return { current: null, clash: true };
+  // 核对后别处可能新建同名书。酒馆读取不存在的文件会返回空书，其余内容都作为已有书处理。
+  const saved = await readBook(name);
+  return { current: listed || !sameJson(saved, { entries: {} }) ? saved : null, clash: false };
 }
 
 /**
  * 写入一本世界书。首次写入和重试相同：先看服务器上的现状，只在目标仍是确认时的样子时写入。
  * 不用 saveWorldInfo(…, true)：它会取消 SillyTavern 所有世界书共用的延时保存，丢掉别的书尚未落盘的编辑。
  */
-async function writeBook(plan, book) {
+async function writeBook(book, getNames) {
   let current;
   let clash;
   try {
-    ({ current, clash } = await targetState(book.名称));
+    ({ current, clash } = await targetState(book.名称, await getNames()));
   } catch (error) {
     // 此前未确认的项目可能已经写入，读不到现状时不能改判为未写入
     mark(book, book.状态 === '未确认' ? '未确认' : '未写入', `读取目标失败：${error.message}`);
@@ -365,22 +374,26 @@ async function writeBook(plan, book) {
       logWarn('写入世界书的请求失败', error);
     }
   }
-  let saved = null;
+  return true;
+}
+
+/** 逐本读回内容；覆盖成功还须等编辑器的延时保存过去，在下一轮用新名单复核。 */
+async function checkBook(pkg, plan, book, getSettings, firstCheck) {
+  let saved;
   try {
-    saved = await bookOnServer(book.名称);
-    if (saved && sameJson(saved, book.内容) && book.覆盖) {
-      // 编辑器中尚未落盘的同书修改会在延时后保存，覆盖刚写入的内容；等它过去再核对一次
-      await sleep(PENDING_SAVE_WAIT_MS);
-      // 仍按名单核对：文件被删除时 SillyTavern 返回空书，内容可能恰好与包一致
-      saved = await bookOnServer(book.名称);
-    }
+    // 读取不存在的书会得到空书，先按实际文件名核对。
+    saved = (await serverWorldNames(getSettings)).includes(book.名称) ? await readBook(book.名称) : null;
   } catch (error) {
     mark(book, '未确认', `读回失败：${error.message}`);
     await refreshWorldbookPage(plan, book.名称, null);
     return;
   }
-  if (saved && sameJson(saved, book.内容)) mark(book, '已写入');
-  else mark(book, '未确认', saved ? '服务器上的内容与包内不一致，可能被编辑器中尚未保存的修改覆盖' : '未出现在世界书列表中');
+  if (saved && sameJson(saved, book.内容)) {
+    if (book.覆盖 && firstCheck) return true;
+    mark(book, '已写入');
+    const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
+    recordSafely(plan, pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+  } else mark(book, '未确认', saved ? '服务器上的内容与包内不一致，可能被编辑器中尚未保存的修改覆盖' : '未出现在世界书列表中');
   await refreshWorldbookPage(plan, book.名称, saved);
 }
 
@@ -394,21 +407,21 @@ function locateRegex(scripts, item, expected) {
   if (byId.length > 1) return { error: '目标位置有多条 ID 相同的正则，无法确定写入哪一条' };
   if (byId.length === 1) {
     const current = scripts[byId[0]];
-    if (sameJson(current, expected) || (item.覆盖 && sameJson(current, item.original))) return { index: byId[0] };
+    if (sameJson(current, expected) || (item.覆盖 && sameData(current, item.original))) return { index: byId[0] };
     return { error: '该正则已在别处修改，未覆盖' };
   }
   if (!item.覆盖) return { index: -1 };
-  if (sameJson(scripts[item.position], item.original)) return { index: item.position };
+  if (sameData(scripts[item.position], item.original)) return { index: item.position };
   return { error: '要覆盖的正则已被修改或删除' };
 }
 
 const expectedRegex = item => ({ ...structuredClone(item.regex), id: item.id, scriptName: item.名称 });
 
-async function writeRegexGroup(pkg, plan, pendingItems, location) {
+async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
   let items = pendingItems;
   let scripts;
   try {
-    scripts = structuredClone(await loadRegexes(location));
+    scripts = structuredClone(await getScripts());
   } catch (error) {
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', error.message);
     return;
@@ -419,18 +432,12 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     items = items.filter(item => item.状态 !== '已写入');
     if (items.length === 0) return;
   }
-  try {
-    scripts = await settleWithServer(location, scripts);
-  } catch (error) {
-    for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', error.message);
-    return;
-  }
   if (!pageMatchesServer(location, scripts)) {
     logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;
   }
-  if (!sameJson(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
+  if (!sameData(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
     // 目标在确认后被别处改过：已在目标中的项目直接确认，其余不写，避免覆盖错项或重复追加
     for (const item of items) {
       if (scripts.some(script => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
@@ -465,15 +472,21 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     writeError = error;
   }
   plan.regexWritten = structuredClone(scripts);
+  return { before, writing, scripts, writeError };
+}
+
+async function checkRegexGroup(pkg, plan, location, group, getSettings, lastCheck) {
+  const { before, writing, scripts, writeError } = group;
   let saved;
   try {
-    saved = await waitForSavedRegexes(location, scripts);
+    saved = await loadRegexes(location, getSettings);
   } catch (error) {
     for (const [item] of writing) mark(item, '未确认', error.message);
     return;
   }
   // 整组比较：其他正则被改动或顺序变化时，所有项目都标为未确认
   const othersIntact = sameJson(saved, scripts);
+  if (!othersIntact && !lastCheck) return true;
   for (const [item, expected] of writing) {
     if (othersIntact && saved.some(script => sameJson(script, expected))) confirmRegex(pkg, plan, item);
     else if (writeError && sameJson(saved, before)) mark(item, '未写入', writeError.message);
@@ -489,31 +502,44 @@ function confirmRegex(pkg, plan, item) {
 }
 
 /**
- * 写入计划中尚未确认的项目；可重复调用以重试，每一项写入前都会重新核对目标。
+ * 写入计划中尚未确认的项目。首次写入沿用刚确认的服务器响应，重试重新读取。
  * @param {(done: number, total: number) => void} [onProgress] 开始时、每写完一本世界书、写完整组正则后调用
  */
-export async function writePending(pkg, plan, location, onProgress = () => {}) {
+export async function writePending(pkg, plan, location, onProgress = () => {}, checked) {
   const books = plan.books.filter(item => item.状态 !== '已写入');
   const regexes = plan.regexes.filter(item => item.状态 !== '已写入');
   const total = books.length + regexes.length;
   let done = 0;
   onProgress(done, total);
+  const before = settingsForRound();
+  const getNames = () => checked?.names ?? serverWorldNames(before);
+  const getScripts = () => checked?.scripts ?? loadRegexes(location, before);
+  let group = regexes.length ? await writeRegexGroup(pkg, plan, regexes, location, getScripts) : null;
+  let checkingBooks = [];
   for (const book of books) {
-    await writeBook(plan, book);
-    onProgress(++done, total);
-    if (book.状态 !== '已写入') continue;
-    const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
-    recordSafely(plan, pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+    if (await writeBook(book, getNames)) checkingBooks.push(book);
+    else onProgress(++done, total);
   }
-  if (books.length > 0) {
-    try {
-      await st().updateWorldInfoList();
-    } catch (error) {
-      plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
+  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
+    const after = settingsForRound();
+    if (checkingBooks.length || (attempt === 0 && books.length)) {
+      try {
+        await refreshWorldbookList(await serverWorldNames(after));
+      } catch (error) {
+        plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
+      }
     }
+    const delayedBooks = [];
+    for (const book of checkingBooks) {
+      if (await checkBook(pkg, plan, book, after, attempt === 0)) delayedBooks.push(book);
+      else onProgress(++done, total);
+    }
+    checkingBooks = delayedBooks;
+    if (group && !(await checkRegexGroup(pkg, plan, location, group, after, attempt + 1 === SAVE_CHECK_ATTEMPTS))) group = null;
+    if (!checkingBooks.length && !group) break;
+    await sleep(checkingBooks.length ? PENDING_SAVE_WAIT_MS : SAVE_CHECK_INTERVAL_MS);
   }
   if (regexes.length === 0) return;
-  await writeRegexGroup(pkg, plan, regexes, location);
   onProgress(total, total);
   if (regexes.some(item => item.状态 === '已写入')) await refreshRegexView(plan, location);
 }
@@ -569,13 +595,19 @@ export const locationKeyOf = (locations, location) =>
   Object.keys(locations).find(key => locations[key] && sameJson(locations[key], location)) ?? null;
 
 /**
- * 按服务器上的现状生成整份导入预览：各项计划、被覆盖世界书的现有内容和目标位置的整组正则。
- * 覆盖时以预览时的内容为准：之后在别处改过的书不会被当作获准覆盖的原版。
+ * 先用页面名单、全局和预设正则展示预览，确认时再取服务器现状。发生冲突时直接用服务器读回的数据重新预览。
+ * 覆盖世界书总是以预览时从服务器读到的内容为准。
  */
-export async function buildPreview(pkg, location) {
-  const books = planBooks(pkg, await serverWorldNames());
+export async function buildPreview(pkg, location, names = st().getWorldInfoNames(), savedScripts) {
+  const books = planBooks(pkg, names);
   for (const item of books.filter(book => book.existing)) item.基线 = await readBook(item.existing);
-  const baseline = location ? await loadRegexes(location) : [];
+  let scripts = savedScripts;
+  if (!scripts && location) {
+    if (location.类型 === '角色') scripts = await fetchCharacterRegexes(location.avatar);
+    else if (location.类型 === '全局') scripts = persistentRegexes(readRegexes(location));
+    else scripts = readRegexes(location);
+  }
+  const baseline = structuredClone(scripts ?? []);
   return { pkg, location, books, regexes: planRegexes(pkg, baseline), baseline };
 }
 
@@ -604,13 +636,6 @@ export function notAllowedNotice(location, imported = false) {
   return imported ? `正则已导入，但该${location.类型}的正则尚未允许。请在正则面板中允许。` : `该${location.类型}的正则尚未允许，导入后不会生效。请在正则面板中允许。`;
 }
 
-/** 写入前重新读取目标：确认后若有同名世界书出现、被覆盖的目标消失，或目标位置的正则有变化，需重新确认。 */
-async function targetsChanged(plan, location) {
-  const names = new Set((await serverWorldNames()).map(nameKey));
-  const bookChanged = plan.books.some(book => (book.覆盖 ? !names.has(nameKey(book.名称)) : names.has(nameKey(book.名称))));
-  return bookChanged || (location !== null && !sameJson(await loadRegexes(location), plan.regexBaseline));
-}
-
 /**
  * 写入前的最后核对。可以写入时返回 null；所选位置已不可用时返回 {reason: 'unavailable'}；
  * 目标在确认后有变化时按最新情况重新预览，位置已不可用时改为全局。
@@ -619,16 +644,30 @@ async function targetsChanged(plan, location) {
 export async function recheckTargets(preview, plan) {
   const { pkg, location } = preview;
   const available = () => !location || locationKeyOf(currentLocations(), location) !== null;
+  delete plan.checkedTargets;
   if (!available()) return { reason: 'unavailable' };
-  if (!(await targetsChanged(plan, location))) return null;
+  const getSettings = settingsForRound();
+  const names = preview.books.length ? await serverWorldNames(getSettings) : [];
+  const scripts = location ? await loadRegexes(location, getSettings) : [];
+  const booksChanged = planBooks(pkg, names).some((book, index) => book.existing !== preview.books[index].existing || book.rename !== preview.books[index].rename);
   const stillAvailable = available();
-  return { reason: 'changed', preview: await buildPreview(pkg, stillAvailable ? location : currentLocations().全局), movedToGlobal: !stillAvailable };
+  if (!booksChanged && sameData(scripts, plan.regexBaseline)) {
+    if (!stillAvailable) return { reason: 'unavailable' };
+    // 只暂存这次设置响应中的内容；单张角色卡在真正写入时再读。
+    plan.checkedTargets = { names, scripts: location?.类型 === '角色' ? null : scripts };
+    return null;
+  }
+  const nextLocation = stillAvailable ? location : currentLocations().全局;
+  const nextScripts = stillAvailable ? scripts : await loadRegexes(nextLocation, getSettings);
+  return { reason: 'changed', preview: await buildPreview(pkg, nextLocation, names, nextScripts), movedToGlobal: !stillAvailable };
 }
 
 /** 开始写入：先登记导入记录，再写入计划中的全部项目。 */
 export async function startImport(pkg, plan, location, onProgress) {
+  const checked = plan.checkedTargets;
+  delete plan.checkedTargets;
   updateRecord(pkg.名称, () => ({ 版本: pkg.版本, 作者: pkg.作者, 时间: new Date().toISOString(), 位置: location, 世界书: {}, 正则: {} }));
-  await writePending(pkg, plan, location, onProgress);
+  await writePending(pkg, plan, location, onProgress, checked);
 }
 
 export const isPlanDone = plan => [...plan.books, ...plan.regexes].every(item => item.状态 === '已写入');

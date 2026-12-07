@@ -431,6 +431,17 @@ var SCHEMA_PAGE_CSS = `
 .schema-book .badge { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
 .sv-mode[aria-pressed="true"] { background: var(--hover); color: var(--fg); }
 
+/* 表单在面板内登记，二次确认在面板之外居上；遮罩铺满窗口，点击面板以外也能取消表单。 */
+.sv-transfer-bg { position: fixed; inset: 0 auto auto 0; width: 100vw; height: 100vh; height: 100dvh; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.sv-transfer { max-height: 100%; overflow: auto; overscroll-behavior: contain; }
+.sv-transfer-fields { display: grid; gap: var(--row-x); min-width: 0; margin: var(--row-x) 0 0; padding: 0; border: 0; }
+.sv-transfer-field { display: grid; gap: var(--r); min-width: 0; }
+.sv-transfer-field .textarea { font-family: var(--mono); }
+.sv-transfer-field .dd { flex-direction: column; }
+/* 展开列表时由表单容纳它，小屏和软键盘下仍可滚到最后一个选项。 */
+.sv-transfer-field .pop { position: static; width: 100%; max-width: 100%; }
+.sv-transfer-field .pop-item { overflow-wrap: anywhere; }
+
 /* 可视编辑：fieldset 只用来整体禁用，去掉它自带的边框和最小宽度 */
 .sv { min-width: 0; margin: 0; padding: 0; border: 0; }
 .sv-dyn { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: var(--fs-sub); font-weight: 400; }
@@ -482,6 +493,8 @@ button.sv-opt-name:hover, .sv-opt-x:hover:not(:disabled) { background: var(--lin
 .sv-opt-add.is-invalid { border-color: var(--err); }
 
 /* 手机端：编辑区的标题在上、控件占满宽度；触控尺寸和输入框字号见 style.js */
+.schema-modes { min-width: 0; max-width: 100%; overflow-x: auto; }
+.is-phone .toolbar-end:has(.schema-modes) { flex-wrap: wrap; max-width: 100%; }
 /* 分组的 ⋯ 与卡片里各行的 ⋯ 对齐：让出卡片的边框和行的内边距 */
 .is-phone .sv .dv-head-acts { margin-right: calc(var(--row-x) + 1px); }
 .is-phone .sv .dv-head-acts .icon-btn { width: var(--tap); height: var(--tap); }
@@ -1592,6 +1605,7 @@ var fast_json_patch_default = Object.assign({}, core_exports, duplex_exports, {
 var jsonpatch = applyOperation ? fast_json_patch_exports : fast_json_patch_default;
 var PROTOCOL_VERSION = 1;
 var REGISTRY_KEY = "gvu";
+var SCHEMA_EXPORT_VERSION = 1;
 var RESERVED_IDS = /* @__PURE__ */ new Set([
   "gvu",
   "stat_data",
@@ -1646,7 +1660,7 @@ var LEAF_PARSERS = [
   [/^str(?:\s*(?:≤|<=)\s*(\d+))?$/, (m3) => ({ type: "str", maxLength: toNumber(m3[1]) })],
   [/^bool$/, () => ({ type: "bool" })],
   [/^str\[\](?:\s*(?:≤|<=)\s*(\d+))?$/, (m3) => ({ type: "str[]", maxItems: toNumber(m3[1]) })],
-  [/^enum\s+(.+)$/, (m3) => ({ type: "enum", options: m3[1].split("|").map((option) => option.trim()) })]
+  [/^enum\s+(.+)$/, (m3) => ({ type: "enum", options: m3[1].split("|").map((option2) => option2.trim()) })]
 ];
 function parseLeaf(source, path = "") {
   const text = source.trim();
@@ -1655,7 +1669,7 @@ function parseLeaf(source, path = "") {
     if (!match) continue;
     const leaf = { kind: "leaf", source: text, ...build(match) };
     if (leaf.min !== void 0 && leaf.min > leaf.max) throw new Error(`${path || "/"}：取值范围下限大于上限`);
-    if (leaf.type === "enum" && (leaf.options.some((option) => option === "") || new Set(leaf.options).size !== leaf.options.length)) {
+    if (leaf.type === "enum" && (leaf.options.some((option2) => option2 === "") || new Set(leaf.options).size !== leaf.options.length)) {
       throw new Error(`${path || "/"}：枚举选项不能为空或重复`);
     }
     return leaf;
@@ -1853,10 +1867,11 @@ function parseStructureEntry(text, id, initText2 = null, readInit = JSON.parse) 
   if (!initial.ok) return { ok: false, error: `[GInitVar_${id}] 有误：${initial.error}` };
   return { ok: true, decl: { id, schema, defaultData: initial.value } };
 }
+var readFencedJson = (text) => JSON.parse(stripCodeFence(String(text)));
 function parseStructureText(text) {
   let raw;
   try {
-    raw = JSON.parse(stripCodeFence(String(text)));
+    raw = readFencedJson(text);
   } catch (error) {
     return { ok: false, error: `结构条目不是合法的 JSON：${error.message}` };
   }
@@ -1869,6 +1884,40 @@ function parseStructureText(text) {
   } catch (error) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
+}
+var checkJsonDeclaration = (id, structureText2, initTexts) => parseStructureEntry(structureText2, id, initTexts);
+function makeSchemaExport(id, structureText2, initTexts, check = checkJsonDeclaration) {
+  const checked = check(id, structureText2, initTexts);
+  if (!checked.ok) return checked;
+  const texts = initTexts.length === 1 ? initTexts : initTexts.filter((text) => text.trim() !== "");
+  if (texts.length > 1) return { ok: false, error: "有多条非空初始变量条目，无法导出为一段原文" };
+  return { ok: true, value: { gvu结构: SCHEMA_EXPORT_VERSION, id, 结构: readFencedJson(structureText2), 初始变量: texts[0] ?? "" } };
+}
+function parseSchemaPaste(text, currentId, currentInitTexts, check = checkJsonDeclaration) {
+  let structureText2 = text;
+  let initTexts = currentInitTexts;
+  let sourceId = null;
+  try {
+    const raw = readFencedJson(text);
+    if (typeof raw?.gvu结构 === "number") {
+      if (raw.gvu结构 !== SCHEMA_EXPORT_VERSION) return { ok: false, error: `不支持的结构导出版本：${raw.gvu结构}` };
+      const problem = checkId(raw.id);
+      if (problem) return { ok: false, error: `来源 ID 有误：${problem}` };
+      if (!isPlainObject(raw.结构)) return { ok: false, error: "导出格式的“结构”应为 JSON 对象" };
+      if (typeof raw.初始变量 !== "string") return { ok: false, error: "导出格式的“初始变量”应为字符串" };
+      structureText2 = JSON.stringify(raw.结构, null, 2);
+      initTexts = [raw.初始变量];
+      sourceId = raw.id;
+    }
+  } catch (error) {
+    return { ok: false, error: `无法读取粘贴的 JSON：${error.message}` };
+  }
+  const checked = check(currentId, structureText2, initTexts);
+  return checked.ok ? { ok: true, structureText: structureText2, initTexts, sourceId } : checked;
+}
+function saveAsAction(current2, target, exists) {
+  if (target.worldbook === current2.worldbook && target.id === current2.id) return "save";
+  return exists ? "overwrite" : "create";
 }
 function leafSources(node, path = "", found = /* @__PURE__ */ new Map()) {
   if (node.kind === "leaf") found.set(path || "/", formatLeaf(node));
@@ -2344,7 +2393,7 @@ var state = {
   /** 等待合并成一条提示的被撤销指令 */
   pendingRejections: [],
   rejectionTimer: null,
-  /** 生成期间被切换或编辑的楼层：消息本身 → 聊天身份，生成结束后回查 */
+  /** 生成期间待核对的楼层：消息本身 → 聊天身份，生成结束后回查 */
   touched: /* @__PURE__ */ new Map(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
   round: null,
@@ -2412,8 +2461,9 @@ function report(problems) {
     logWarn(problem);
   }
 }
+var hostIsGenerating = () => hostWindow2.document?.body?.dataset?.generating === "true";
 function isGenerating() {
-  return state.preparing || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostWindow2.document?.body?.dataset?.generating === "true";
+  return state.preparing || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
 }
 function currentChatKey() {
   const context = tavernContext();
@@ -2571,11 +2621,11 @@ function initializeMissing(decls, floor) {
   if (text !== void 0 && !isGenerating()) placeStatusPlaceholders(floor);
   return updates.map((update) => update.id);
 }
-function placeStatusPlaceholders(messageId) {
+function placeStatusPlaceholders(messageId, ids) {
   if (messageId === 0) return;
   const message = isAssistantFloor(messageId);
   if (!message || stripStatusPlaceholders(message.message).trim() === "") return;
-  const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
+  const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
   setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" }).catch((error) => {
     logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
@@ -2627,7 +2677,7 @@ async function prepareRound(type, seq, chatKey) {
     chatKey,
     target: replacesLast && type !== "regenerate" ? chat[last] : null,
     existing: new WeakSet(chat),
-    continued: type === "continue" && replacesLast,
+    settleOnFinish: type === "continue" && replacesLast,
     decls: active,
     ready: true
   };
@@ -2761,7 +2811,7 @@ function recheckFloor(messageId) {
 function onGenerationFinished() {
   state.preparedAt = 0;
   const round = state.round;
-  if (round?.continued && round.chatKey === currentChatKey()) {
+  if (round?.settleOnFinish && round.chatKey === currentChatKey()) {
     const floor = targetFloorOf(round);
     if (floor >= 0) settleRound(round, floor);
   }
@@ -3149,6 +3199,21 @@ function renderAllDisplays() {
     if (Number.isInteger(messageId)) renderDisplay(messageId);
   });
 }
+function onMessageUpdated(id) {
+  const floor = Number(id);
+  const message = tavernContext().chat[floor];
+  if (!message || isPendingSwipe(message)) return;
+  const round = state.round;
+  const chatKey = currentChatKey();
+  if (round?.settleOnFinish && round.target === message && round.chatKey === chatKey && (state.preparedAt === 0 || !hostIsGenerating())) {
+    round.settleOnFinish = false;
+  }
+  if (!isGenerating() && state.decls.size > 0 && state.declsChat === chatKey) {
+    const ids = registeredIdsOf(readFloorVariables(floor));
+    if (ids.some((id2) => state.decls.has(id2))) placeStatusPlaceholders(floor, ids);
+  }
+  renderDisplay(floor);
+}
 function guarded(name, handler) {
   return async (...args) => {
     try {
@@ -3176,7 +3241,7 @@ eventOn(tavern_events.GENERATION_ENDED, guarded("生成结束", onGenerationFini
 eventOn(tavern_events.GENERATION_STOPPED, guarded("生成停止", onGenerationStopped));
 eventOn(tavern_events.MESSAGE_RECEIVED, guarded("结算更新块", onMessageReceived));
 eventOn(tavern_events.MESSAGE_SWIPED, guarded("重算楼层", (messageId) => recheckFloor(Number(messageId))));
-eventOn(tavern_events.MESSAGE_UPDATED, guarded("重算楼层", (messageId) => recheckFloor(Number(messageId))));
+eventOn(tavern_events.MESSAGE_UPDATED, guarded("刷新楼层显示", onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded("删除候选", onSwipeDeleted));
 eventOn(
   tavern_events.WORLDINFO_UPDATED,
@@ -3830,11 +3895,11 @@ function useSlidingPill(containerRef, selector, deps) {
 }
 function Segmented({ options, value, onChange, label, size = "", tabs = false, iconOnly = false, class: className = "" }) {
   const ref = T2(null);
-  const pill = useSlidingPill(ref, '[data-on="true"]', [value, options.map((option) => option.label).join("\n")]);
+  const pill = useSlidingPill(ref, '[data-on="true"]', [value, options.map((option2) => option2.label).join("\n")]);
   const ready = useReadyAfterFirstPaint(pill);
   const move = (event, step) => {
-    const enabled = options.filter((option) => !option.disabled);
-    const index = enabled.findIndex((option) => option.value === value);
+    const enabled = options.filter((option2) => !option2.disabled);
+    const index = enabled.findIndex((option2) => option2.value === value);
     const next = enabled[(index + step + enabled.length) % enabled.length];
     if (!next) return;
     event.preventDefault();
@@ -3843,8 +3908,8 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, i
   };
   return /* @__PURE__ */ a3("div", { ref, class: cx("seg", size && `is-${size}`, iconOnly && "is-icons", ready && "is-ready", className), role: tabs ? "tablist" : "radiogroup", "aria-label": label, children: [
     pill?.on && /* @__PURE__ */ a3("span", { class: "seg-pill", style: { width: `${pill.w}px`, transform: `translateX(${pill.x}px)` } }),
-    options.map((option) => {
-      const on = option.value === value;
+    options.map((option2) => {
+      const on = option2.value === value;
       return /* @__PURE__ */ a3(
         "button",
         {
@@ -3854,20 +3919,20 @@ function Segmented({ options, value, onChange, label, size = "", tabs = false, i
           "aria-checked": tabs ? void 0 : String(on),
           "data-on": String(on),
           tabIndex: on ? 0 : -1,
-          "aria-label": iconOnly ? option.label : void 0,
-          title: iconOnly ? option.label : void 0,
-          disabled: option.disabled,
-          onClick: () => onChange(option.value),
+          "aria-label": iconOnly ? option2.label : void 0,
+          title: iconOnly ? option2.label : void 0,
+          disabled: option2.disabled,
+          onClick: () => onChange(option2.value),
           onKeyDown: (event) => {
             if (event.key === "ArrowRight") move(event, 1);
             else if (event.key === "ArrowLeft") move(event, -1);
           },
           children: [
-            option.icon && /* @__PURE__ */ a3(Icon, { name: option.icon, size: iconOnly ? 17 : 15 }),
-            !iconOnly && option.label
+            option2.icon && /* @__PURE__ */ a3(Icon, { name: option2.icon, size: iconOnly ? 17 : 15 }),
+            !iconOnly && option2.label
           ]
         },
-        option.value
+        option2.value
       );
     })
   ] });
@@ -3937,9 +4002,9 @@ function Dropdown({ value, options, onChange, label, placeholder = "请选择", 
   };
   const keys = useListKeys(options.length, pick);
   A2(() => {
-    if (open2) keys.setActive(Math.max(0, options.findIndex((option) => option.value === value)));
+    if (open2) keys.setActive(Math.max(0, options.findIndex((option2) => option2.value === value)));
   }, [open2]);
-  const current2 = options.find((option) => option.value === value);
+  const current2 = options.find((option2) => option2.value === value);
   return /* @__PURE__ */ a3("div", { ref: root, class: cx("dd", open2 && "is-open", className), children: [
     /* @__PURE__ */ a3(
       "button",
@@ -3964,21 +4029,21 @@ function Dropdown({ value, options, onChange, label, placeholder = "请选择", 
         ]
       }
     ),
-    open2 && /* @__PURE__ */ a3("div", { ref: pop, class: cx("pop", align === "right" && "is-right", up && "is-up"), role: "listbox", "aria-label": label, children: options.map((option, index) => /* @__PURE__ */ a3(
+    open2 && /* @__PURE__ */ a3("div", { ref: pop, class: cx("pop", align === "right" && "is-right", up && "is-up"), role: "listbox", "aria-label": label, children: options.map((option2, index) => /* @__PURE__ */ a3(
       "button",
       {
         type: "button",
         role: "option",
         class: cx("pop-item", index === keys.active && "is-active"),
-        "aria-selected": String(option.value === value),
+        "aria-selected": String(option2.value === value),
         onMouseEnter: () => keys.setActive(index),
         onClick: () => pick(index),
         children: [
-          /* @__PURE__ */ a3("span", { children: option.label }),
-          option.hint && /* @__PURE__ */ a3("span", { class: "hint", children: option.hint })
+          /* @__PURE__ */ a3("span", { children: option2.label }),
+          option2.hint && /* @__PURE__ */ a3("span", { class: "hint", children: option2.hint })
         ]
       },
-      option.value
+      option2.value
     )) })
   ] });
 }
@@ -4409,7 +4474,7 @@ function TagsField({ leaf, value, onChange, label, disabled, limit }) {
   ] });
 }
 function EnumField({ leaf, value, onChange, label, disabled }) {
-  const options = leaf.options.map((option) => ({ value: option, label: option, disabled }));
+  const options = leaf.options.map((option2) => ({ value: option2, label: option2, disabled }));
   if (leaf.options.length <= SEGMENTED_MAX_OPTIONS && leaf.options.join("").length <= SEGMENTED_MAX_CHARS) {
     return /* @__PURE__ */ a3(Segmented, { size: "sm", label, options, value, onChange });
   }
@@ -4830,7 +4895,7 @@ function DataPage() {
       iconOnly: phone,
       class: "data-modes",
       label: "视图",
-      options: MODES.map((option) => ({ ...option, icon: phone ? option.icon : void 0, disabled: option.value !== "view" && !editable })),
+      options: MODES.map((option2) => ({ ...option2, icon: phone ? option2.icon : void 0, disabled: option2.value !== "view" && !editable })),
       value: currentMode,
       onChange: changeMode
     }
@@ -5281,9 +5346,14 @@ async function fetchCharacterRegexes(avatar) {
   const scripts = character.data.extensions?.regex_scripts;
   return Array.isArray(scripts) ? scripts : [];
 }
-async function readSavedRegexes(location) {
+var readSettings = () => postJson("/api/settings/get", {});
+function settingsForRound() {
+  let response;
+  return () => response ??= readSettings();
+}
+async function loadRegexes(location, getSettings = readSettings) {
   if (location.类型 === "角色") return fetchCharacterRegexes(location.avatar);
-  const saved = await postJson("/api/settings/get", {});
+  const saved = await getSettings();
   if (location.类型 === "全局") return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
   const keys = PRESET_SETTING_KEYS[location.api];
   if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
@@ -5294,33 +5364,15 @@ async function readSavedRegexes(location) {
   return Array.isArray(scripts) ? scripts : [];
 }
 var sameJson = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
-var loadRegexes = (location) => readSavedRegexes(location);
 function pageMatchesServer(location, server) {
   return location.类型 === "角色" || sameData(persistentRegexes(readRegexes(location)), server);
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function settleWithServer(location, server) {
-  let latest = server;
-  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS && !pageMatchesServer(location, latest); attempt += 1) {
-    await sleep(SAVE_CHECK_INTERVAL_MS);
-    latest = structuredClone(await loadRegexes(location));
-  }
-  return latest;
-}
 function describeMismatch(page, server) {
   if (page.length !== server.length) return `本页 ${page.length} 条，服务器上 ${server.length} 条`;
   const index = page.findIndex((script, at) => !sameData(script, server[at]));
   const fields = Object.keys({ ...page[index], ...server[index] }).filter((key) => !sameData(page[index]?.[key], server[index]?.[key]));
   return `第 ${index + 1} 条（${page[index]?.scriptName ?? "无名"}）的 ${fields.join("、")} 不同`;
-}
-async function waitForSavedRegexes(location, expected) {
-  let saved = [];
-  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
-    saved = await readSavedRegexes(location);
-    if (sameJson(saved, expected)) break;
-    await sleep(SAVE_CHECK_INTERVAL_MS);
-  }
-  return saved;
 }
 function isLocationAllowed(location) {
   const settings = st().extensionSettings;
@@ -5354,8 +5406,8 @@ function removeRecord(packageName) {
     { type: "script" }
   );
 }
-async function serverWorldNames() {
-  const saved = await postJson("/api/settings/get", {});
+async function serverWorldNames(getSettings = readSettings) {
+  const saved = await getSettings();
   return Array.isArray(saved.world_names) ? saved.world_names : [];
 }
 var readBook = (name) => postJson("/api/worldinfo/get", { name });
@@ -5419,17 +5471,41 @@ function toPlan(bookItems, regexItems, regexBaseline) {
   };
 }
 var mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错误 });
-async function refreshWorldbookCache(name, saved) {
-  const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
-  const worldInfo = await new hostWindow.Function("url", "return import(url)")(moduleUrl);
+async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
+  const worldInfo = await worldInfoModule();
   if (saved) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
+  if (onlyOpenEditor) {
+    const selected = hostDocument.getElementById("world_editor_select")?.selectedOptions[0];
+    if (!selected?.value || selected.text !== name) return;
+  }
   st().reloadWorldInfoEditor?.(name);
+}
+function worldInfoModule() {
+  const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
+  return new hostWindow.Function("url", "return import(url)")(moduleUrl);
+}
+async function refreshWorldbookList(names) {
+  const { world_names, selected_world_info } = await worldInfoModule();
+  if (sameJson(world_names, names)) return;
+  if (!Array.isArray(world_names)) throw new Error("酒馆的世界书名单尚未初始化");
+  const globalSelect = hostDocument.getElementById("world_info");
+  const editor = hostDocument.getElementById("world_editor_select");
+  const selected = editor.selectedOptions[0];
+  const editing = selected?.value ? selected.text : null;
+  for (const select of [globalSelect, editor]) {
+    for (const option2 of Array.from(select.options)) if (option2.value !== "") option2.remove();
+  }
+  world_names.splice(0, world_names.length, ...names);
+  names.forEach((name, index) => {
+    globalSelect.add(new hostWindow.Option(name, String(index), false, selected_world_info.includes(name)));
+    editor.add(new hostWindow.Option(name, String(index), false, name === editing));
+  });
 }
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    await refreshWorldbookCache(name, saved);
+    await refreshWorldbookCache(name, saved, true);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
   }
@@ -5441,19 +5517,17 @@ function recordSafely(plan, packageName, mutate) {
     plan.notices.add(`导入记录未能更新：${error.message}`);
   }
 }
-async function bookOnServer(name) {
-  return (await serverWorldNames()).includes(name) ? readBook(name) : null;
+async function targetState(name, names) {
+  const listed = names.includes(name);
+  if (!listed && names.some((other) => nameKey(other) === nameKey(name))) return { current: null, clash: true };
+  const saved = await readBook(name);
+  return { current: listed || !sameJson(saved, { entries: {} }) ? saved : null, clash: false };
 }
-async function targetState(name) {
-  const names = await serverWorldNames();
-  const current2 = names.includes(name) ? await readBook(name) : null;
-  return { current: current2, clash: !current2 && names.some((other) => nameKey(other) === nameKey(name)) };
-}
-async function writeBook(plan, book) {
+async function writeBook(book, getNames) {
   let current2;
   let clash;
   try {
-    ({ current: current2, clash } = await targetState(book.名称));
+    ({ current: current2, clash } = await targetState(book.名称, await getNames()));
   } catch (error) {
     mark(book, book.状态 === "未确认" ? "未确认" : "未写入", `读取目标失败：${error.message}`);
     return;
@@ -5473,20 +5547,23 @@ async function writeBook(plan, book) {
       logWarn("写入世界书的请求失败", error);
     }
   }
-  let saved = null;
+  return true;
+}
+async function checkBook(pkg, plan, book, getSettings, firstCheck) {
+  let saved;
   try {
-    saved = await bookOnServer(book.名称);
-    if (saved && sameJson(saved, book.内容) && book.覆盖) {
-      await sleep(PENDING_SAVE_WAIT_MS);
-      saved = await bookOnServer(book.名称);
-    }
+    saved = (await serverWorldNames(getSettings)).includes(book.名称) ? await readBook(book.名称) : null;
   } catch (error) {
     mark(book, "未确认", `读回失败：${error.message}`);
     await refreshWorldbookPage(plan, book.名称, null);
     return;
   }
-  if (saved && sameJson(saved, book.内容)) mark(book, "已写入");
-  else mark(book, "未确认", saved ? "服务器上的内容与包内不一致，可能被编辑器中尚未保存的修改覆盖" : "未出现在世界书列表中");
+  if (saved && sameJson(saved, book.内容)) {
+    if (book.覆盖 && firstCheck) return true;
+    mark(book, "已写入");
+    const paired = pkg.世界书.find((item) => item.名称 === book.原名).正则;
+    recordSafely(plan, pkg.名称, (record2) => ({ ...record2, 世界书: { ...record2.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+  } else mark(book, "未确认", saved ? "服务器上的内容与包内不一致，可能被编辑器中尚未保存的修改覆盖" : "未出现在世界书列表中");
   await refreshWorldbookPage(plan, book.名称, saved);
 }
 function locateRegex(scripts, item, expected) {
@@ -5494,19 +5571,19 @@ function locateRegex(scripts, item, expected) {
   if (byId.length > 1) return { error: "目标位置有多条 ID 相同的正则，无法确定写入哪一条" };
   if (byId.length === 1) {
     const current2 = scripts[byId[0]];
-    if (sameJson(current2, expected) || item.覆盖 && sameJson(current2, item.original)) return { index: byId[0] };
+    if (sameJson(current2, expected) || item.覆盖 && sameData(current2, item.original)) return { index: byId[0] };
     return { error: "该正则已在别处修改，未覆盖" };
   }
   if (!item.覆盖) return { index: -1 };
-  if (sameJson(scripts[item.position], item.original)) return { index: item.position };
+  if (sameData(scripts[item.position], item.original)) return { index: item.position };
   return { error: "要覆盖的正则已被修改或删除" };
 }
 var expectedRegex = (item) => ({ ...structuredClone(item.regex), id: item.id, scriptName: item.名称 });
-async function writeRegexGroup(pkg, plan, pendingItems, location) {
+async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
   let items = pendingItems;
   let scripts;
   try {
-    scripts = structuredClone(await loadRegexes(location));
+    scripts = structuredClone(await getScripts());
   } catch (error) {
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", error.message);
     return;
@@ -5516,18 +5593,12 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     items = items.filter((item) => item.状态 !== "已写入");
     if (items.length === 0) return;
   }
-  try {
-    scripts = await settleWithServer(location, scripts);
-  } catch (error) {
-    for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", error.message);
-    return;
-  }
   if (!pageMatchesServer(location, scripts)) {
     logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
     return;
   }
-  if (!sameJson(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
+  if (!sameData(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
     for (const item of items) {
       if (scripts.some((script) => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
       else mark(item, "未写入", "目标位置的正则在确认后有变化，无法直接重试，请返回重新选择包导入");
@@ -5559,14 +5630,19 @@ async function writeRegexGroup(pkg, plan, pendingItems, location) {
     writeError = error;
   }
   plan.regexWritten = structuredClone(scripts);
+  return { before, writing, scripts, writeError };
+}
+async function checkRegexGroup(pkg, plan, location, group, getSettings, lastCheck) {
+  const { before, writing, scripts, writeError } = group;
   let saved;
   try {
-    saved = await waitForSavedRegexes(location, scripts);
+    saved = await loadRegexes(location, getSettings);
   } catch (error) {
     for (const [item] of writing) mark(item, "未确认", error.message);
     return;
   }
   const othersIntact = sameJson(saved, scripts);
+  if (!othersIntact && !lastCheck) return true;
   for (const [item, expected] of writing) {
     if (othersIntact && saved.some((script) => sameJson(script, expected))) confirmRegex(pkg, plan, item);
     else if (writeError && sameJson(saved, before)) mark(item, "未写入", writeError.message);
@@ -5579,28 +5655,41 @@ function confirmRegex(pkg, plan, item) {
   recordSafely(plan, pkg.名称, (record2) => ({ ...record2, 正则: { ...record2.正则, [item.原名]: { 名称: item.名称, id: item.id } } }));
 }
 async function writePending(pkg, plan, location, onProgress = () => {
-}) {
+}, checked) {
   const books = plan.books.filter((item) => item.状态 !== "已写入");
   const regexes = plan.regexes.filter((item) => item.状态 !== "已写入");
   const total = books.length + regexes.length;
   let done = 0;
   onProgress(done, total);
+  const before = settingsForRound();
+  const getNames = () => checked?.names ?? serverWorldNames(before);
+  const getScripts = () => checked?.scripts ?? loadRegexes(location, before);
+  let group = regexes.length ? await writeRegexGroup(pkg, plan, regexes, location, getScripts) : null;
+  let checkingBooks = [];
   for (const book of books) {
-    await writeBook(plan, book);
-    onProgress(++done, total);
-    if (book.状态 !== "已写入") continue;
-    const paired = pkg.世界书.find((item) => item.名称 === book.原名).正则;
-    recordSafely(plan, pkg.名称, (record2) => ({ ...record2, 世界书: { ...record2.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
+    if (await writeBook(book, getNames)) checkingBooks.push(book);
+    else onProgress(++done, total);
   }
-  if (books.length > 0) {
-    try {
-      await st().updateWorldInfoList();
-    } catch (error) {
-      plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
+  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
+    const after = settingsForRound();
+    if (checkingBooks.length || attempt === 0 && books.length) {
+      try {
+        await refreshWorldbookList(await serverWorldNames(after));
+      } catch (error) {
+        plan.notices.add(`世界书列表未能刷新，请刷新页面：${error.message}`);
+      }
     }
+    const delayedBooks = [];
+    for (const book of checkingBooks) {
+      if (await checkBook(pkg, plan, book, after, attempt === 0)) delayedBooks.push(book);
+      else onProgress(++done, total);
+    }
+    checkingBooks = delayedBooks;
+    if (group && !await checkRegexGroup(pkg, plan, location, group, after, attempt + 1 === SAVE_CHECK_ATTEMPTS)) group = null;
+    if (!checkingBooks.length && !group) break;
+    await sleep(checkingBooks.length ? PENDING_SAVE_WAIT_MS : SAVE_CHECK_INTERVAL_MS);
   }
   if (regexes.length === 0) return;
-  await writeRegexGroup(pkg, plan, regexes, location);
   onProgress(total, total);
   if (regexes.some((item) => item.状态 === "已写入")) await refreshRegexView(plan, location);
 }
@@ -5637,10 +5726,16 @@ async function readPackageFile(file) {
 }
 var defaultLocation = (pkg) => pkg.正则.length > 0 ? currentLocations().全局 : null;
 var locationKeyOf = (locations, location) => Object.keys(locations).find((key) => locations[key] && sameJson(locations[key], location)) ?? null;
-async function buildPreview(pkg, location) {
-  const books = planBooks(pkg, await serverWorldNames());
+async function buildPreview(pkg, location, names = st().getWorldInfoNames(), savedScripts) {
+  const books = planBooks(pkg, names);
   for (const item of books.filter((book) => book.existing)) item.基线 = await readBook(item.existing);
-  const baseline = location ? await loadRegexes(location) : [];
+  let scripts = savedScripts;
+  if (!scripts && location) {
+    if (location.类型 === "角色") scripts = await fetchCharacterRegexes(location.avatar);
+    else if (location.类型 === "全局") scripts = persistentRegexes(readRegexes(location));
+    else scripts = readRegexes(location);
+  }
+  const baseline = structuredClone(scripts ?? []);
   return { pkg, location, books, regexes: planRegexes(pkg, baseline), baseline };
 }
 function carryBookChoices(fromBooks, toBooks) {
@@ -5662,22 +5757,30 @@ function notAllowedNotice(location, imported = false) {
   if (!location || isLocationAllowed(location)) return null;
   return imported ? `正则已导入，但该${location.类型}的正则尚未允许。请在正则面板中允许。` : `该${location.类型}的正则尚未允许，导入后不会生效。请在正则面板中允许。`;
 }
-async function targetsChanged(plan, location) {
-  const names = new Set((await serverWorldNames()).map(nameKey));
-  const bookChanged = plan.books.some((book) => book.覆盖 ? !names.has(nameKey(book.名称)) : names.has(nameKey(book.名称)));
-  return bookChanged || location !== null && !sameJson(await loadRegexes(location), plan.regexBaseline);
-}
 async function recheckTargets(preview, plan) {
   const { pkg, location } = preview;
   const available = () => !location || locationKeyOf(currentLocations(), location) !== null;
+  delete plan.checkedTargets;
   if (!available()) return { reason: "unavailable" };
-  if (!await targetsChanged(plan, location)) return null;
+  const getSettings = settingsForRound();
+  const names = preview.books.length ? await serverWorldNames(getSettings) : [];
+  const scripts = location ? await loadRegexes(location, getSettings) : [];
+  const booksChanged = planBooks(pkg, names).some((book, index) => book.existing !== preview.books[index].existing || book.rename !== preview.books[index].rename);
   const stillAvailable = available();
-  return { reason: "changed", preview: await buildPreview(pkg, stillAvailable ? location : currentLocations().全局), movedToGlobal: !stillAvailable };
+  if (!booksChanged && sameData(scripts, plan.regexBaseline)) {
+    if (!stillAvailable) return { reason: "unavailable" };
+    plan.checkedTargets = { names, scripts: location?.类型 === "角色" ? null : scripts };
+    return null;
+  }
+  const nextLocation = stillAvailable ? location : currentLocations().全局;
+  const nextScripts = stillAvailable ? scripts : await loadRegexes(nextLocation, getSettings);
+  return { reason: "changed", preview: await buildPreview(pkg, nextLocation, names, nextScripts), movedToGlobal: !stillAvailable };
 }
 async function startImport(pkg, plan, location, onProgress) {
+  const checked = plan.checkedTargets;
+  delete plan.checkedTargets;
   updateRecord(pkg.名称, () => ({ 版本: pkg.版本, 作者: pkg.作者, 时间: (/* @__PURE__ */ new Date()).toISOString(), 位置: location, 世界书: {}, 正则: {} }));
-  await writePending(pkg, plan, location, onProgress);
+  await writePending(pkg, plan, location, onProgress, checked);
 }
 var isPlanDone = (plan) => [...plan.books, ...plan.regexes].every((item) => item.状态 === "已写入");
 async function existingRegexIds(location) {
@@ -6421,12 +6524,26 @@ function entryOf(book, uid, kind, id) {
   if (matched?.kind !== kind || matched.id !== id) throw staleError2("条目已在别处删除或改了标题，请重新读取");
   return entry;
 }
-function initEntriesOf(book, id) {
+function declarationsOf(book) {
   const order = (entry) => entry.displayIndex ?? Infinity;
-  return Object.values(book.entries ?? {}).filter((entry) => {
-    const matched = matchEntryComment(entry.comment);
-    return matched?.kind === "init" && matched.id === id;
-  }).sort((a4, b) => order(a4) - order(b) || 0);
+  const declarations = /* @__PURE__ */ new Map();
+  for (const entry of Object.values(book.entries ?? {}).sort((a4, b) => order(a4) - order(b) || 0)) {
+    const tag = matchEntryComment(entry.comment);
+    if (!tag) continue;
+    if (!declarations.has(tag.id)) declarations.set(tag.id, { structure: [], init: [] });
+    declarations.get(tag.id)[tag.kind].push(entry);
+  }
+  return declarations;
+}
+var declarationOf = (book, id) => declarationsOf(book).get(id) ?? { structure: [], init: [] };
+async function readSchemaBook(worldbook) {
+  const book = await readForEdit(worldbook);
+  return Array.from(declarationsOf(book), ([id, { structure, init }]) => ({
+    id,
+    structureText: structure[0]?.content ?? "",
+    initTexts: init.map((entry) => entry.content ?? ""),
+    error: structure.length === 0 ? `ID ${id} 缺少结构条目` : structure.length > 1 ? `ID ${id} 有多条结构条目` : null
+  }));
 }
 async function writeAndConfirm(worldbook, book, isSaved) {
   let postError = null;
@@ -6455,36 +6572,101 @@ async function writeAndConfirm(worldbook, book, isSaved) {
   if (postError) throw new Error(`写入失败：${postError.message}`);
   throw new Error("未能确认写入：可能被世界书编辑器中尚未保存的修改覆盖，请重新读取后再试");
 }
-async function saveEntries({ worldbook, id, structureUid }, edits, check) {
+function appendEntries(book, template, comment, texts, previous) {
+  let nextUid = 0;
+  let nextIndex = 0;
+  for (const [key, entry] of Object.entries(book.entries)) {
+    const uid = Math.max(Number(key) || 0, Number(entry.uid) || 0);
+    nextUid = Math.max(nextUid, uid + 1);
+    nextIndex = Math.max(nextIndex, Number(entry.displayIndex ?? uid) + 1);
+  }
+  return texts.map((content, index) => {
+    const entry = { ...structuredClone(template), uid: nextUid + index, displayIndex: nextIndex + index, comment, content, disable: true };
+    if (previous && previous.displayIndex == null) delete entry.displayIndex;
+    book.entries[entry.uid] = entry;
+    return entry;
+  });
+}
+function setInitTexts(book, id, structure, inits, texts) {
+  inits.forEach((entry, index) => {
+    entry.content = texts[index] ?? "";
+  });
+  if (inits.length >= texts.length) return inits;
+  return inits.concat(appendEntries(book, structure, `[GInitVar_${id}] 初始变量`, texts.slice(inits.length), inits.at(-1)));
+}
+function checkEntries(check, structure, inits) {
+  const result = check(structure.content, inits.map((entry) => entry.content));
+  if (!result.ok) throw new Error(result.error);
+}
+function sameEntryTexts(entries2, baseline) {
+  return entries2.length === baseline.length && entries2.every((entry, i3) => String(entry.uid) === String(baseline[i3].uid) && entry.content === baseline[i3].content);
+}
+async function saveEntries({ worldbook, id, structureUid }, edits, check, imported) {
   const book = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, "structure", id);
-  for (const edit of edits) {
+  let { init } = declarationOf(book, id);
+  if (imported && structure.content !== imported.baselineStructure) throw staleError2("结构条目已在别处修改，请重新读取");
+  if (imported && !sameEntryTexts(init, imported.baselineInits)) throw staleError2("初始变量条目已在别处修改，请重新读取");
+  const changed = imported ? edits.filter((edit) => edit.kind === "structure") : edits;
+  for (const edit of changed) {
     const entry = entryOf(book, edit.uid, edit.kind, id);
     if (entry.content !== edit.baseline) throw staleError2("条目已在别处修改，请重新读取");
     entry.content = edit.content;
   }
-  const result = check(structure.content, initEntriesOf(book, id).map((entry) => entry.content));
-  if (!result.ok) throw new Error(result.error);
-  return writeAndConfirm(worldbook, book, (saved) => edits.every((edit) => saved.entries?.[edit.uid]?.content === edit.content));
+  if (imported) init = setInitTexts(book, id, structure, init, imported.initTexts);
+  checkEntries(check, structure, init);
+  return writeAndConfirm(worldbook, book, (saved) => {
+    if (!imported) return changed.every((edit) => saved.entries?.[edit.uid]?.content === edit.content);
+    const declaration = declarationOf(saved, id);
+    const written = saved.entries?.[structureUid];
+    return declaration.structure.includes(written) && String(written.uid) === String(structureUid) && written.content === structure.content && sameEntryTexts(declaration.init, init);
+  });
 }
 async function createInitEntry({ worldbook, id, structureUid }, content) {
   const book = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, "structure", id);
-  if (initEntriesOf(book, id).length > 0) throw staleError2("已有初始变量条目，请重新读取");
-  const entries2 = Object.values(book.entries);
-  const entry = {
-    ...structuredClone(structure),
-    uid: Math.max(...entries2.map((item) => item.uid)) + 1,
-    displayIndex: Math.max(...entries2.map((item) => item.displayIndex ?? item.uid)) + 1,
-    comment: `[GInitVar_${id}] 初始变量`,
-    content,
-    disable: true
-  };
-  book.entries[entry.uid] = entry;
+  if (declarationOf(book, id).init.length > 0) throw staleError2("已有初始变量条目，请重新读取");
+  const [entry] = setInitTexts(book, id, structure, [], [content]);
   return writeAndConfirm(worldbook, book, (saved) => {
     const found = saved.entries?.[entry.uid];
     return found?.comment === entry.comment && found?.content === content;
   });
+}
+async function saveEntriesAs(current2, target, { structureText: structureText2, initTexts, edits, imported }, check, confirmOverwrite) {
+  const { worldbook, id } = target;
+  const idError = checkId(id);
+  if (idError) throw new Error(idError);
+  if (saveAsAction(current2, target, false) === "save") {
+    return edits.length || imported ? saveEntries(current2, edits, check, imported) : { notice: null };
+  }
+  let book = await readForEdit(worldbook);
+  let declaration = declarationOf(book, id);
+  const action = saveAsAction(current2, target, declaration.structure.length + declaration.init.length > 0);
+  if (action === "overwrite" && !await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) })) return null;
+  let sourceStructure;
+  if (!declaration.structure.length && current2.worldbook !== worldbook) {
+    sourceStructure = entryOf(await readForEdit(current2.worldbook), current2.structureUid, "structure", current2.id);
+  }
+  if (action === "overwrite" || sourceStructure) {
+    book = await readForEdit(worldbook);
+    const latest = declarationOf(book, id);
+    if (!sameData(latest, declaration)) throw new Error("另存目标的条目已在别处修改，请重新确认");
+    declaration = latest;
+  }
+  let [structure, ...duplicates] = declaration.structure;
+  if (structure) {
+    structure.content = structureText2;
+  } else {
+    const template = sourceStructure ?? entryOf(book, current2.structureUid, "structure", current2.id);
+    [structure] = appendEntries(book, template, `[GSchema_${id}] 结构`, [structureText2]);
+  }
+  const inits = setInitTexts(book, id, structure, declaration.init, initTexts.length ? initTexts : [""]);
+  if (duplicates.length) {
+    const removed = new Set(duplicates);
+    book.entries = Object.fromEntries(Object.entries(book.entries).filter(([, entry]) => !removed.has(entry)));
+  }
+  checkEntries(check, structure, inits);
+  return writeAndConfirm(worldbook, book, (saved) => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
 }
 
 // src/ui/pages/schema/init-data.js
@@ -6521,7 +6703,8 @@ function Unavailable({ reason, onSource }) {
 }
 
 // src/ui/pages/schema/init-editor.jsx
-function InitForm({ id, schema, initial, loaded, onInput, disabled }) {
+function InitForm({ id, schema, initial, loaded, onInput, onProblem, disabled }) {
+  const form = T2(null);
   const [draft, setDraft] = d2(() => createDraft(initial));
   const latest = T2(draft);
   const update = (change) => {
@@ -6531,10 +6714,21 @@ function InitForm({ id, schema, initial, loaded, onInput, disabled }) {
     onInput(initText(next.data));
   };
   const errors = w2(() => collectErrors(schema, draft.data), [schema, draft]);
-  return /* @__PURE__ */ a3("div", { class: "sv", children: /* @__PURE__ */ a3(Editor, { id, foldKey: `${id}
+  A2(() => {
+    const element = form.current;
+    const report2 = () => onProblem(element.querySelector(".dv-name .field-error")?.textContent || Object.values(errors)[0] || null);
+    report2();
+    const observer = new hostWindow.MutationObserver(report2);
+    observer.observe(element, { childList: true, characterData: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      onProblem(null);
+    };
+  }, [errors, onProblem]);
+  return /* @__PURE__ */ a3("div", { class: "sv", ref: form, children: /* @__PURE__ */ a3(Editor, { id, foldKey: `${id}
 初始变量`, schema, loaded, defaults: {}, draft, update, errors, disabled }) });
 }
-function InitEditor({ id, schema, text, savedText, onInput, onSource, disabled }) {
+function InitEditor({ id, schema, text, savedText, onInput, onProblem, onSource, disabled }) {
   const [start] = d2(() => {
     const current2 = readInitData(schema, text);
     if (!current2.ok) return current2;
@@ -6542,7 +6736,7 @@ function InitEditor({ id, schema, text, savedText, onInput, onSource, disabled }
     return { ...current2, loaded: saved.ok ? saved.data : current2.data };
   });
   if (!start.ok) return /* @__PURE__ */ a3(Unavailable, { reason: start.error, onSource });
-  return /* @__PURE__ */ a3(InitForm, { id, schema, initial: start.data, loaded: start.loaded, onInput, disabled });
+  return /* @__PURE__ */ a3(InitForm, { id, schema, initial: start.data, loaded: start.loaded, onInput, onProblem, disabled });
 }
 
 // src/ui/pages/schema/ops.js
@@ -6830,13 +7024,13 @@ function OptionsField({ leaf, set, report: report2 }) {
     setText("");
   };
   return /* @__PURE__ */ a3(Field2, { label: "选项", error, children: /* @__PURE__ */ a3("div", { class: "sv-opts", children: [
-    options.map((option, index) => /* @__PURE__ */ a3("span", { class: "sv-opt", children: [
-      index === 0 ? /* @__PURE__ */ a3("span", { class: "sv-opt-name is-first", title: option, children: [
+    options.map((option2, index) => /* @__PURE__ */ a3("span", { class: "sv-opt", children: [
+      index === 0 ? /* @__PURE__ */ a3("span", { class: "sv-opt-name is-first", title: option2, children: [
         /* @__PURE__ */ a3("span", { class: "sv-default", children: "默认" }),
-        /* @__PURE__ */ a3("span", { class: "sv-opt-text", children: option })
-      ] }) : /* @__PURE__ */ a3("button", { type: "button", class: "sv-opt-name", title: `设为第一项：${option}`, "aria-label": `设 ${option} 为第一项`, onClick: () => commit([option, ...options.filter((other) => other !== option)]), children: /* @__PURE__ */ a3("span", { class: "sv-opt-text", children: option }) }),
-      /* @__PURE__ */ a3("button", { type: "button", class: "sv-opt-x", "aria-label": `移除 ${option}`, disabled: options.length === 1, onClick: () => commit(options.filter((other) => other !== option)), children: /* @__PURE__ */ a3(Icon, { name: "x", size: 12 }) })
-    ] }, option)),
+        /* @__PURE__ */ a3("span", { class: "sv-opt-text", children: option2 })
+      ] }) : /* @__PURE__ */ a3("button", { type: "button", class: "sv-opt-name", title: `设为第一项：${option2}`, "aria-label": `设 ${option2} 为第一项`, onClick: () => commit([option2, ...options.filter((other) => other !== option2)]), children: /* @__PURE__ */ a3("span", { class: "sv-opt-text", children: option2 }) }),
+      /* @__PURE__ */ a3("button", { type: "button", class: "sv-opt-x", "aria-label": `移除 ${option2}`, disabled: options.length === 1, onClick: () => commit(options.filter((other) => other !== option2)), children: /* @__PURE__ */ a3(Icon, { name: "x", size: 12 }) })
+    ] }, option2)),
     /* @__PURE__ */ a3(
       "input",
       {
@@ -7014,12 +7208,257 @@ function StructureEditor({ id, schema, onChange, onProblem, disabled }) {
   );
 }
 
+// src/ui/pages/schema/transfer-menu.jsx
+var option = (value) => ({ label: value, value });
+function useChoices(read, key) {
+  const [result, setResult] = d2(null);
+  const request = w2(() => ({ read, key }), [read, key]);
+  A2(() => {
+    if (request.key === null) return;
+    let current2 = true;
+    request.read(request.key).then(
+      (values) => current2 && setResult({ request, values }),
+      (error) => {
+        if (!current2) return;
+        logWarn("读取结构页的世界书或 ID 列表失败", error);
+        setResult({ request, error: error.message });
+      }
+    );
+    return () => {
+      current2 = false;
+    };
+  }, [request]);
+  return result?.request === request ? result : null;
+}
+function TransferDialog({ title, acceptLabel, ready, onAccept, onClose, children }) {
+  const { root, pushLayer } = usePanel();
+  const form = T2(null);
+  const submitting = T2(false);
+  const [working, setWorking] = d2(false);
+  const [error, setError] = d2(null);
+  const cancel = () => {
+    if (!submitting.current) onClose();
+  };
+  F2(() => {
+    const opener = root.activeElement;
+    const pop = pushLayer(cancel);
+    (form.current.querySelector("textarea") ?? form.current).focus();
+    return () => {
+      pop();
+      if (opener?.isConnected) opener.focus();
+    };
+  }, []);
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!ready || submitting.current) return;
+    submitting.current = true;
+    setWorking(true);
+    setError(null);
+    try {
+      if (await onAccept()) {
+        if (form.current) onClose();
+        return;
+      }
+    } catch (failure) {
+      logWarn(`${title}失败`, failure);
+      setError(failure.message);
+    } finally {
+      submitting.current = false;
+      setWorking(false);
+    }
+    hostWindow.requestAnimationFrame(() => form.current?.querySelector('button[type="submit"]')?.focus());
+  };
+  return X(
+    /* @__PURE__ */ a3("div", { class: "dialog-bg sv-transfer-bg", onClick: (event) => event.target === event.currentTarget && cancel(), children: /* @__PURE__ */ a3("form", { ref: form, class: "dialog sv-transfer", role: "dialog", "aria-modal": "true", "aria-labelledby": "gvu-transfer-title", "aria-busy": working, tabIndex: -1, onSubmit: submit, children: [
+      /* @__PURE__ */ a3("h2", { class: "dialog-title", id: "gvu-transfer-title", children: title }),
+      /* @__PURE__ */ a3("fieldset", { class: "sv-transfer-fields", disabled: working, onInput: () => setError(null), onClick: () => setError(null), children: [
+        children,
+        error && /* @__PURE__ */ a3(Banner, { kind: "err", children: error })
+      ] }),
+      /* @__PURE__ */ a3("div", { class: "dialog-acts", children: [
+        /* @__PURE__ */ a3(Button, { disabled: working, onClick: cancel, children: "取消" }),
+        /* @__PURE__ */ a3(Button, { type: "submit", kind: "primary", disabled: !ready || working, children: [
+          working && /* @__PURE__ */ a3(Spinner, {}),
+          acceptLabel
+        ] })
+      ] })
+    ] }) }),
+    root.querySelector(".panel")
+  );
+}
+function PasteDialog({ item, initTexts, onLoad, onClose }) {
+  const [text, setText] = d2("");
+  const parsed = w2(() => text.trim() ? parseSchemaPaste(text, item.id, initTexts, checkDeclaration) : null, [text, item.id, initTexts]);
+  return /* @__PURE__ */ a3(TransferDialog, { title: "粘贴 JSON", acceptLabel: "读入", ready: parsed?.ok, onAccept: () => onLoad(parsed), onClose, children: [
+    /* @__PURE__ */ a3("label", { class: "sv-transfer-field", children: [
+      "JSON",
+      /* @__PURE__ */ a3(
+        "textarea",
+        {
+          class: "textarea",
+          value: text,
+          rows: 6,
+          spellcheck: false,
+          "aria-invalid": Boolean(parsed?.error),
+          "aria-describedby": parsed?.error ? "gvu-paste-error" : void 0,
+          onInput: (event) => setText(event.currentTarget.value)
+        }
+      )
+    ] }),
+    parsed?.error && /* @__PURE__ */ a3(Banner, { kind: "err", children: /* @__PURE__ */ a3("span", { id: "gvu-paste-error", children: parsed.error }) }),
+    parsed?.sourceId && parsed.sourceId !== item.id && /* @__PURE__ */ a3("div", { class: "muted", role: "status", children: [
+      "来源 ID 为 ",
+      parsed.sourceId
+    ] })
+  ] });
+}
+function sourceProblem(entry, currentId) {
+  if (!entry || entry.error) return entry?.error;
+  const { id, structureText: structureText2, initTexts } = entry;
+  return checkDeclaration(id, structureText2, initTexts).error ?? checkId(currentId);
+}
+function BookDialog({ saveAs, item, structureText: structureText2, initTexts, fieldProblem, onSaveAs, onLoad, onClose }) {
+  const [worldbook, setWorldbook] = d2(saveAs ? item.worldbook : "");
+  const [id, setId] = d2(saveAs ? item.id : "");
+  const books = useChoices(serverWorldNames);
+  const bookSelected = books?.values?.includes(worldbook);
+  const entries2 = useChoices(readSchemaBook, !saveAs && bookSelected ? worldbook : null);
+  const entry = entries2?.values?.find((candidate) => candidate.id === id);
+  const idError = saveAs && checkId(id);
+  const declarationError = w2(
+    () => saveAs ? idError || fieldProblem || checkDeclaration(id, structureText2, initTexts).error : sourceProblem(entry, item.id),
+    [saveAs, id, idError, fieldProblem, structureText2, initTexts, entry, item.id]
+  );
+  const error = books?.error ?? entries2?.error ?? declarationError;
+  const chooseBook = (value) => {
+    setWorldbook(value);
+    if (!saveAs) setId("");
+  };
+  const accept = () => saveAs ? onSaveAs({ worldbook, id }) : onLoad({ ...entry, sourceId: entry.id });
+  return /* @__PURE__ */ a3(
+    TransferDialog,
+    {
+      title: saveAs ? "另存为" : "从其他世界书读入",
+      acceptLabel: saveAs ? "保存" : "读入",
+      ready: bookSelected && !error && (saveAs || entry),
+      onAccept: accept,
+      onClose,
+      children: [
+        /* @__PURE__ */ a3("div", { class: "sv-transfer-field", "aria-busy": !books, children: [
+          /* @__PURE__ */ a3("span", { children: "世界书" }),
+          /* @__PURE__ */ a3(
+            Dropdown,
+            {
+              label: "世界书",
+              placeholder: books ? "选择世界书" : "正在读取…",
+              value: worldbook,
+              options: (books?.values ?? []).map(option),
+              disabled: !books?.values?.length,
+              onChange: chooseBook
+            }
+          )
+        ] }),
+        saveAs ? /* @__PURE__ */ a3("label", { class: "sv-transfer-field", children: [
+          "ID",
+          /* @__PURE__ */ a3(
+            "input",
+            {
+              class: "input",
+              type: "text",
+              value: id,
+              spellcheck: false,
+              autoCapitalize: "none",
+              "aria-invalid": Boolean(idError),
+              "aria-describedby": idError ? "gvu-book-error" : void 0,
+              onInput: (event) => setId(event.currentTarget.value)
+            }
+          )
+        ] }) : /* @__PURE__ */ a3("div", { class: "sv-transfer-field", "aria-busy": bookSelected && !entries2, children: [
+          /* @__PURE__ */ a3("span", { children: "ID" }),
+          /* @__PURE__ */ a3(
+            Dropdown,
+            {
+              label: "ID",
+              placeholder: bookSelected && !entries2 ? "正在读取…" : "选择 ID",
+              value: id,
+              options: (entries2?.values ?? []).map((candidate) => option(candidate.id)),
+              disabled: !entries2?.values?.length,
+              onChange: setId
+            }
+          )
+        ] }),
+        books?.values?.length === 0 && /* @__PURE__ */ a3("div", { class: "muted", role: "status", children: "暂无可选的世界书" }),
+        entries2?.values?.length === 0 && /* @__PURE__ */ a3("div", { class: "muted", role: "status", children: "该世界书无结构或初始变量条目" }),
+        error && /* @__PURE__ */ a3(Banner, { kind: "err", children: /* @__PURE__ */ a3("span", { id: "gvu-book-error", children: error }) })
+      ]
+    }
+  );
+}
+async function copyJson(text, root) {
+  try {
+    await hostWindow.navigator.clipboard.writeText(text);
+  } catch (cause) {
+    const previous = root.activeElement;
+    const area = hostDocument.createElement("textarea");
+    area.className = "sr";
+    area.value = text;
+    area.readOnly = true;
+    root.querySelector(".gvu").append(area);
+    try {
+      area.focus();
+      area.select();
+      if (!hostDocument.execCommand("copy")) throw new Error("未能写入剪贴板", { cause });
+    } finally {
+      area.remove();
+      previous?.focus();
+    }
+  }
+}
+function TransferMenu(props) {
+  const { item, structureText: structureText2, initTexts, problem, busy } = props;
+  const { root, layout } = usePanel();
+  const [dialog, setDialog] = d2(null);
+  const close = () => setDialog(null);
+  const exportJson = async (copy) => {
+    try {
+      const result = problem ? { ok: false, error: problem } : makeSchemaExport(item.id, structureText2, initTexts, checkDeclaration);
+      if (!result.ok) {
+        notifier?.error(result.error, "GVU");
+        return;
+      }
+      if (copy) {
+        await copyJson(JSON.stringify(result.value, null, 2), root);
+        notifier?.success("已复制", "GVU");
+      } else {
+        downloadJson(packageFileName(item.id), result.value);
+      }
+    } catch (error) {
+      const label = copy ? "复制失败" : "导出失败";
+      logWarn(label, error);
+      notifier?.error(`${label}：${error.message}`, "GVU");
+    }
+  };
+  const items = [
+    { label: "另存为…", onSelect: () => setDialog("save") },
+    { label: "从其他世界书读入", onSelect: () => setDialog("read") },
+    { label: "粘贴 JSON 读入", onSelect: () => setDialog("paste") },
+    { label: "复制 JSON", onSelect: () => exportJson(true) },
+    { label: "导出 JSON", onSelect: () => exportJson(false) }
+  ].map((action) => ({ ...action, disabled: busy }));
+  return /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(Menu, { label: "更多", text: layout === "desk" ? "更多" : void 0, items }),
+    dialog === "paste" && /* @__PURE__ */ a3(PasteDialog, { ...props, onClose: close }),
+    (dialog === "save" || dialog === "read") && /* @__PURE__ */ a3(BookDialog, { ...props, saveAs: dialog === "save", onClose: close })
+  ] });
+}
+
 // src/ui/pages/schema.jsx
 var STRUCTURE_VIEW = "structure";
 var initView = (index) => `init-${index}`;
 var keyOf = (item) => `${item.worldbook}
 ${item.structure.uid}`;
 var textIn = (drafts, entry) => drafts[entry.uid] ?? entry.content;
+var initRow = (item, index) => item.inits[index] ?? { uid: `draft-init-${index}`, content: "" };
 var readablePath = (path) => path === "/" ? "根" : path.slice(1).split("/").map((key) => key === "*" ? MEMBER_NAME : key).join(" › ");
 var hintOf = (item) => item.shadowedBy ? `${item.worldbook}（未加载）` : item.error ? `${item.worldbook}（有误）` : item.worldbook;
 function viewOptions(inits) {
@@ -7033,6 +7472,7 @@ function SchemaPage() {
   const [view, setView] = d2(STRUCTURE_VIEW);
   const [mode, setMode] = d2("visual");
   const [drafts, setDrafts] = d2({});
+  const [imported, setImported] = d2(null);
   const [epoch, setEpoch] = d2(0);
   const [busy, setBusy] = d2(false);
   const [saveError, setSaveError] = d2(null);
@@ -7041,34 +7481,48 @@ function SchemaPage() {
   const page = load.status === "ready" ? load.page : null;
   const items = page?.items ?? [];
   const item = items.find((entry2) => keyOf(entry2) === selected) ?? items[0] ?? null;
-  const options = viewOptions(item?.inits ?? []);
-  const currentView = options.some((option) => option.value === view) ? view : STRUCTURE_VIEW;
+  const inits = w2(() => {
+    if (!imported || !item) return item?.inits ?? [];
+    return Array.from({ length: imported.count }, (_3, index) => initRow(item, index));
+  }, [item, imported]);
+  const options = viewOptions(inits);
+  const currentView = options.some((option2) => option2.value === view) ? view : STRUCTURE_VIEW;
   const initIndex = currentView === STRUCTURE_VIEW ? -1 : Number(currentView.slice(initView("").length));
-  const entry = item && (initIndex < 0 ? item.structure : item.inits[initIndex]);
+  const entry = item && (initIndex < 0 ? item.structure : inits[initIndex]);
   const edits = w2(() => {
     if (!item) return [];
     const all = [{ kind: "structure", entry: item.structure }, ...item.inits.map((init) => ({ kind: "init", entry: init }))];
     return all.filter(({ entry: { uid, content } }) => drafts[uid] !== void 0 && drafts[uid] !== content).map(({ kind, entry: { uid, content } }) => ({ uid, kind, baseline: content, content: drafts[uid] }));
   }, [item, drafts]);
-  const check = w2(
-    () => item && checkDeclaration(item.id, textIn(drafts, item.structure), item.inits.map((init) => textIn(drafts, init))),
-    [item, drafts]
-  );
-  const structure = w2(() => parseStructureText(item ? textIn(drafts, item.structure) : ""), [item, drafts]);
-  const dirty = edits.length > 0;
+  const schemaText = item ? textIn(drafts, item.structure) : "";
+  const initTexts = w2(() => inits.map((init) => textIn(drafts, init)), [inits, drafts]);
+  const check = w2(() => item && checkDeclaration(item.id, schemaText, initTexts), [item, schemaText, initTexts]);
+  const structure = w2(() => parseStructureText(schemaText), [schemaText]);
+  const dirty = edits.length > 0 || Boolean(imported || fieldProblem);
   const blockedSave = check && !check.ok ? check.error : fieldProblem;
   const dirtyRef = T2(dirty);
   dirtyRef.current = dirty;
-  const reload = async () => {
+  const reload = async (keepItem) => {
     try {
-      setLoad({ status: "ready", page: await readSchemaPage() });
+      const page2 = await readSchemaPage();
+      if (keepItem) {
+        const key = keyOf(keepItem);
+        const index = page2.items.findIndex((entry2) => keyOf(entry2) === key);
+        if (index < 0) page2.items.push(keepItem);
+        else page2.items[index] = keepItem;
+        setSelected(key);
+      }
+      setLoad({ status: "ready", page: page2 });
     } catch (error) {
       logWarn("读取结构条目失败", error);
-      setLoad({ status: "error", message: error.message });
+      if (keepItem) notifier?.warning(`结构列表刷新失败：${error.message}`, "GVU");
+      else setLoad({ status: "error", message: error.message });
     }
   };
   const resetDrafts = () => {
     setDrafts({});
+    setImported(null);
+    setFieldProblem(null);
     setEpoch((count) => count + 1);
     setSaveError(null);
     setStale(null);
@@ -7089,6 +7543,17 @@ function SchemaPage() {
     setSelected(key);
     setView(STRUCTURE_VIEW);
     resetDrafts();
+  };
+  const loadDraft = async ({ structureText: structureText2, initTexts: initTexts2, sourceId }) => {
+    if (dirtyRef.current && !await confirm({ title: "替换未保存的草稿？", confirmLabel: "替换", cancelLabel: "继续编辑", danger: true })) return false;
+    resetDrafts();
+    setImported({ count: initTexts2.length, replaceInits: Boolean(sourceId || imported?.replaceInits) });
+    setDrafts({
+      [item.structure.uid]: structureText2,
+      ...Object.fromEntries(initTexts2.map((text, index) => [initRow(item, index).uid, text]))
+    });
+    setView(STRUCTURE_VIEW);
+    return true;
   };
   const fail = (error, label, record2) => {
     if (error.stale) {
@@ -7113,23 +7578,50 @@ function SchemaPage() {
       confirmLabel: "保存"
     });
   };
-  const save = async () => {
-    if (busy || blockedSave || !dirty || !await confirmStructureChange()) return;
+  const save = async (destination, fromDialog = false) => {
+    const current2 = target();
+    const same = saveAsAction(current2, destination, false) === "save";
+    if (fromDialog && same && stale) throw new Error(stale);
+    if (busy || fieldProblem || same && (blockedSave || stale || !await confirmStructureChange())) return false;
     setBusy(true);
     setSaveError(null);
     try {
-      const { notice: notice2 } = await saveEntries(target(), edits, (structure2, inits) => checkDeclaration(item.id, structure2, inits));
-      notifier?.success(`已保存到世界书“${item.worldbook}”`, "GVU");
-      if (notice2) notifier?.warning(notice2, "GVU");
-      await refresh();
+      const initialGroup = imported?.replaceInits ? { baselineStructure: item.structure.content, baselineInits: item.inits, initTexts } : void 0;
+      const result = await saveEntriesAs(
+        current2,
+        destination,
+        { structureText: schemaText, initTexts, edits, imported: initialGroup },
+        (text, initial) => checkDeclaration(destination.id, text, initial),
+        ({ duplicateStructures }) => confirm({
+          title: `覆盖“${destination.worldbook}”中的 ${destination.id}？`,
+          body: duplicateStructures ? `将替换结构和初始变量，并移除 ${duplicateStructures} 条重复结构。` : "将替换此 ID 的结构和初始变量。",
+          confirmLabel: "覆盖",
+          danger: true
+        })
+      );
+      if (!result) return false;
+      notifier?.success(`已保存到世界书“${destination.worldbook}”`, "GVU");
+      if (result.notice) notifier?.warning(result.notice, "GVU");
+      if (same) await refresh();
+      else await reload(dirty ? item : null);
+      return true;
     } catch (error) {
-      fail(error, "保存结构页的条目失败", setSaveError);
+      if (same) fail(error, "保存结构页的条目失败", setSaveError);
+      else logWarn("另存结构页的条目失败", error);
+      if (fromDialog) throw error;
+      return false;
     } finally {
       setBusy(false);
     }
   };
   const createInit = async () => {
-    if (busy || !await mayDiscard()) return;
+    if (busy) return;
+    if (imported) {
+      setDraft(initRow(item, 0).uid, check.ok ? JSON.stringify(check.decl.defaultData, null, 2) : "{}");
+      setImported({ count: 1, replaceInits: true });
+      return;
+    }
+    if (!await mayDiscard()) return;
     const saved = checkDeclaration(item.id, item.structure.content, []);
     setBusy(true);
     try {
@@ -7148,7 +7640,7 @@ function SchemaPage() {
     return /* @__PURE__ */ a3(Page, { crumb: ["结构"], children: /* @__PURE__ */ a3(Skeleton, { rows: 6 }) });
   }
   if (load.status === "error") {
-    return /* @__PURE__ */ a3(Page, { crumb: ["结构"], children: /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: reload, children: "重试" }) }) });
+    return /* @__PURE__ */ a3(Page, { crumb: ["结构"], children: /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: () => reload(), children: "重试" }) }) });
   }
   const failedBanner = page.failed.length > 0 && /* @__PURE__ */ a3(Banner, { kind: "warn", children: [
     "未能读取世界书：",
@@ -7164,11 +7656,7 @@ function SchemaPage() {
   const footer = (dirty || saveError || stale) && /* @__PURE__ */ a3("div", { class: "data-pending", children: [
     /* @__PURE__ */ a3("div", { class: "data-pending-row", children: [
       layout === "desk" && /* @__PURE__ */ a3("span", { class: cx("foot-info", notice && "is-err"), role: "status", title: notice ?? void 0, children: notice ?? "未保存的修改" }),
-      stale ? /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: async () => await mayDiscard() && refresh(), children: "重新读取" }) : /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: resetDrafts, children: "放弃" }),
-      /* @__PURE__ */ a3(Button, { kind: "primary", disabled: busy || Boolean(blockedSave) || Boolean(stale) || !dirty, onClick: save, children: [
-        busy && /* @__PURE__ */ a3(Spinner, { label: "正在保存" }),
-        "保存"
-      ] })
+      stale ? /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: async () => await mayDiscard() && refresh(), children: "重新读取" }) : /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: resetDrafts, children: "放弃" })
     ] }),
     layout === "phone" && notice && /* @__PURE__ */ a3("div", { class: "field-error", role: "alert", children: notice })
   ] });
@@ -7179,11 +7667,12 @@ function SchemaPage() {
       label: "ID",
       align: layout === "desk" ? "right" : void 0,
       value: keyOf(item),
+      disabled: busy,
       options: items.map((candidate) => ({ value: keyOf(candidate), label: candidate.id, hint: hintOf(candidate) })),
       onChange: select
     }
   );
-  const viewSwitch = /* @__PURE__ */ a3(Segmented, { size: layout === "desk" ? "sm" : "", class: "data-modes", label: "视图", options, value: currentView, onChange: setView });
+  const viewSwitch = /* @__PURE__ */ a3(Segmented, { size: layout === "desk" ? "sm" : "", class: "data-modes schema-modes", label: "视图", options, value: currentView, onChange: setView });
   const book = /* @__PURE__ */ a3("span", { class: "schema-book", title: item.worldbook, children: /* @__PURE__ */ a3(Badge, { children: item.worldbook }) });
   const sourceMode = mode === "source";
   const sourceSwitch = /* @__PURE__ */ a3(IconButton, { icon: "braces", label: "源码", class: "sv-mode", "aria-pressed": String(sourceMode), onClick: () => setMode(sourceMode ? "visual" : "source") });
@@ -7198,7 +7687,7 @@ function SchemaPage() {
       disabled: busy
     },
     `${entry.uid}:${epoch}`
-  ) : item.inits.length > 1 ? /* @__PURE__ */ a3(Unavailable, { reason: "有多条初始变量，无法可视编辑", onSource: showSource }) : /* @__PURE__ */ a3(
+  ) : inits.length > 1 ? /* @__PURE__ */ a3(Unavailable, { reason: "有多条初始变量，无法可视编辑", onSource: showSource }) : /* @__PURE__ */ a3(
     InitEditor,
     {
       id: item.id,
@@ -7206,6 +7695,7 @@ function SchemaPage() {
       text: textIn(drafts, entry),
       savedText: entry.content,
       onInput: (text) => setDraft(entry.uid, text),
+      onProblem: setFieldProblem,
       onSource: showSource,
       disabled: busy
     },
@@ -7220,7 +7710,25 @@ function SchemaPage() {
       actions: /* @__PURE__ */ a3($2, { children: [
         layout === "desk" && picker,
         viewSwitch,
-        sourceSwitch
+        sourceSwitch,
+        /* @__PURE__ */ a3(Button, { kind: "primary", disabled: busy || Boolean(blockedSave) || Boolean(stale) || !dirty, onClick: () => save(target()), children: [
+          busy && /* @__PURE__ */ a3(Spinner, { label: "正在保存" }),
+          "保存"
+        ] }),
+        /* @__PURE__ */ a3(
+          TransferMenu,
+          {
+            item,
+            structureText: schemaText,
+            initTexts,
+            problem: blockedSave,
+            fieldProblem,
+            busy,
+            onLoad: loadDraft,
+            onSaveAs: (destination) => save(destination, true)
+          },
+          keyOf(item)
+        )
       ] }),
       footer,
       children: [
@@ -7271,20 +7779,20 @@ function AutoSwatch() {
 function ThemePicker() {
   const { themePref, setThemePref } = usePanel();
   const options = [{ id: "auto", name: "跟随酒馆" }, ...Object.entries(THEMES).map(([id, theme]) => ({ id, name: theme.name, theme }))];
-  return /* @__PURE__ */ a3("div", { class: "theme-grid", role: "radiogroup", "aria-label": "主题", children: options.map((option) => /* @__PURE__ */ a3(
+  return /* @__PURE__ */ a3("div", { class: "theme-grid", role: "radiogroup", "aria-label": "主题", children: options.map((option2) => /* @__PURE__ */ a3(
     "button",
     {
       type: "button",
       class: "theme-card",
       role: "radio",
-      "aria-checked": String(themePref === option.id),
-      onClick: () => setThemePref(option.id),
+      "aria-checked": String(themePref === option2.id),
+      onClick: () => setThemePref(option2.id),
       children: [
-        option.theme ? /* @__PURE__ */ a3(Swatch, { theme: option.theme }) : /* @__PURE__ */ a3(AutoSwatch, {}),
-        /* @__PURE__ */ a3("span", { class: "theme-name", children: option.name })
+        option2.theme ? /* @__PURE__ */ a3(Swatch, { theme: option2.theme }) : /* @__PURE__ */ a3(AutoSwatch, {}),
+        /* @__PURE__ */ a3("span", { class: "theme-name", children: option2.name })
       ]
     },
-    option.id
+    option2.id
   )) });
 }
 function ScriptButtons() {

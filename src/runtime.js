@@ -48,7 +48,7 @@ const state = {
   /** 等待合并成一条提示的被撤销指令 */
   pendingRejections: [],
   rejectionTimer: null,
-  /** 生成期间被切换或编辑的楼层：消息本身 → 聊天身份，生成结束后回查 */
+  /** 生成期间待核对的楼层：消息本身 → 聊天身份，生成结束后回查 */
   touched: new Map(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
   round: null,
@@ -135,12 +135,14 @@ function report(problems) {
   }
 }
 
+const hostIsGenerating = () => hostWindow.document?.body?.dataset?.generating === 'true';
+
 /**
  * 是否正在生成：GVU 准备本轮期间，或 SillyTavern 自己的生成状态
  * （deactivateSendButtons 设置，解除界面锁定时清除；它在生成前事件之后才设置）。
  */
 export function isGenerating() {
-  return state.preparing || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostWindow.document?.body?.dataset?.generating === 'true';
+  return state.preparing || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
 }
 
 /**
@@ -351,13 +353,13 @@ function initializeMissing(decls, floor) {
 }
 
 /** 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>），开场白除外。 */
-function placeStatusPlaceholders(messageId) {
+function placeStatusPlaceholders(messageId, ids) {
   // 开场白是角色卡写好的正文，有的卡按开场白原文挂载自己的开场页，补了占位符就认不出；与 MVU 相同，开场白不补（第六节）
   if (messageId === 0) return;
   const message = isAssistantFloor(messageId);
   // 新建 swipe 时切换事件早于生成，此时正文为空：不往空候选里补占位符
   if (!message || stripStatusPlaceholders(message.message).trim() === '') return;
-  const next = withStatusPlaceholders(message.message, registeredIdsOf(readFloorVariables(messageId)));
+  const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
   setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' }).catch(error => {
     logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
@@ -427,7 +429,7 @@ async function prepareRound(type, seq, chatKey) {
     chatKey,
     target: replacesLast && type !== 'regenerate' ? chat[last] : null,
     existing: new WeakSet(chat),
-    continued: type === 'continue' && replacesLast,
+    settleOnFinish: type === 'continue' && replacesLast,
     decls: active,
     ready: true,
   };
@@ -531,7 +533,7 @@ function settleFloor(messageId, decls) {
 }
 
 /**
- * 切换、编辑、删除候选或打开聊天后，按当前正文重算该楼层。只算之前楼层已有数据的 ID：
+ * 切换、删除候选或打开聊天后，按当前正文重算该楼层。只算之前楼层已有数据的 ID：
  * 挂载之前生成的楼层不补算；最早有数据的楼层是初始化写入的，没有上一版可接续，保持原样。
  * @returns {boolean} 是否有 ID 的数据变了
  */
@@ -591,7 +593,7 @@ function watchTouched() {
  */
 const isPendingSwipe = message => Array.isArray(message?.swipes) && (message.swipe_id ?? 0) >= message.swipes.length;
 
-/** 切换、编辑、删除候选后重算该楼层；生成期间或换聊天后的扫描完成前先记下，之后再算。 */
+/** 切换、删除候选或打开聊天后重算该楼层；生成期间或换聊天后的扫描完成前先记下，之后再算。 */
 function recheckFloor(messageId) {
   if (isPendingSwipe(tavernContext().chat[messageId])) return;
   if (isGenerating() || state.declsChat !== currentChatKey()) {
@@ -613,7 +615,7 @@ function recheckFloor(messageId) {
 function onGenerationFinished() {
   state.preparedAt = 0;
   const round = state.round;
-  if (round?.continued && round.chatKey === currentChatKey()) {
+  if (round?.settleOnFinish && round.chatKey === currentChatKey()) {
     const floor = targetFloorOf(round);
     if (floor >= 0) settleRound(round, floor);
   }
@@ -1139,6 +1141,24 @@ function renderAllDisplays() {
   });
 }
 
+/** 酒馆编辑正文只刷新显示，沿用该候选已登记的数据。 */
+function onMessageUpdated(id) {
+  const floor = Number(id);
+  const message = tavernContext().chat[floor];
+  if (!message || isPendingSwipe(message)) return;
+  const round = state.round;
+  const chatKey = currentChatKey();
+  // 准备宽限期不能证明宿主已开始续写；保留迟到的收件，无关的结束事件不再结算此次编辑。
+  if (round?.settleOnFinish && round.target === message && round.chatKey === chatKey && (state.preparedAt === 0 || !hostIsGenerating())) {
+    round.settleOnFinish = false;
+  }
+  if (!isGenerating() && state.decls.size > 0 && state.declsChat === chatKey) {
+    const ids = registeredIdsOf(readFloorVariables(floor));
+    if (ids.some(id => state.decls.has(id))) placeStatusPlaceholders(floor, ids);
+  }
+  renderDisplay(floor);
+}
+
 export function guarded(name, handler) {
   return async (...args) => {
     try {
@@ -1170,7 +1190,7 @@ eventOn(tavern_events.GENERATION_ENDED, guarded('生成结束', onGenerationFini
 eventOn(tavern_events.GENERATION_STOPPED, guarded('生成停止', onGenerationStopped));
 eventOn(tavern_events.MESSAGE_RECEIVED, guarded('结算更新块', onMessageReceived));
 eventOn(tavern_events.MESSAGE_SWIPED, guarded('重算楼层', messageId => recheckFloor(Number(messageId))));
-eventOn(tavern_events.MESSAGE_UPDATED, guarded('重算楼层', messageId => recheckFloor(Number(messageId))));
+eventOn(tavern_events.MESSAGE_UPDATED, guarded('刷新楼层显示', onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded('删除候选', onSwipeDeleted));
 eventOn(
   tavern_events.WORLDINFO_UPDATED,

@@ -87,7 +87,7 @@ ID 是数据的根名，由作者决定，基座不分配也不改名。只用�
 
 ### 7. 试跑与排错
 
-在本地 SillyTavern 中用空白聊天跑通一轮，再交付。三步验证法和排错表见 [references/testing.md](references/testing.md)。
+在本地 SillyTavern 中用空白聊天跑通一轮，再交付。试改回复中的更新块时，保存正文不会自动重算，须在 GVU 面板“变量”页的“维护”菜单中手动重算。切换、删除候选回复和打开聊天时仍会自动核对。三步验证法和排错表见 [references/testing.md](references/testing.md)。
 
 ### 8. 打包（可选）
 

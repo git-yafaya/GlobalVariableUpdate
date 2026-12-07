@@ -6,6 +6,17 @@ export const SCHEMA_PAGE_CSS = `
 .schema-book .badge { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
 .sv-mode[aria-pressed="true"] { background: var(--hover); color: var(--fg); }
 
+/* 表单在面板内登记，二次确认在面板之外居上；遮罩铺满窗口，点击面板以外也能取消表单。 */
+.sv-transfer-bg { position: fixed; inset: 0 auto auto 0; width: 100vw; height: 100vh; height: 100dvh; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.sv-transfer { max-height: 100%; overflow: auto; overscroll-behavior: contain; }
+.sv-transfer-fields { display: grid; gap: var(--row-x); min-width: 0; margin: var(--row-x) 0 0; padding: 0; border: 0; }
+.sv-transfer-field { display: grid; gap: var(--r); min-width: 0; }
+.sv-transfer-field .textarea { font-family: var(--mono); }
+.sv-transfer-field .dd { flex-direction: column; }
+/* 展开列表时由表单容纳它，小屏和软键盘下仍可滚到最后一个选项。 */
+.sv-transfer-field .pop { position: static; width: 100%; max-width: 100%; }
+.sv-transfer-field .pop-item { overflow-wrap: anywhere; }
+
 /* 可视编辑：fieldset 只用来整体禁用，去掉它自带的边框和最小宽度 */
 .sv { min-width: 0; margin: 0; padding: 0; border: 0; }
 .sv-dyn { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: var(--fs-sub); font-weight: 400; }
@@ -57,6 +68,8 @@ button.sv-opt-name:hover, .sv-opt-x:hover:not(:disabled) { background: var(--lin
 .sv-opt-add.is-invalid { border-color: var(--err); }
 
 /* 手机端：编辑区的标题在上、控件占满宽度；触控尺寸和输入框字号见 style.js */
+.schema-modes { min-width: 0; max-width: 100%; overflow-x: auto; }
+.is-phone .toolbar-end:has(.schema-modes) { flex-wrap: wrap; max-width: 100%; }
 /* 分组的 ⋯ 与卡片里各行的 ⋯ 对齐：让出卡片的边框和行的内边距 */
 .is-phone .sv .dv-head-acts { margin-right: calc(var(--row-x) + 1px); }
 .is-phone .sv .dv-head-acts .icon-btn { width: var(--tap); height: var(--tap); }

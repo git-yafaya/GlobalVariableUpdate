@@ -1,7 +1,7 @@
 // 导入与导出逻辑测试：用假的 SillyTavern 上下文和服务器，核对包文件读取、导入预览、写入与读回核对、导入记录和新建包。
-import { test, beforeEach } from 'node:test';
+import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,23 +10,44 @@ import { MAX_PACKAGE_BYTES, buildPackage, validatePackage } from '../src/package
 // SillyTavern 的世界书模块：写入后 GVU 会刷新它的缓存
 const tavernRoot = mkdtempSync(join(tmpdir(), 'gvu-tavern-'));
 mkdirSync(join(tavernRoot, 'scripts'));
-writeFileSync(join(tavernRoot, 'scripts', 'world-info.js'), 'export const worldInfoCache = new Map();\n');
+writeFileSync(join(tavernRoot, 'scripts', 'world-info.js'), 'export const worldInfoCache = new Map(), world_names = [], selected_world_info = [];\n');
+const worldInfo = await import(pathToFileURL(join(tavernRoot, 'scripts', 'world-info.js')));
+after(() => rmSync(tavernRoot, { recursive: true }));
 
 const env = {};
 
+function fakeSelect() {
+  return {
+    options: [],
+    get selectedOptions() { return this.options.filter(option => option.selected); },
+    add(option) {
+      this.options.push(option);
+      option.remove = () => this.options.splice(this.options.indexOf(option), 1);
+    },
+  };
+}
+
 /** 每个测试一份新的服务器与页面状态。 */
 function reset() {
+  worldInfo.world_names.length = 0;
+  worldInfo.selected_world_info.length = 0;
   Object.assign(env, {
     // 服务器上的世界书与全局正则
     books: {},
     serverRegex: [],
+    preset: null,
+    character: null,
+    pageNames: null,
     // 本页内存中的设置
     extensionSettings: { regex: [], character_allowed_regex: [], preset_allowed_regex: {} },
     scriptVariables: {},
     dataset: {},
     reloads: 0,
+    editorReloads: [],
     uuid: 0,
     settingsFail: false,
+    requests: [],
+    selects: { world_info: fakeSelect(), world_editor_select: fakeSelect() },
   });
 }
 reset();
@@ -34,12 +55,25 @@ reset();
 const reply = value => ({ ok: true, json: async () => structuredClone(value) });
 Object.assign(globalThis, {
   window: globalThis,
-  document: { baseURI: pathToFileURL(`${tavernRoot}/`).href, body: { dataset: env.dataset }, querySelector: () => null },
+  document: { baseURI: pathToFileURL(`${tavernRoot}/`).href, body: { dataset: env.dataset }, querySelector: () => null, getElementById: id => env.selects[id] },
+  Option: class {
+    constructor(text, value, defaultSelected, selected) { Object.assign(this, { text, value, selected }); }
+  },
   fetch: async (url, { body }) => {
     const data = JSON.parse(body);
+    env.requests.push([url, data]);
     if (url === '/api/settings/get') {
       if (env.settingsFail) return { ok: false, status: 500 };
-      return reply({ settings: JSON.stringify({ extension_settings: { regex: env.serverRegex } }), world_names: Object.keys(env.books) });
+      return reply({
+        settings: JSON.stringify({ extension_settings: { regex: env.serverRegex } }),
+        world_names: Object.keys(env.books),
+        openai_setting_names: env.preset ? [env.preset.name] : [],
+        openai_settings: env.preset ? [JSON.stringify({ extensions: { regex_scripts: env.preset.saved } })] : [],
+      });
+    }
+    if (url === '/api/characters/get') {
+      assert.equal(data.avatar_url, env.character.avatar);
+      return reply({ data: { extensions: { regex_scripts: env.character.saved } } });
     }
     if (url === '/api/worldinfo/get') return reply(env.books[data.name] ?? { entries: {} });
     if (url === '/api/worldinfo/edit') {
@@ -54,17 +88,32 @@ Object.assign(globalThis, {
       saveSettingsDebounced: () => {
         env.serverRegex = structuredClone(env.extensionSettings.regex);
       },
-      getPresetManager: () => null,
-      characters: [],
-      characterId: undefined,
+      getPresetManager: () => env.preset && ({
+        apiId: 'openai',
+        getSelectedPresetName: () => env.preset.name,
+        getPresetList: () => ({ preset_names: [env.preset.name] }),
+        readPresetExtensionField: () => env.preset.page,
+        writePresetExtensionField: ({ value }) => { env.preset.page = value; env.preset.saved = structuredClone(value); },
+      }),
+      characters: env.character ? [{ avatar: env.character.avatar, name: env.character.name }] : [],
+      characterId: env.character ? 0 : undefined,
+      writeExtensionField: (index, field, value) => { env.character.saved = structuredClone(value); },
       uuidv4: () => `uuid-${++env.uuid}`,
       getRequestHeaders: () => ({}),
-      updateWorldInfoList: async () => {},
+      updateWorldInfoList: () => globalThis.fetch('/api/settings/get', { body: '{}' }),
       reloadCurrentChat: async () => {
         env.reloads += 1;
       },
-      reloadWorldInfoEditor: () => {},
-      getWorldInfoNames: () => Object.keys(env.books),
+      reloadWorldInfoEditor: name => {
+        const editor = env.selects.world_editor_select;
+        const current = Number(editor.selectedOptions[0]?.value ?? '');
+        const index = worldInfo.world_names.indexOf(name);
+        if (index >= 0 && current === index) {
+          for (const option of editor.options) option.selected = option.value === String(index);
+          env.editorReloads.push(name);
+        }
+      },
+      getWorldInfoNames: () => env.pageNames ?? Object.keys(env.books),
       loadWorldInfo: async name => env.books[name] ?? null,
     }),
   },
@@ -75,6 +124,7 @@ Object.assign(globalThis, {
 });
 
 const io = await import('../src/package-io.js');
+const entryIo = await import('../src/entry-io.js');
 
 beforeEach(() => {
   reset();
@@ -93,6 +143,13 @@ function demoPackage({ bookContent, regexes = [nativeRegex('隐藏'), nativeRege
 
 const fileOf = value => new Blob([typeof value === 'string' ? value : JSON.stringify(value)]);
 const states = items => items.map(item => item.状态);
+const settingsReads = () => env.requests.filter(([url]) => url === '/api/settings/get').length;
+
+function twoBookPackage() {
+  const pkg = demoPackage();
+  pkg.世界书.push({ 名称: '附册', 内容: { entries: {} }, 正则: ['美化'] });
+  return pkg;
+}
 
 /** 走一遍导入：预览、核对、登记并写入。 */
 async function importAll(pkg, location = io.defaultLocation(pkg), progress = () => {}) {
@@ -210,6 +267,140 @@ test('导入：写入新世界书和全局正则，读回核对后登记记录�
   assert.equal(plan.regexes[1].状态, '已写入');
 });
 
+for (const target of ['全局', '预设']) {
+  test(`导入两本世界书和两条正则到${target}：写前与写后各读一次设置，页面世界书列表保留选择`, async () => {
+    env.books.原书 = nativeBook();
+    worldInfo.world_names.push('原书');
+    worldInfo.selected_world_info.push('原书');
+    for (const select of Object.values(env.selects)) {
+      select.add(new Option('请选择', '', false, false));
+      select.add(new Option('原书', '0', false, true));
+    }
+    env.serverRegex = [nativeRegex('隐藏')];
+    env.preset = { name: '当前预设', page: [], saved: [nativeRegex('美化')] };
+    const { sources } = await io.packingSources();
+    const file = await io.readPackageFile(fileOf({ ...twoBookPackage(), 正则: sources.flatMap(source => source.scripts) }));
+    assert.ok(file.ok);
+    const pkg = file.pkg;
+    env.serverRegex = [];
+    env.preset.saved = [];
+    env.requests.length = 0; // 从选择导入文件起计数
+    const locations = io.currentLocations();
+    if (target === '预设') await io.buildPreview(pkg, locations.全局); // 核对页先显示默认位置，玩家再切换
+    const { plan } = await importAll(pkg, locations[target]);
+    assert.deepEqual(states([...plan.books, ...plan.regexes]), Array(4).fill('已写入'));
+    assert.deepEqual(
+      env.requests.map(([url]) => url).filter(url => url === '/api/settings/get' || url === '/api/worldinfo/edit'),
+      ['/api/settings/get', '/api/worldinfo/edit', '/api/worldinfo/edit', '/api/settings/get'],
+    );
+    assert.deepEqual((target === '预设' ? env.preset.saved : env.serverRegex).map(script => script.scriptName), ['隐藏', '美化']);
+    assert.deepEqual(target === '预设' ? env.serverRegex : env.preset.saved, []);
+    assert.deepEqual(worldInfo.world_names, ['原书', '示例世界书', '附册']);
+    for (const select of Object.values(env.selects)) {
+      assert.deepEqual(select.options.map(option => [option.text, option.value]), [['请选择', ''], ['原书', '0'], ['示例世界书', '1'], ['附册', '2']]);
+      assert.deepEqual(select.selectedOptions.map(option => option.text), ['原书']);
+    }
+  });
+}
+
+test('延时保存：两本覆盖书与全局正则在同一轮读回，后续每次等待后只新读一次设置', async t => {
+  const pkg = twoBookPackage();
+  for (const book of pkg.世界书) env.books[book.名称] = nativeBook('原内容');
+  worldInfo.world_names.push(...Object.keys(env.books));
+  env.selects.world_editor_select.add(new Option('示例世界书', '0', false, true));
+  const trace = [];
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const response = await fetch(url, init);
+    if (url !== '/api/settings/get') return response;
+    trace.push('读设置');
+    const saved = await response.json();
+    if (settingsReads() === 2 || settingsReads() === 3) saved.settings = JSON.stringify({ extension_settings: { regex: [] } });
+    return reply(saved);
+  });
+  t.mock.method(globalThis, 'setTimeout', (resolve, ms) => {
+    trace.push(ms);
+    if (ms === io.PENDING_SAVE_WAIT_MS) delete env.books.附册;
+    queueMicrotask(resolve);
+  });
+  const location = io.defaultLocation(pkg);
+  const preview = await io.buildPreview(pkg, location);
+  for (const book of preview.books) book.choice = 'overwrite';
+  const plan = io.toPlan(preview.books, preview.regexes, preview.baseline);
+  assert.equal(await io.recheckTargets(preview, plan), null);
+  await io.startImport(pkg, plan, location);
+  assert.deepEqual(trace, ['读设置', '读设置', io.PENDING_SAVE_WAIT_MS, '读设置', 500, '读设置']);
+  assert.deepEqual(states([...plan.books, ...plan.regexes]), ['已写入', '未确认', '已写入', '已写入']);
+  assert.match(plan.books[1].错误, /未出现在世界书列表/);
+  assert.equal(io.readIndex().示例.世界书.附册, undefined, '等待期间删除的空书仍须以新名单为准');
+  assert.deepEqual(env.editorReloads, ['示例世界书']);
+});
+
+test('导入前世界书编辑器没有打开书时，刷新名单后仍保留空选择', async () => {
+  const editor = env.selects.world_editor_select;
+  editor.add(new Option('请选择', '', false, true));
+  await importAll(twoBookPackage());
+  assert.deepEqual(editor.selectedOptions.map(option => option.value), ['']);
+  assert.deepEqual(env.editorReloads, []);
+});
+
+test('服务器未保存：写后核对最多十二轮，页面已有的正则仍标未确认；手动重试读最新结果', async t => {
+  const ctx = SillyTavern.getContext();
+  t.mock.method(SillyTavern, 'getContext', () => ({ ...ctx, saveSettingsDebounced() {} }));
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  const pkg = twoBookPackage();
+  const location = io.defaultLocation(pkg);
+  const { plan } = await importAll(pkg, location);
+  assert.equal(settingsReads(), 1 + 12);
+  assert.deepEqual(states(plan.books), ['已写入', '已写入']);
+  assert.deepEqual(states(plan.regexes), ['未确认', '未确认']);
+  assert.deepEqual(io.readIndex().示例.正则, {});
+  env.serverRegex = structuredClone(env.extensionSettings.regex);
+  await io.writePending(pkg, plan, location);
+  assert.equal(settingsReads(), 1 + 12 + 1);
+  assert.deepEqual(states(plan.regexes), ['已写入', '已写入']);
+});
+
+test('并发导入：全局和命名预设各用自己的核对结果，互不覆盖', async () => {
+  env.preset = { name: '当前预设', page: [], saved: [] };
+  const locations = io.currentLocations();
+  const packages = ['全局', '预设'].map(name => buildPackage({ 名称: name }, [], [nativeRegex(name)]));
+  const results = await Promise.all(packages.map(pkg => importAll(pkg, locations[pkg.名称])));
+  assert.equal(settingsReads(), 4);
+  assert.deepEqual(results.map(({ plan }) => states(plan.regexes)), [['已写入'], ['已写入']]);
+  assert.deepEqual(env.serverRegex.map(script => script.scriptName), ['全局']);
+  assert.deepEqual(env.preset.saved.map(script => script.scriptName), ['预设']);
+});
+
+test('仅导入角色正则：只读取该卡，确认以后卡上的修改不会被覆盖', async () => {
+  env.character = { name: '角色甲', avatar: 'a.png', saved: [] };
+  const pkg = buildPackage({ 名称: '角色包' }, [], [nativeRegex('隐藏')]);
+  const location = io.currentLocations().角色;
+  const { plan } = await importAll(pkg, location);
+  assert.deepEqual(states(plan.regexes), ['已写入']);
+  const preview = await io.buildPreview(pkg, location);
+  const next = io.toPlan([], preview.regexes, preview.baseline);
+  assert.equal(await io.recheckTargets(preview, next), null);
+  env.character.saved = [nativeRegex('别处刚写入的')];
+  await io.startImport(pkg, next, location);
+  assert.deepEqual(states(next.regexes), ['未写入']);
+  assert.deepEqual(env.character.saved, [nativeRegex('别处刚写入的')]);
+  assert.deepEqual(env.requests, Array(7).fill(['/api/characters/get', { avatar_url: 'a.png' }]));
+});
+
+test('写前一本世界书时，别处刚创建的后一本世界书不会被覆盖', async t => {
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const response = await fetch(url, init);
+    if (url === '/api/worldinfo/edit' && JSON.parse(init.body).name === '示例世界书') env.books.附册 = nativeBook('别人新建的');
+    return response;
+  });
+  const { plan } = await importAll(twoBookPackage());
+  assert.deepEqual(states(plan.books), ['已写入', '未写入']);
+  assert.deepEqual(env.books.附册, nativeBook('别人新建的'));
+  assert.equal(settingsReads(), 2);
+});
+
 test('生成中写入正则时不重新载入聊天，改为提示刷新页面', async () => {
   env.dataset.generating = 'true';
   const pkg = demoPackage();
@@ -235,6 +426,26 @@ test('写入前核对：确认后出现同名世界书或目标正则有变化�
 
   const gone = { ...preview, location: { 类型: '角色', avatar: 'a.png', 目标: '角色' } };
   assert.deepEqual(await io.recheckTargets(gone, plan), { reason: 'unavailable' });
+});
+
+test('页面名单过期：原来同名的书已删除或可用改名发生变化时，用同一份新设置重新预览', async () => {
+  const pkg = demoPackage();
+  const location = io.defaultLocation(pkg);
+  env.pageNames = ['示例世界书'];
+  const preview = await io.buildPreview(pkg, location);
+  assert.equal(preview.books[0].rename, '示例世界书_2');
+  let plan = io.toPlan(preview.books, preview.regexes, preview.baseline);
+  let changed = await io.recheckTargets(preview, plan);
+  assert.equal(changed.reason, 'changed');
+  assert.equal(io.finalBookName(changed.preview.books[0]), '示例世界书');
+  assert.equal(settingsReads(), 1);
+
+  env.books = { 示例世界书: nativeBook(), 示例世界书_2: nativeBook() };
+  plan = io.toPlan(preview.books, preview.regexes, preview.baseline);
+  changed = await io.recheckTargets(preview, plan);
+  assert.equal(changed.reason, 'changed');
+  assert.equal(io.finalBookName(changed.preview.books[0]), '示例世界书_3');
+  assert.equal(settingsReads(), 2);
 });
 
 test('世界书写入的安全核对：只差大小写的已有书不写；被覆盖的书在别处改过时不覆盖；覆盖成功后读回一致', async () => {
@@ -290,16 +501,20 @@ test('正则写入的安全核对：本页与服务器不一致、确认后目�
 });
 
 test('正则写入的安全核对：本页与服务器只是字段顺序不同时照常写入', async () => {
-  const existing = nativeRegex('已有');
+  const existing = nativeRegex('隐藏', { id: '已有', findRegex: '/old/' });
   env.serverRegex = [existing];
   env.extensionSettings.regex = [Object.fromEntries(Object.entries(existing).reverse())];
   const pkg = demoPackage();
   const location = { 类型: '全局' };
   const preview = await io.buildPreview(pkg, location);
-  const plan = io.toPlan([], preview.regexes, preview.baseline);
-  await io.writePending(pkg, plan, location);
+  preview.regexes[0].choice = 'overwrite';
+  const plan = io.toPlan(preview.books, preview.regexes, preview.baseline);
+  assert.equal(await io.recheckTargets(preview, plan), null);
+  await io.startImport(pkg, plan, location);
   assert.deepEqual(states(plan.regexes), ['已写入', '已写入']);
-  assert.equal(env.serverRegex.length, 3);
+  assert.equal(env.serverRegex.length, 2);
+  assert.equal(env.serverRegex[0].id, '已有');
+  assert.equal(env.serverRegex[0].findRegex, '/a/g');
 });
 
 test('正则写入的安全核对：提示词模板放在本页的临时正则不计入核对，写入后仍留在本页', async () => {
@@ -435,8 +650,6 @@ test('可打包的内容：世界书名单与各位置的正则，读取失败�
 
 // ── 结构与初始变量条目的写回 ──
 
-const entryIo = await import('../src/entry-io.js');
-
 const gvuEntry = (uid, comment, content, extra = {}) => ({ uid, comment, content, key: ['k'], constant: false, disable: true, displayIndex: uid, ...extra });
 const gvuBook = (...entries) => ({ entries: Object.fromEntries(entries.map(entry => [entry.uid, entry])) });
 const target = { worldbook: '书', id: 'demo', structureUid: 0 };
@@ -557,5 +770,206 @@ test('写入后读回核对：页面缓存刷新失败只返回提示；写入�
     );
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+test('从服务器读入：列出未挂载书的所有 ID，原样返回有序初始正文，并指出缺结构和多结构', async () => {
+  env.pageNames = [];
+  env.books.未挂载 = gvuBook(
+    gvuEntry(0, '[GSchema_demo] 结构', STRUCTURE),
+    gvuEntry(1, '[GInitVar_demo] 后', 'a: {{user}}\n', { displayIndex: undefined }),
+    gvuEntry(2, '前置 [gINitvar_demo]', '{"a":1}'),
+    gvuEntry(3, '[GInitVar_missing]', '{}'),
+    gvuEntry(4, '[GSchema_double]', '{}'),
+    gvuEntry(5, '[GSchema_double]', '{"b":"int"}'),
+    gvuEntry(6, '[GSchema_bad]', '{'),
+    gvuEntry(7, '一般条目', '正文'),
+    gvuEntry(8, '[GInitVar_bad]', undefined),
+  );
+  const [normal, missing, double, bad] = await entryIo.readSchemaBook('未挂载');
+  assert.deepEqual(normal, { id: 'demo', structureText: STRUCTURE, initTexts: ['{"a":1}', 'a: {{user}}\n'], error: null });
+  assert.match(missing.error, /missing.*缺少结构/);
+  assert.match(double.error, /double.*多条结构/);
+  assert.equal(bad.structureText, '{'); // 解析错误由编辑器校验所选项时报告
+  assert.deepEqual(bad.initTexts, ['']);
+  assert.deepEqual(env.requests.map(([url]) => url), ['/api/settings/get', '/api/worldinfo/get']);
+});
+
+const saveAsTarget = { worldbook: '目标书', id: 'copy' };
+const draft = { structureText: '{"a":"num"}', initTexts: ['a: 2.5\n'], edits: [] };
+const noOverwrite = () => assert.fail('不应询问覆盖');
+const editRequests = () => env.requests.filter(([url]) => url === '/api/worldinfo/edit');
+
+test('另存新建：将未保存的草稿写入空书，新条目复制源结构字段并关闭，无初始正文时仍建一条', async t => {
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  env.books.书 = gvuBook(gvuEntry(0, '[GSchema_demo] 自定标题', STRUCTURE, { group: '分组', disable: false }));
+  const original = structuredClone(env.books.书);
+  env.books.目标书 = { ...gvuBook(), meta: '保留' };
+  worldInfo.worldInfoCache.set('目标书', {});
+  t.after(() => worldInfo.worldInfoCache.delete('目标书'));
+  worldInfo.world_names.push('目标书');
+  env.selects.world_editor_select.add(new Option('目标书', '0', false, true));
+  const calls = [];
+  const result = await entryIo.saveEntriesAs(target, saveAsTarget, { ...draft, initTexts: [] }, okCheck(calls), noOverwrite);
+  assert.deepEqual(result, { notice: null });
+  assert.deepEqual(calls, [[draft.structureText, ['']]]);
+  const structure = { ...original.entries[0], comment: '[GSchema_copy] 结构', content: draft.structureText, disable: true };
+  assert.deepEqual(env.books.目标书, { ...gvuBook(structure, { ...structure, uid: 1, displayIndex: 1, comment: '[GInitVar_copy] 初始变量', content: '' }), meta: '保留' });
+  assert.deepEqual(env.books.书, original);
+  assert.deepEqual(worldInfo.worldInfoCache.get('目标书'), env.books.目标书);
+  assert.deepEqual(env.editorReloads, ['目标书']);
+  assert.equal(editRequests().length, 1);
+});
+
+test('另存覆盖：同书其他 ID 按顺序保留第一条结构、移除已确认的重复结构，多余初始仅清空，保留并发的无关改动', async t => {
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  const source = gvuEntry(0, '[GSchema_demo] 源条目', STRUCTURE);
+  const first = gvuEntry(2, '[GSchema_copy] 自定标题', '{}', { disable: false, displayIndex: 1, group: '保留' });
+  const oldInit = gvuEntry(3, '[GInitVar_copy] 旧第二条', '旧二', { group: '仍保留' });
+  env.books.书 = gvuBook(
+    source, gvuEntry(1, '[GSchema_copy] 重复', '', { displayIndex: 6 }), first, oldInit,
+    gvuEntry(4, '[GInitVar_copy] 第一条', '旧一', { displayIndex: 0 }), gvuEntry(5, '普通条目', '旧正文'),
+  );
+  env.books.书.entries[1].uid = 0; // 原生文件可能保留错误 uid；不能据此删除源条目
+  const calls = [];
+  const result = await entryIo.saveEntriesAs(target, { worldbook: '书', id: 'copy' }, draft, okCheck(calls), async details => {
+    assert.deepEqual(details, { duplicateStructures: 1 });
+    assert.equal(editRequests().length, 0);
+    env.books.书.entries[5].content = '别人刚改的正文';
+    env.books.书.meta = '别人刚改的书设置';
+    return true;
+  });
+  assert.deepEqual(result, { notice: null });
+  assert.deepEqual(calls, [[draft.structureText, [...draft.initTexts, '']]]);
+  const { entries, meta } = env.books.书;
+  assert.deepEqual(entries[0], source);
+  assert.equal(entries[1], undefined);
+  assert.deepEqual(entries[2], { ...first, content: draft.structureText });
+  assert.deepEqual(entries[3], { ...oldInit, content: '' });
+  assert.equal(entries[4].content, draft.initTexts[0]);
+  assert.equal(entries[5].content, '别人刚改的正文');
+  assert.equal(meta, '别人刚改的书设置');
+  assert.equal(editRequests().length, 1);
+});
+
+test('另存覆盖：目标只有初始变量也先确认，取消不写，确认后补结构并保留初始条目字段', async t => {
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  env.books.书 = gvuBook(gvuEntry(0, '[GSchema_demo]', STRUCTURE, { group: '源组' }));
+  const init = gvuEntry(3, '目标 [GInitVar_copy]', '旧正文', { group: '原组' });
+  env.books.目标书 = gvuBook(init);
+  assert.equal(await entryIo.saveEntriesAs(target, saveAsTarget, draft, okCheck([]), () => false), null);
+  assert.deepEqual(env.books.目标书, gvuBook(init));
+  assert.equal(editRequests().length, 0);
+  await entryIo.saveEntriesAs(target, saveAsTarget, draft, okCheck([]), details => {
+    assert.deepEqual(details, { duplicateStructures: 0 });
+    return true;
+  });
+  assert.deepEqual(env.books.目标书.entries[3], { ...init, content: draft.initTexts[0] });
+  assert.equal(env.books.目标书.entries[4].comment, '[GSchema_copy] 结构');
+  assert.equal(env.books.目标书.entries[4].group, '源组');
+  assert.equal(editRequests().length, 1);
+});
+
+test('另存等同保存：只写改动过的原条目，不补初始条目；干净草稿不落盘', async t => {
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  const structure = gvuEntry(0, '[GSchema_demo]', STRUCTURE);
+  env.books.书 = gvuBook(structure);
+  const current = { worldbook: '书', id: 'demo' };
+  const edits = [{ uid: 0, kind: 'structure', baseline: STRUCTURE, content: draft.structureText }];
+  assert.deepEqual(await entryIo.saveEntriesAs(target, current, { ...draft, initTexts: [], edits }, okCheck([]), noOverwrite), { notice: null });
+  assert.deepEqual(env.books.书, gvuBook({ ...structure, content: draft.structureText }));
+  assert.deepEqual(await entryIo.saveEntriesAs(target, current, { ...draft, initTexts: [] }, okCheck([]), noOverwrite), { notice: null });
+  assert.equal(editRequests().length, 1);
+});
+
+test('另存遇冲突：保留名不发请求，确认期间目标初始正文变化或读源书时刚出现同 ID 均不覆盖', async t => {
+  env.books.书 = gvuBook(gvuEntry(0, '[GSchema_demo]', STRUCTURE));
+  await assert.rejects(entryIo.saveEntriesAs(target, { ...saveAsTarget, id: 'gvu' }, draft, okCheck([]), noOverwrite), /保留名/);
+  assert.equal(env.requests.length, 0);
+  env.books.目标书 = gvuBook(gvuEntry(0, '[GSchema_copy]', '{}'), gvuEntry(1, '[GInitVar_copy]', '{}'));
+  await assert.rejects(entryIo.saveEntriesAs(target, saveAsTarget, draft, okCheck([]), () => {
+    env.books.目标书.entries[1].content = '别人刚改的初始变量';
+    return true;
+  }), /已在别处修改/);
+  assert.equal(env.books.目标书.entries[1].content, '别人刚改的初始变量');
+
+  env.books.目标书 = gvuBook();
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const response = await fetch(url, init);
+    if (url === '/api/worldinfo/get' && JSON.parse(init.body).name === '书') env.books.目标书 = gvuBook(gvuEntry(0, '[GSchema_copy]', '别人刚建的结构'));
+    return response;
+  });
+  await assert.rejects(entryIo.saveEntriesAs(target, saveAsTarget, draft, okCheck([]), noOverwrite), /已在别处修改/);
+  assert.equal(env.books.目标书.entries[0].content, '别人刚建的结构');
+  assert.equal(editRequests().length, 0);
+});
+
+test('另存校验与读回：复核失败不写，写后出现重复结构不能报告成功', async t => {
+  env.books.书 = gvuBook(gvuEntry(0, '[GSchema_demo]', STRUCTURE));
+  env.books.目标书 = gvuBook(gvuEntry(0, '[GSchema_copy]', '{}'));
+  await assert.rejects(entryIo.saveEntriesAs(target, saveAsTarget, draft, () => ({ ok: false, error: '初始变量有误' }), () => true), /初始变量有误/);
+  assert.equal(editRequests().length, 0);
+  t.mock.method(globalThis, 'setTimeout', resolve => {
+    env.books.目标书.entries[9] = gvuEntry(9, '[GSchema_copy]', '{}');
+    queueMicrotask(resolve);
+  });
+  await assert.rejects(entryIo.saveEntriesAs(target, saveAsTarget, draft, okCheck([]), () => true), /未能确认写入/);
+  assert.equal(editRequests().length, 1);
+  assert.equal(env.books.目标书.entries[1].comment, '[GInitVar_copy] 初始变量');
+});
+
+test('保存读入草稿：按初始条目顺序覆盖、补建或清空正文；整组基线已变时不写', async t => {
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  const first = gvuEntry(2, '[GInitVar_demo] 第一条', '一');
+  const second = gvuEntry(1, '[GInitVar_demo] 第二条', '二', { displayIndex: undefined });
+  env.books.书 = gvuBook(gvuEntry(0, '[GSchema_demo]', STRUCTURE, { group: '结构组' }), first, second);
+  const edits = [{ uid: 0, kind: 'structure', baseline: STRUCTURE, content: draft.structureText }];
+  const initTexts = ['甲', '乙', '丙'];
+  const calls = [];
+  await entryIo.saveEntries(target, edits, okCheck(calls), { baselineStructure: STRUCTURE, baselineInits: [first, second], initTexts });
+  assert.deepEqual(calls, [[draft.structureText, initTexts]]);
+  assert.equal(env.books.书.entries[2].content, '甲');
+  assert.equal(env.books.书.entries[1].content, '乙');
+  assert.equal(env.books.书.entries[3].group, '结构组');
+  assert.deepEqual((await entryIo.readSchemaBook('书'))[0].initTexts, initTexts);
+
+  const baselineInits = [2, 1, 3].map(uid => structuredClone(env.books.书.entries[uid]));
+  const imported = { baselineStructure: draft.structureText, baselineInits, initTexts: ['新甲'] };
+  await entryIo.saveEntriesAs(target, target, { ...draft, imported }, okCheck([]), noOverwrite);
+  assert.deepEqual((await entryIo.readSchemaBook('书'))[0].initTexts, ['新甲', '', '']);
+  assert.equal(Object.keys(env.books.书.entries).length, 4);
+  await assert.rejects(entryIo.saveEntries(target, [], okCheck([]), { ...imported, initTexts: [] }), error => error.stale === true);
+  assert.equal(editRequests().length, 2);
+});
+
+test('保存读入草稿：条数相同也核对整组，别处追加初始条目或更改草稿未改的结构时均保留服务器内容', async () => {
+  const structure = gvuEntry(0, '[GSchema_demo]', STRUCTURE);
+  const init = gvuEntry(1, '[GInitVar_demo]', '{"a":1}');
+  const imported = { baselineStructure: STRUCTURE, baselineInits: [init], initTexts: ['{"a":2}'] };
+  const save = () => entryIo.saveEntries(target, [], okCheck([]), imported);
+  const extra = gvuEntry(2, '[GInitVar_demo]', '{"a":3}');
+  env.books.书 = gvuBook(structure, init, extra);
+  await assert.rejects(save(), error => error.stale && /初始变量/.test(error.message));
+  assert.deepEqual(env.books.书, gvuBook(structure, init, extra));
+  env.books.书 = gvuBook({ ...structure, content: '{"a":"str"}' }, init);
+  await assert.rejects(save(), error => error.stale && /结构条目/.test(error.message));
+  assert.equal(env.books.书.entries[0].content, '{"a":"str"}');
+  assert.equal(editRequests().length, 0);
+});
+
+test('保存读入草稿：写后结构的 UID、标题种类、ID 或正文被修改时，即使初始条目已写入也不报告成功', async t => {
+  const structure = gvuEntry(0, '[GSchema_demo]', STRUCTURE);
+  const init = gvuEntry(1, '[GInitVar_demo]', '{"a":1}');
+  const imported = { baselineStructure: STRUCTURE, baselineInits: [init], initTexts: ['{"a":2}'] };
+  let changed;
+  t.mock.method(globalThis, 'setTimeout', resolve => {
+    Object.assign(env.books.书.entries[0], changed);
+    queueMicrotask(resolve);
+  });
+  for (changed of [{ uid: 9 }, { comment: '[GInitVar_demo]' }, { comment: '[GSchema_other]' }, { content: '{}' }]) {
+    env.books.书 = gvuBook(structure, init);
+    await assert.rejects(entryIo.saveEntries(target, [], okCheck([]), imported), /未能确认写入/);
+    assert.equal(env.books.书.entries[1].content, '{"a":2}');
   }
 });

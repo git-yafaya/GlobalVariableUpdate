@@ -1,5 +1,5 @@
 // 结构与初始变量条目的写回：把面板中改好的条目内容写进世界书文件，写后读回核对，并刷新 SillyTavern 的缓存与编辑器。不涉及界面。
-import { matchEntryComment } from './core.js';
+import { checkId, matchEntryComment, sameData, saveAsAction } from './core.js';
 import { logWarn } from './debug-log.js';
 import { PENDING_SAVE_WAIT_MS, postJson, readBook, refreshWorldbookCache, serverWorldNames, sleep } from './package-io.js';
 
@@ -25,15 +25,30 @@ function entryOf(book, uid, kind, id) {
   return entry;
 }
 
-/** 该 ID 的全部初始变量条目，按酒馆助手读取条目的顺序：displayIndex 升序，缺省的排最后，相同时保持 uid 的顺序。 */
-function initEntriesOf(book, id) {
+/** 按酒馆助手的条目顺序分组：displayIndex 升序，缺省的排最后，相同时保持 uid 顺序。 */
+function declarationsOf(book) {
   const order = entry => entry.displayIndex ?? Infinity;
-  return Object.values(book.entries ?? {})
-    .filter(entry => {
-      const matched = matchEntryComment(entry.comment);
-      return matched?.kind === 'init' && matched.id === id;
-    })
-    .sort((a, b) => order(a) - order(b) || 0);
+  const declarations = new Map();
+  for (const entry of Object.values(book.entries ?? {}).sort((a, b) => order(a) - order(b) || 0)) {
+    const tag = matchEntryComment(entry.comment);
+    if (!tag) continue;
+    if (!declarations.has(tag.id)) declarations.set(tag.id, { structure: [], init: [] });
+    declarations.get(tag.id)[tag.kind].push(entry);
+  }
+  return declarations;
+}
+
+const declarationOf = (book, id) => declarationsOf(book).get(id) ?? { structure: [], init: [] };
+
+/** 从服务器读取所选世界书，保留只有初始变量或结构冲突的 ID，供读入弹窗提示。 */
+export async function readSchemaBook(worldbook) {
+  const book = await readForEdit(worldbook);
+  return Array.from(declarationsOf(book), ([id, { structure, init }]) => ({
+    id,
+    structureText: structure[0]?.content ?? '',
+    initTexts: init.map(entry => entry.content ?? ''),
+    error: structure.length === 0 ? `ID ${id} 缺少结构条目` : structure.length > 1 ? `ID ${id} 有多条结构条目` : null,
+  }));
 }
 
 /**
@@ -71,43 +86,122 @@ async function writeAndConfirm(worldbook, book, isSaved) {
   throw new Error('未能确认写入：可能被世界书编辑器中尚未保存的修改覆盖，请重新读取后再试');
 }
 
+/** 复制结构条目的原生字段，新条目关闭并排在最后。目标世界书可能是空书。 */
+function appendEntries(book, template, comment, texts, previous) {
+  let nextUid = 0;
+  let nextIndex = 0;
+  for (const [key, entry] of Object.entries(book.entries)) {
+    const uid = Math.max(Number(key) || 0, Number(entry.uid) || 0);
+    nextUid = Math.max(nextUid, uid + 1);
+    nextIndex = Math.max(nextIndex, Number(entry.displayIndex ?? uid) + 1);
+  }
+  return texts.map((content, index) => {
+    const entry = { ...structuredClone(template), uid: nextUid + index, displayIndex: nextIndex + index, comment, content, disable: true };
+    // 没有 displayIndex 的初始变量排在所有数字之后，续写时以新增 uid 保持先后。
+    if (previous && previous.displayIndex == null) delete entry.displayIndex;
+    book.entries[entry.uid] = entry;
+    return entry;
+  });
+}
+
+/** 按原条目顺序换正文；多余的旧条目清空正文，保留作者的标题、位置与其他设置。 */
+function setInitTexts(book, id, structure, inits, texts) {
+  inits.forEach((entry, index) => { entry.content = texts[index] ?? ''; });
+  if (inits.length >= texts.length) return inits;
+  return inits.concat(appendEntries(book, structure, `[GInitVar_${id}] 初始变量`, texts.slice(inits.length), inits.at(-1)));
+}
+
+function checkEntries(check, structure, inits) {
+  const result = check(structure.content, inits.map(entry => entry.content));
+  if (!result.ok) throw new Error(result.error);
+}
+
+function sameEntryTexts(entries, baseline) {
+  return entries.length === baseline.length && entries.every((entry, i) => String(entry.uid) === String(baseline[i].uid) && entry.content === baseline[i].content);
+}
+
 /**
  * 保存改好的条目。条目与打开时不同（被删除、改了标题或内容）时抛出带 stale 的错误，不写入；
  * 改后的结构与初始变量交给 check 复核，不合格时抛出普通错误，也不写入。
  * @param {{worldbook: string, id: string, structureUid: number | string}} target
  * @param {{uid: number | string, kind: 'structure' | 'init', baseline: string, content: string}[]} edits baseline 是打开时的内容
  * @param {(structureText: string, initTexts: string[]) => {ok: boolean, error?: string}} check
+ * @param {{baselineStructure: string, baselineInits: object[], initTexts: string[]}} [imported] 完整读入的草稿须核对打开时的结构和全部初始条目。
  */
-export async function saveEntries({ worldbook, id, structureUid }, edits, check) {
+export async function saveEntries({ worldbook, id, structureUid }, edits, check, imported) {
   const book = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, 'structure', id);
-  for (const edit of edits) {
+  let { init } = declarationOf(book, id);
+  if (imported && structure.content !== imported.baselineStructure) throw staleError('结构条目已在别处修改，请重新读取');
+  if (imported && !sameEntryTexts(init, imported.baselineInits)) throw staleError('初始变量条目已在别处修改，请重新读取');
+  const changed = imported ? edits.filter(edit => edit.kind === 'structure') : edits;
+  for (const edit of changed) {
     const entry = entryOf(book, edit.uid, edit.kind, id);
     if (entry.content !== edit.baseline) throw staleError('条目已在别处修改，请重新读取');
     entry.content = edit.content;
   }
-  const result = check(structure.content, initEntriesOf(book, id).map(entry => entry.content));
-  if (!result.ok) throw new Error(result.error);
-  return writeAndConfirm(worldbook, book, saved => edits.every(edit => saved.entries?.[edit.uid]?.content === edit.content));
+  if (imported) init = setInitTexts(book, id, structure, init, imported.initTexts);
+  checkEntries(check, structure, init);
+  return writeAndConfirm(worldbook, book, saved => {
+    if (!imported) return changed.every(edit => saved.entries?.[edit.uid]?.content === edit.content);
+    const declaration = declarationOf(saved, id);
+    const written = saved.entries?.[structureUid];
+    return declaration.structure.includes(written) && String(written.uid) === String(structureUid) &&
+      written.content === structure.content && sameEntryTexts(declaration.init, init);
+  });
 }
 
 /** 为该 ID 新建一条初始变量条目：复制结构条目的字段（免用酒馆的条目模板），关闭，排在最后。 */
 export async function createInitEntry({ worldbook, id, structureUid }, content) {
   const book = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, 'structure', id);
-  if (initEntriesOf(book, id).length > 0) throw staleError('已有初始变量条目，请重新读取');
-  const entries = Object.values(book.entries);
-  const entry = {
-    ...structuredClone(structure),
-    uid: Math.max(...entries.map(item => item.uid)) + 1,
-    displayIndex: Math.max(...entries.map(item => item.displayIndex ?? item.uid)) + 1,
-    comment: `[GInitVar_${id}] 初始变量`,
-    content,
-    disable: true,
-  };
-  book.entries[entry.uid] = entry;
+  if (declarationOf(book, id).init.length > 0) throw staleError('已有初始变量条目，请重新读取');
+  const [entry] = setInitTexts(book, id, structure, [], [content]);
   return writeAndConfirm(worldbook, book, saved => {
     const found = saved.entries?.[entry.uid];
     return found?.comment === entry.comment && found?.content === content;
   });
+}
+
+/** 另存编辑器里的完整草稿。确认覆盖期间重新读取目标书，只改相应 ID 的声明。 */
+export async function saveEntriesAs(current, target, { structureText, initTexts, edits, imported }, check, confirmOverwrite) {
+  const { worldbook, id } = target;
+  const idError = checkId(id);
+  if (idError) throw new Error(idError);
+  if (saveAsAction(current, target, false) === 'save') {
+    return edits.length || imported ? saveEntries(current, edits, check, imported) : { notice: null };
+  }
+
+  let book = await readForEdit(worldbook);
+  let declaration = declarationOf(book, id);
+  const action = saveAsAction(current, target, declaration.structure.length + declaration.init.length > 0);
+  if (action === 'overwrite' && !(await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) }))) return null;
+
+  let sourceStructure;
+  if (!declaration.structure.length && current.worldbook !== worldbook) {
+    sourceStructure = entryOf(await readForEdit(current.worldbook), current.structureUid, 'structure', current.id);
+  }
+  if (action === 'overwrite' || sourceStructure) {
+    // 确认弹窗或读取源书期间，别处可能改了目标。无关条目和书的顶层字段取最新值。
+    book = await readForEdit(worldbook);
+    const latest = declarationOf(book, id);
+    if (!sameData(latest, declaration)) throw new Error('另存目标的条目已在别处修改，请重新确认');
+    declaration = latest;
+  }
+
+  let [structure, ...duplicates] = declaration.structure;
+  if (structure) {
+    structure.content = structureText;
+  } else {
+    const template = sourceStructure ?? entryOf(book, current.structureUid, 'structure', current.id);
+    [structure] = appendEntries(book, template, `[GSchema_${id}] 结构`, [structureText]);
+  }
+  const inits = setInitTexts(book, id, structure, declaration.init, initTexts.length ? initTexts : ['']);
+  if (duplicates.length) {
+    // 导入的原生书中键与 uid 可能不同；只移除确认时找到的目标条目。
+    const removed = new Set(duplicates);
+    book.entries = Object.fromEntries(Object.entries(book.entries).filter(([, entry]) => !removed.has(entry)));
+  }
+  checkEntries(check, structure, inits);
+  return writeAndConfirm(worldbook, book, saved => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
 }

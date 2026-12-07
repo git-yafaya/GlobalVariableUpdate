@@ -5,6 +5,7 @@ const jsonpatch = jsonpatchModule.applyOperation ? jsonpatchModule : jsonpatchMo
 
 export const PROTOCOL_VERSION = 1;
 export const REGISTRY_KEY = 'gvu';
+const SCHEMA_EXPORT_VERSION = 1;
 export const RESERVED_IDS = new Set([
   'gvu',
   'stat_data',
@@ -327,6 +328,8 @@ export function parseStructureEntry(text, id, initText = null, readInit = JSON.p
   return { ok: true, decl: { id, schema, defaultData: initial.value } };
 }
 
+const readFencedJson = text => JSON.parse(stripCodeFence(String(text)));
+
 /**
  * 只解析结构条目的文字（可包在代码块中），不涉及 ID 和初始变量。结构页的可视编辑用它读取结构。
  * @returns {{ok: true, schema: object} | {ok: false, error: string}}
@@ -334,7 +337,7 @@ export function parseStructureEntry(text, id, initText = null, readInit = JSON.p
 export function parseStructureText(text) {
   let raw;
   try {
-    raw = JSON.parse(stripCodeFence(String(text)));
+    raw = readFencedJson(text);
   } catch (error) {
     return { ok: false, error: `结构条目不是合法的 JSON：${error.message}` };
   }
@@ -348,6 +351,49 @@ export function parseStructureText(text) {
   } catch (error) {
     return { ok: false, error: `结构有误：${error.message}` };
   }
+}
+
+// 运行时传入 checkDeclaration，在校验时展开宏并读取 YAML，传送的仍是作者原文。
+const checkJsonDeclaration = (id, structureText, initTexts) => parseStructureEntry(structureText, id, initTexts);
+
+/** 把编辑器中的结构与初始变量整理为复制和下载共用的 JSON 对象。 */
+export function makeSchemaExport(id, structureText, initTexts, check = checkJsonDeclaration) {
+  const checked = check(id, structureText, initTexts);
+  if (!checked.ok) return checked;
+  const texts = initTexts.length === 1 ? initTexts : initTexts.filter(text => text.trim() !== '');
+  if (texts.length > 1) return { ok: false, error: '有多条非空初始变量条目，无法导出为一段原文' };
+  return { ok: true, value: { gvu结构: SCHEMA_EXPORT_VERSION, id, 结构: readFencedJson(structureText), 初始变量: texts[0] ?? '' } };
+}
+
+/** 读入导出的 JSON 或单独的结构条目正文，校验通过后返回可直接放进当前 ID 编辑器的草稿。 */
+export function parseSchemaPaste(text, currentId, currentInitTexts, check = checkJsonDeclaration) {
+  let structureText = text;
+  let initTexts = currentInitTexts;
+  let sourceId = null;
+  try {
+    const raw = readFencedJson(text);
+    // 裸结构可以有名为“gvu结构”的叶或枝，数字才是导出格式的版本标记。
+    if (typeof raw?.gvu结构 === 'number') {
+      if (raw.gvu结构 !== SCHEMA_EXPORT_VERSION) return { ok: false, error: `不支持的结构导出版本：${raw.gvu结构}` };
+      const problem = checkId(raw.id);
+      if (problem) return { ok: false, error: `来源 ID 有误：${problem}` };
+      if (!isPlainObject(raw.结构)) return { ok: false, error: '导出格式的“结构”应为 JSON 对象' };
+      if (typeof raw.初始变量 !== 'string') return { ok: false, error: '导出格式的“初始变量”应为字符串' };
+      structureText = JSON.stringify(raw.结构, null, 2);
+      initTexts = [raw.初始变量];
+      sourceId = raw.id;
+    }
+  } catch (error) {
+    return { ok: false, error: `无法读取粘贴的 JSON：${error.message}` };
+  }
+  const checked = check(currentId, structureText, initTexts);
+  return checked.ok ? { ok: true, structureText, initTexts, sourceId } : checked;
+}
+
+/** 原书原 ID 沿用保存，其他目标由该 ID 是否已有条目决定覆盖或新建。 */
+export function saveAsAction(current, target, exists) {
+  if (target.worldbook === current.worldbook && target.id === current.id) return 'save';
+  return exists ? 'overwrite' : 'create';
 }
 
 /** 收集结构中每个叶的路径与规范写法（str<=8 与 str ≤8 视为相同）；动态枝的成员写作 *，根叶写作 /。 */

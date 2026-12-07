@@ -1,10 +1,10 @@
 // 结构页（在设置中打开）：编辑每个 ID 的结构条目和初始变量条目，写回世界书。
 // 每个条目有可视和源码两种视图，共用同一份草稿文字；可视视图读不了条目时提示改用源码。
-// 电脑端：标题栏放 ID 下拉、视图切换和源码开关；手机端：工具条里放 ID 下拉、视图切换和源码开关（放不下时换行），底栏全宽保存。
+// 工具条保留保存入口，其余读写操作收在“更多”中。
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { parseStructureText, structureChanges } from '../../core.js';
+import { parseStructureText, saveAsAction, structureChanges } from '../../core.js';
 import { logWarn } from '../../debug-log.js';
-import { createInitEntry, saveEntries } from '../../entry-io.js';
+import { createInitEntry, saveEntriesAs } from '../../entry-io.js';
 import { notifier } from '../../toast.js';
 import { checkDeclaration, readSchemaPage } from '../../runtime.js';
 import { usePanel } from '../context.js';
@@ -14,6 +14,7 @@ import { SourceEditor } from './data.jsx';
 import { InitEditor } from './schema/init-editor.jsx';
 import { MEMBER_NAME, structureText } from './schema/ops.js';
 import { StructureEditor } from './schema/structure-editor.jsx';
+import { TransferMenu } from './schema/transfer-menu.jsx';
 import { Unavailable } from './schema/unavailable.jsx';
 
 const STRUCTURE_VIEW = 'structure';
@@ -24,6 +25,9 @@ const keyOf = item => `${item.worldbook}\n${item.structure.uid}`;
 
 /** 条目当前的文字：有草稿用草稿，没有用已保存的内容。 */
 const textIn = (drafts, entry) => drafts[entry.uid] ?? entry.content;
+
+// 读入的初始变量可能比当前 ID 的条目多。新增的行在保存时才分配世界书 UID。
+const initRow = (item, index) => item.inits[index] ?? { uid: `draft-init-${index}`, content: '' };
 
 // 结构路径的读法：“/角色/*/好感”读作“角色 › 成员 › 好感”
 const readablePath = path => (path === '/' ? '根' : path.slice(1).split('/').map(key => (key === '*' ? MEMBER_NAME : key)).join(' › '));
@@ -43,6 +47,7 @@ export function SchemaPage() {
   const [view, setView] = useState(STRUCTURE_VIEW);
   const [mode, setMode] = useState('visual');
   const [drafts, setDrafts] = useState({});
+  const [imported, setImported] = useState(null);
   // 丢掉草稿时加一：初始变量的可视编辑把草稿存在自己的状态里，靠它重新读取
   const [epoch, setEpoch] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -55,10 +60,14 @@ export function SchemaPage() {
   const page = load.status === 'ready' ? load.page : null;
   const items = page?.items ?? [];
   const item = items.find(entry => keyOf(entry) === selected) ?? items[0] ?? null;
-  const options = viewOptions(item?.inits ?? []);
+  const inits = useMemo(() => {
+    if (!imported || !item) return item?.inits ?? [];
+    return Array.from({ length: imported.count }, (_, index) => initRow(item, index));
+  }, [item, imported]);
+  const options = viewOptions(inits);
   const currentView = options.some(option => option.value === view) ? view : STRUCTURE_VIEW;
   const initIndex = currentView === STRUCTURE_VIEW ? -1 : Number(currentView.slice(initView('').length));
-  const entry = item && (initIndex < 0 ? item.structure : item.inits[initIndex]);
+  const entry = item && (initIndex < 0 ? item.structure : inits[initIndex]);
 
   // 只列内容变了的条目；baseline 是读取时的内容，写入前用来发现别处的改动
   const edits = useMemo(() => {
@@ -68,26 +77,37 @@ export function SchemaPage() {
       .filter(({ entry: { uid, content } }) => drafts[uid] !== undefined && drafts[uid] !== content)
       .map(({ kind, entry: { uid, content } }) => ({ uid, kind, baseline: content, content: drafts[uid] }));
   }, [item, drafts]);
-  const check = useMemo(
-    () => item && checkDeclaration(item.id, textIn(drafts, item.structure), item.inits.map(init => textIn(drafts, init))),
-    [item, drafts],
-  );
-  const structure = useMemo(() => parseStructureText(item ? textIn(drafts, item.structure) : ''), [item, drafts]);
-  const dirty = edits.length > 0;
+  const schemaText = item ? textIn(drafts, item.structure) : '';
+  const initTexts = useMemo(() => inits.map(init => textIn(drafts, init)), [inits, drafts]);
+  const check = useMemo(() => item && checkDeclaration(item.id, schemaText, initTexts), [item, schemaText, initTexts]);
+  const structure = useMemo(() => parseStructureText(schemaText), [schemaText]);
+  const dirty = edits.length > 0 || Boolean(imported || fieldProblem);
   const blockedSave = check && !check.ok ? check.error : fieldProblem;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
-  const reload = async () => {
+  const reload = async keepItem => {
     try {
-      setLoad({ status: 'ready', page: await readSchemaPage() });
+      const page = await readSchemaPage();
+      if (keepItem) {
+        // 另存后列出新目标，原 ID 的草稿仍须与打开时的内容比对。
+        const key = keyOf(keepItem);
+        const index = page.items.findIndex(entry => keyOf(entry) === key);
+        if (index < 0) page.items.push(keepItem);
+        else page.items[index] = keepItem;
+        setSelected(key);
+      }
+      setLoad({ status: 'ready', page });
     } catch (error) {
       logWarn('读取结构条目失败', error);
-      setLoad({ status: 'error', message: error.message });
+      if (keepItem) notifier?.warning(`结构列表刷新失败：${error.message}`, 'GVU');
+      else setLoad({ status: 'error', message: error.message });
     }
   };
   const resetDrafts = () => {
     setDrafts({});
+    setImported(null);
+    setFieldProblem(null);
     setEpoch(count => count + 1);
     setSaveError(null);
     setStale(null);
@@ -111,6 +131,19 @@ export function SchemaPage() {
     setSelected(key);
     setView(STRUCTURE_VIEW);
     resetDrafts();
+  };
+
+  const loadDraft = async ({ structureText, initTexts, sourceId }) => {
+    if (dirtyRef.current && !(await confirm({ title: '替换未保存的草稿？', confirmLabel: '替换', cancelLabel: '继续编辑', danger: true }))) return false;
+    resetDrafts();
+    // 裸结构沿用当前初始变量草稿；完整读入在保存时须核对并写回整组。
+    setImported({ count: initTexts.length, replaceInits: Boolean(sourceId || imported?.replaceInits) });
+    setDrafts({
+      [item.structure.uid]: structureText,
+      ...Object.fromEntries(initTexts.map((text, index) => [initRow(item, index).uid, text])),
+    });
+    setView(STRUCTURE_VIEW);
+    return true;
   };
 
   /** 条目已在别处改动时提示，草稿留着，由用户决定是否重新读取；其他错误提示，并交给 record 记到底栏。 */
@@ -142,17 +175,35 @@ export function SchemaPage() {
     });
   };
 
-  const save = async () => {
-    if (busy || blockedSave || !dirty || !(await confirmStructureChange())) return;
+  const save = async (destination, fromDialog = false) => {
+    const current = target();
+    const same = saveAsAction(current, destination, false) === 'save';
+    if (fromDialog && same && stale) throw new Error(stale);
+    if (busy || fieldProblem || (same && (blockedSave || stale || !(await confirmStructureChange())))) return false;
     setBusy(true);
     setSaveError(null);
     try {
-      const { notice } = await saveEntries(target(), edits, (structure, inits) => checkDeclaration(item.id, structure, inits));
-      notifier?.success(`已保存到世界书“${item.worldbook}”`, 'GVU');
-      if (notice) notifier?.warning(notice, 'GVU');
-      await refresh();
+      const initialGroup = imported?.replaceInits ? { baselineStructure: item.structure.content, baselineInits: item.inits, initTexts } : undefined;
+      const result = await saveEntriesAs(
+        current, destination, { structureText: schemaText, initTexts, edits, imported: initialGroup },
+        (text, initial) => checkDeclaration(destination.id, text, initial),
+        ({ duplicateStructures }) => confirm({
+          title: `覆盖“${destination.worldbook}”中的 ${destination.id}？`,
+          body: duplicateStructures ? `将替换结构和初始变量，并移除 ${duplicateStructures} 条重复结构。` : '将替换此 ID 的结构和初始变量。',
+          confirmLabel: '覆盖', danger: true,
+        }),
+      );
+      if (!result) return false;
+      notifier?.success(`已保存到世界书“${destination.worldbook}”`, 'GVU');
+      if (result.notice) notifier?.warning(result.notice, 'GVU');
+      if (same) await refresh();
+      else await reload(dirty ? item : null);
+      return true;
     } catch (error) {
-      fail(error, '保存结构页的条目失败', setSaveError);
+      if (same) fail(error, '保存结构页的条目失败', setSaveError);
+      else logWarn('另存结构页的条目失败', error);
+      if (fromDialog) throw error;
+      return false;
     } finally {
       setBusy(false);
     }
@@ -160,7 +211,13 @@ export function SchemaPage() {
 
   /** 新建初始变量条目：内容取已保存结构的默认值，结构有误时为空对象。 */
   const createInit = async () => {
-    if (busy || !(await mayDiscard())) return;
+    if (busy) return;
+    if (imported) {
+      setDraft(initRow(item, 0).uid, check.ok ? JSON.stringify(check.decl.defaultData, null, 2) : '{}');
+      setImported({ count: 1, replaceInits: true });
+      return;
+    }
+    if (!(await mayDiscard())) return;
     const saved = checkDeclaration(item.id, item.structure.content, []);
     setBusy(true);
     try {
@@ -187,7 +244,7 @@ export function SchemaPage() {
     return (
       <Page crumb={['结构']}>
         <Empty icon="warn" title={load.message}>
-          <Button onClick={reload}>重试</Button>
+          <Button onClick={() => reload()}>重试</Button>
         </Empty>
       </Page>
     );
@@ -221,10 +278,6 @@ export function SchemaPage() {
             放弃
           </Button>
         )}
-        <Button kind="primary" disabled={busy || Boolean(blockedSave) || Boolean(stale) || !dirty} onClick={save}>
-          {busy && <Spinner label="正在保存" />}
-          保存
-        </Button>
       </div>
       {layout === 'phone' && notice && (
         <div class="field-error" role="alert">
@@ -240,11 +293,12 @@ export function SchemaPage() {
       label="ID"
       align={layout === 'desk' ? 'right' : undefined}
       value={keyOf(item)}
+      disabled={busy}
       options={items.map(candidate => ({ value: keyOf(candidate), label: candidate.id, hint: hintOf(candidate) }))}
       onChange={select}
     />
   );
-  const viewSwitch = <Segmented size={layout === 'desk' ? 'sm' : ''} class="data-modes" label="视图" options={options} value={currentView} onChange={setView} />;
+  const viewSwitch = <Segmented size={layout === 'desk' ? 'sm' : ''} class="data-modes schema-modes" label="视图" options={options} value={currentView} onChange={setView} />;
   const book = (
     <span class="schema-book" title={item.worldbook}>
       <Badge>{item.worldbook}</Badge>
@@ -268,7 +322,7 @@ export function SchemaPage() {
       onProblem={setFieldProblem}
       disabled={busy}
     />
-  ) : item.inits.length > 1 ? (
+  ) : inits.length > 1 ? (
     <Unavailable reason="有多条初始变量，无法可视编辑" onSource={showSource} />
   ) : (
     <InitEditor
@@ -278,6 +332,7 @@ export function SchemaPage() {
       text={textIn(drafts, entry)}
       savedText={entry.content}
       onInput={text => setDraft(entry.uid, text)}
+      onProblem={setFieldProblem}
       onSource={showSource}
       disabled={busy}
     />
@@ -293,6 +348,14 @@ export function SchemaPage() {
           {layout === 'desk' && picker}
           {viewSwitch}
           {sourceSwitch}
+          <Button kind="primary" disabled={busy || Boolean(blockedSave) || Boolean(stale) || !dirty} onClick={() => save(target())}>
+            {busy && <Spinner label="正在保存" />}
+            保存
+          </Button>
+          <TransferMenu
+            key={keyOf(item)} item={item} structureText={schemaText} initTexts={initTexts} problem={blockedSave} fieldProblem={fieldProblem}
+            busy={busy} onLoad={loadDraft} onSaveAs={destination => save(destination, true)}
+          />
         </>
       }
       footer={footer}

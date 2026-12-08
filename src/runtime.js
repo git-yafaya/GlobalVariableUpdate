@@ -1,6 +1,7 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
 import { logError, logWarn } from './debug-log.js';
 import { notifier } from './toast.js';
+import { tidyText } from './tidy.js';
 import {
   PROTOCOL_VERSION,
   REGISTRY_KEY,
@@ -661,9 +662,11 @@ function settleRound(round, messageId) {
   withFloorCache(() => settleFloor(messageId, round.decls));
 }
 
-/** 收到回复：属于本轮的目标楼层时按本轮生效的 ID 结算，其余情况（开场白、命令插入的消息等）只重算已生效的 ID。 */
-function onMessageReceived(messageId, type) {
+/** 收到回复：先按设置整理排版。属于本轮的目标楼层时按本轮生效的 ID 结算，其余情况（开场白、命令插入的消息等）只重算已生效的 ID。 */
+async function onMessageReceived(messageId, type) {
   if (SKIPPED_GENERATION_TYPES.has(type)) return;
+  // 开场白和命令插入的消息不是模型写的，不整理
+  if (!NON_REPLY_TYPES.has(type)) await tidyReply(messageId);
   const round = state.round;
   if (matchesRound(round, messageId, type)) {
     state.round = null;
@@ -1118,6 +1121,27 @@ function renderDisplay(messageId) {
     .append($('<summary>').text('GVU'))
     .append($('<pre>').text(sections.join('\n\n')));
   container.after(details);
+}
+
+/** 按设置整理回复的排版。在结算前完成，结算读到的就是整理后的正文。 */
+async function tidyReply(messageId) {
+  const message = isAssistantFloor(messageId);
+  if (!message) return;
+  const next = tidyText(message.message, isTidyOn);
+  if (next !== message.message) await setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' });
+}
+
+/** 某项排版整理是否开启：存在脚本变量中，默认开启。 */
+export const isTidyOn = key => getVariables({ type: 'script' })?.[key] !== false;
+
+export function setTidy(key, on) {
+  updateVariablesWith(
+    variables => {
+      variables[key] = on;
+      return variables;
+    },
+    { type: 'script' },
+  );
 }
 
 /** 回复下方的数据显示是否开启：存在脚本变量中，默认关闭。 */

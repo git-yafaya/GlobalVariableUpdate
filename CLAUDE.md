@@ -22,11 +22,12 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/package-io.js`：GVU 包的导入写入、正则位置、导入记录和新建包，供包页调用。
 - `src/entry-io.js`：结构页的写回：把改好的结构与初始变量条目写进世界书，写后读回核对并刷新酒馆缓存。
 - `src/host.js`：酒馆主页面的窗口和文档。
+- `src/tidy.js`：整理 AI 回复的排版（字面 `\n` 转为换行、HTML 注释单独成行、标签各占一行），收到回复后、结算前由 `runtime.js` 按设置页的开关调用。
 - `src/toast.js`：GVU 自己的提示框（页面底部正中，带“GVU”标记，配色跟随面板主题），各处提示都用它的 `notifier`，不用酒馆的 toastr。
 - `src/debug-log.js`：本次载入以来的警告和错误，供调试页查看；各处的警告和错误都经它输出到控制台。
 - `src/index.js`：打包入口。
 - `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和五套主题；`pages/` 下是变量、GVU 包、结构、调试、设置五页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。
-- `test/`：`node --test`，覆盖 core、package、package-io、runtime、数据页草稿和主题对比度。
+- `test/`：`node --test`，覆盖 core、package、package-io、runtime、tidy、数据页草稿和主题对比度。
 - `video/`：宣传片（放在 README 开头）与新手教程视频的 Remotion 工程，有自己的 `package.json` 和测试。界面按 `src/ui/` 的真实样式重画，镜头和动作的拍号集中在 `src/timeline.js`，配乐由 `scripts/music.js` 合成；渲染结果和配乐不提交。
 - `build.mjs`：用 esbuild 从 `src/index.js` 按 import 打包（含 Preact 和 `fast-json-patch`），生成 `dist/gvu.js`，同时生成供玩家导入的两份酒馆助手脚本 `dist/GlobalVarUpdate-latest.json`（默认安装，地址为 `@latest`）和 `dist/GlobalVarUpdate-v<次版本>.json`（地址为次版本范围，如 `@0.1`），均不提交，由用户自行发布。`dist/` 下只提交 `gvu.js`：安装地址经 jsDelivr 读取最新标签中的它，改了 `src/` 须重新构建并一并提交。
 

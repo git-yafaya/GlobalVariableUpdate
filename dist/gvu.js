@@ -941,6 +941,55 @@ function destroyToasts() {
   stack = null;
 }
 
+// src/tidy.js
+var COMMENT = /<!--[\s\S]*?-->/g;
+var TAG_NAME = "[A-Za-z\\u4e00-\\u9fff][\\w\\u4e00-\\u9fff-]*";
+var TAG_ATTRS = "(?:\\s[^<>\\n]*)?";
+var TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRS}>[^<>\\n]+</\\1>|</?${TAG_NAME}${TAG_ATTRS}/?>`, "g");
+var CODE_OR_PATCH = /(```[\s\S]*?```|(?<=<(?:GVU)?JSONPatch>)[\s\S]*?(?=<\/(?:GVU)?JSONPatch>))/i;
+var CODE_PATCH_OR_COMMENT = new RegExp(`(${CODE_OR_PATCH.source.slice(1, -1)}|<!--[\\s\\S]*?-->)`, "i");
+var HTML_TAGS = new Set(
+  `a abbr audio b bdi bdo big blockquote body br button caption center cite code col colgroup dd del details dfn div dl dt
+  em fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label
+  legend li link main mark meta nav ol optgroup option p pre progress q rp rt ruby s samp script section select small
+  source span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr tt u
+  ul var video`.split(/\s+/)
+);
+function putOnOwnLine(text, pattern, protectedPattern, shouldMove = () => true) {
+  const ranges = [...text.matchAll(new RegExp(protectedPattern.source, "gi"))].map((m3) => [m3.index, m3.index + m3[0].length]);
+  const movable = (match, offset) => !ranges.some(([start, end]) => offset >= start && offset < end) && shouldMove(match);
+  const sticky = new RegExp(pattern.source, "y");
+  const startsWithTarget = (position) => {
+    sticky.lastIndex = position;
+    const next = sticky.exec(text);
+    return next !== null && movable(next[0], position);
+  };
+  return text.replace(pattern, (match, ...args) => {
+    const offset = args.at(-2);
+    if (!movable(match, offset)) return match;
+    const end = offset + match.length;
+    const lineBefore = text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset);
+    const lineEnd = text.indexOf("\n", end);
+    const lineAfter = text.slice(end, lineEnd === -1 ? void 0 : lineEnd);
+    const before = lineBefore.trim() ? "\n" : "";
+    const nextContent = end + lineAfter.length - lineAfter.trimStart().length;
+    const after = lineAfter.trim() && !startsWithTarget(nextContent) ? "\n" : "";
+    return before + match + after;
+  });
+}
+var isCustomTag = (tag) => !HTML_TAGS.has(tag.match(/^<\/?([^\s/>]+)/)[1].toLowerCase());
+var fixLiteralNewlines = (text) => text.split(CODE_OR_PATCH).map((part, index) => index % 2 ? part : part.replace(/\\n(\r?\n)?/g, "\n")).join("");
+var isolateComments = (text) => putOnOwnLine(text, COMMENT, CODE_OR_PATCH);
+var tagsOnOwnLine = (text) => putOnOwnLine(text, TAG, CODE_PATCH_OR_COMMENT, isCustomTag);
+var TIDY_RULES = [
+  { key: "gvu_tidy_newlines", label: "\\n 转为换行", run: fixLiteralNewlines },
+  { key: "gvu_tidy_comments", label: "HTML 注释单独成行", run: isolateComments },
+  { key: "gvu_tidy_tags", label: "标签各占一行", run: tagsOnOwnLine }
+];
+function tidyText(text, enabled = () => true) {
+  return TIDY_RULES.filter((rule) => enabled(rule.key)).reduce((current2, rule) => rule.run(current2), text);
+}
+
 // node_modules/fast-json-patch/index.mjs
 var fast_json_patch_exports = {};
 __export(fast_json_patch_exports, {
@@ -2848,8 +2897,9 @@ function settleRound(round, messageId) {
   }
   withFloorCache(() => settleFloor(messageId, round.decls));
 }
-function onMessageReceived(messageId, type) {
+async function onMessageReceived(messageId, type) {
   if (SKIPPED_GENERATION_TYPES.has(type)) return;
+  if (!NON_REPLY_TYPES.has(type)) await tidyReply(messageId);
   const round = state.round;
   if (matchesRound(round, messageId, type)) {
     state.round = null;
@@ -3181,6 +3231,22 @@ function renderDisplay(messageId) {
   ensureStyle();
   const details = $("<details>", { class: DISPLAY_CLASS }).append($("<summary>").text("GVU")).append($("<pre>").text(sections.join("\n\n")));
   container.after(details);
+}
+async function tidyReply(messageId) {
+  const message = isAssistantFloor(messageId);
+  if (!message) return;
+  const next = tidyText(message.message, isTidyOn);
+  if (next !== message.message) await setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" });
+}
+var isTidyOn = (key) => getVariables({ type: "script" })?.[key] !== false;
+function setTidy(key, on) {
+  updateVariablesWith(
+    (variables) => {
+      variables[key] = on;
+      return variables;
+    },
+    { type: "script" }
+  );
 }
 var isDataDisplayOn = () => getVariables({ type: "script" })?.[DISPLAY_SETTING_KEY] === true;
 function setDataDisplay(on) {
@@ -7805,6 +7871,20 @@ function ScriptButtons() {
   };
   return /* @__PURE__ */ a3(Group, { children: [BUTTON_NAME, ...MAINTENANCE_NAMES].map((name) => /* @__PURE__ */ a3(Row, { label: name, children: /* @__PURE__ */ a3(Switch, { label: name, checked: visible(name), onChange: (on) => toggle(name, on) }) }, name)) });
 }
+function TidyRules() {
+  const [enabled, setEnabled] = d2(() => Object.fromEntries(TIDY_RULES.map(({ key }) => [key, isTidyOn(key)])));
+  return /* @__PURE__ */ a3(Group, { children: TIDY_RULES.map(({ key, label }) => /* @__PURE__ */ a3(Row, { label, children: /* @__PURE__ */ a3(
+    Switch,
+    {
+      label,
+      checked: enabled[key],
+      onChange: (on) => {
+        setTidy(key, on);
+        setEnabled((current2) => ({ ...current2, [key]: on }));
+      }
+    }
+  ) }, key)) });
+}
 function AuthorTools() {
   const { schema, setSchema, debug, setDebug } = usePanel();
   return /* @__PURE__ */ a3(Group, { children: [
@@ -7827,6 +7907,7 @@ function SettingsPage() {
         }
       }
     ) }) }) }),
+    /* @__PURE__ */ a3(Section, { title: "整理回复排版", children: /* @__PURE__ */ a3(TidyRules, {}) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "作者工具", children: /* @__PURE__ */ a3(AuthorTools, {}) }),
     /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.5.0" }) }) }) })

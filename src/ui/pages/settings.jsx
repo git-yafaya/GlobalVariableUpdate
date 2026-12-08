@@ -1,6 +1,7 @@
-// 设置页：外观主题、回复下方显示数据、输入框上方的脚本按钮、版本。改动立即生效，不需要保存。
+// 设置页：外观主题、回复下方显示数据、整理回复排版、输入框上方的脚本按钮、版本。改动立即生效，不需要保存。
 import { useState } from 'preact/hooks';
-import { isDataDisplayOn, setDataDisplay } from '../../runtime.js';
+import { isDataDisplayOn, isTidyOn, setDataDisplay, setTidy } from '../../runtime.js';
+import { TIDY_RULES } from '../../tidy.js';
 import { BUTTON_NAME, MAINTENANCE_NAMES } from '../buttons.js';
 import { usePanel } from '../context.js';
 import { Group, Row, Section, Switch } from '../kit.jsx';
@@ -73,6 +74,27 @@ function ScriptButtons() {
   );
 }
 
+/** 收到新回复时按开关整理排版，再结算变量。 */
+function TidyRules() {
+  const [enabled, setEnabled] = useState(() => Object.fromEntries(TIDY_RULES.map(({ key }) => [key, isTidyOn(key)])));
+  return (
+    <Group>
+      {TIDY_RULES.map(({ key, label }) => (
+        <Row key={key} label={label}>
+          <Switch
+            label={label}
+            checked={enabled[key]}
+            onChange={on => {
+              setTidy(key, on);
+              setEnabled(current => ({ ...current, [key]: on }));
+            }}
+          />
+        </Row>
+      ))}
+    </Group>
+  );
+}
+
 /** 打开后，侧栏和页签在“GVU 包”之后多出“结构”页或“调试”页。 */
 function AuthorTools() {
   const { schema, setSchema, debug, setDebug } = usePanel();
@@ -108,6 +130,9 @@ export function SettingsPage() {
             />
           </Row>
         </Group>
+      </Section>
+      <Section title="整理回复排版">
+        <TidyRules />
       </Section>
       <Section title="输入框上方的按钮">
         <ScriptButtons />

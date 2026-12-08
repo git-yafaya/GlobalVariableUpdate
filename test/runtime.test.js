@@ -33,6 +33,8 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     saveFails: false,
     serverChats: {},
     dataset: {},
+    // 脚本变量：GVU 自己的设置
+    scriptVariables: {},
   };
   const context = () => ({
     chat: env.chat,
@@ -71,8 +73,12 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
       if (env.failingBooks.has(name)) throw new Error('读取失败');
       return env.books[name];
     },
-    getVariables: ({ message_id }) => structuredClone(variablesOf(env.chat[message_id]) ?? {}),
-    updateVariablesWith: (updater, { message_id }) => {
+    getVariables: ({ type, message_id }) => structuredClone(type === 'script' ? env.scriptVariables : variablesOf(env.chat[message_id]) ?? {}),
+    updateVariablesWith: (updater, { type, message_id }) => {
+      if (type === 'script') {
+        env.scriptVariables = updater(structuredClone(env.scriptVariables));
+        return;
+      }
       const message = env.chat[message_id];
       const next = updater(structuredClone(variablesOf(message) ?? {}));
       if (Array.isArray(message.variables)) message.variables[message.swipe_id ?? 0] = next;
@@ -905,6 +911,7 @@ test('重新读取初始变量：每次都提示仍存在的错误，自动扫�
 test('状态栏占位符：结算后补在回复末尾，续写后挪回末尾，发送前从提示词中去掉', async () => {
   const placeholder = '\n\n<GlobalStatusPlaceHolderImpl_aaa/>';
   const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  env.scriptVariables = { gvu_tidy_tags: false };
   await env.generate('normal', () => {
     env.chat.push(user('继续'));
     return env.chat.push(ai(`正文${set('aaa', 8)}`)) - 1;
@@ -945,6 +952,7 @@ test('作者配了对模型隐藏占位符的正则：续写写回的正文不�
   const hidePlaceholder = text => text.replace(/<GlobalStatusPlaceHolderImpl_aaa\/>/g, '');
   const original = `开头${set('aaa', 7)}`;
   const env = await setup({ chat: [origin(), settledFloor(`${original}${placeholder}`, { x: 7, 列表: [] })] });
+  env.scriptVariables = { gvu_tidy_tags: false };
   await env.generate('continue', () => {
     // SillyTavern 写回的是经过“仅提示词”正则处理的前缀加续文
     env.chat[1].message = `${hidePlaceholder(env.chat[1].message)}续写${push('aaa', '续')}`;
@@ -1127,4 +1135,29 @@ test('调试信息：列出已挂载的 ID，逐块给出最新一楼的结算�
   assert.ok(debugEntries().some(entry => entry.level === 'warn' && /指令被撤销/.test(entry.message)), '被撤销的指令记入调试记录');
   env.chatId = null;
   assert.deepEqual(env.runtime.readDebugInfo(), { chat: false });
+});
+
+test('收到回复时先整理排版再结算：补丁内容不动，关掉的整理项不执行', async () => {
+  const patch = '<GVUJSONPatch>[{"op":"add","path":"/列表/-","value":"甲\\n乙"}]</GVUJSONPatch>';
+  const env = await setup({ chat: [origin()] });
+  await env.generate('normal', () => env.chat.push(ai(`第一段\\n第二段<!-- 注释 --><状态>好</状态><GlobalUpdateVariable_aaa>${patch}</GlobalUpdateVariable_aaa>`)) - 1);
+  assert.equal(
+    env.chat[1].message,
+    `第一段\n第二段\n<!-- 注释 -->\n<状态>好</状态>\n<GlobalUpdateVariable_aaa>\n${patch}\n</GlobalUpdateVariable_aaa>\n\n<GlobalStatusPlaceHolderImpl_aaa/>`,
+  );
+  assert.deepEqual(listOf(env, 1), ['甲\n乙'], '补丁里的 \\n 仍按 JSON 转义读');
+  env.runtime.setTidy('gvu_tidy_newlines', false);
+  assert.equal(env.runtime.isTidyOn('gvu_tidy_newlines'), false);
+  assert.equal(env.runtime.isTidyOn('gvu_tidy_tags'), true, '没设过的默认开启');
+  await env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    return env.chat.push(ai('甲\\n乙')) - 1;
+  });
+  assert.equal(env.chat[3].message, '甲\\n乙\n\n<GlobalStatusPlaceHolderImpl_aaa/>');
+});
+
+test('开场白和命令插入的消息不整理', async () => {
+  const env = await setup({ chat: [origin(), ai('旁白\\n<a1>')] });
+  await env.emit('MESSAGE_RECEIVED', 1, 'command');
+  assert.equal(env.chat[1].message.startsWith('旁白\\n<a1>'), true);
 });

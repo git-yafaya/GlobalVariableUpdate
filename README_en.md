@@ -50,6 +50,7 @@ Following the worldbook's rules, the model writes one update block for each worl
 - **Each worldbook owns its root**: A worldbook can only write to its own root. Out-of-bounds operations are reverted by GVU instead of relying on authors.
 - **One-file distribution**: Worldbooks and their paired regexes can be packed into one GVU package that players import from the panel in one step.
 - **Maintenance tools**: Reprocess variables, replay floors, reload initial variables, and clear old floors' variables, matching MVU's repair buttons.
+- **Reply tidying**: Before settling variables, GVU turns literal `\n` into line breaks and puts HTML comments and custom tags on their own lines. All three are on by default and can be turned off one by one in the panel's Settings page.
 - **Status-bar placeholders**: Each AI reply ends with a placeholder for every GVU worldbook that has data, which authors can turn into their own status bar with a regex.
 
 ## Installation

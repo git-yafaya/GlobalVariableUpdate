@@ -54,7 +54,7 @@ https://github.com/user-attachments/assets/e79763f1-5378-4902-856b-d2dce7e76e4c
 
 ## 安装
 
-需要 SillyTavern 与[酒馆助手](https://github.com/N0VI028/JS-Slash-Runner)。在酒馆助手中新建一个全局脚本，填入以下内容并启用：
+需要 SillyTavern 1.18.0 或以上版本与[酒馆助手](https://github.com/N0VI028/JS-Slash-Runner)。在酒馆助手中新建一个全局脚本，填入以下内容并启用：
 
 ```js
 try {

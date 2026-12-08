@@ -54,7 +54,7 @@ Following the worldbook's rules, the model writes one update block for each worl
 
 ## Installation
 
-Requires SillyTavern and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Runner). Create a global script in Tavern Helper with the following content and enable it:
+Requires SillyTavern 1.18.0 or later and [Tavern Helper](https://github.com/N0VI028/JS-Slash-Runner). Create a global script in Tavern Helper with the following content and enable it:
 
 ```js
 try {

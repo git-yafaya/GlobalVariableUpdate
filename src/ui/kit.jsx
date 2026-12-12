@@ -402,8 +402,24 @@ export function SearchField({ value, onInput, placeholder = '搜索', label }) {
 
 export const Spinner = ({ label = '正在加载' }) => <span class="spinner" role="status" aria-label={label} />;
 
-/** 加载占位：几行灰条，代替白屏。 */
+// 加载短于这个时长时不显示加载状态，免得一闪而过
+const LOADING_DELAY_MS = 200;
+
+/** active 持续一小段时间后才为真：加载很快时不必显示加载状态。 */
+export function useDelayed(active) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    if (!active) return undefined;
+    const timer = setTimeout(() => setLate(true), LOADING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [active]);
+  return active && late;
+}
+
+/** 加载占位：几行灰条，代替白屏。加载很快时不出现。 */
 export function Skeleton({ rows = 4 }) {
+  if (!useDelayed(true)) return null;
   return (
     <div aria-hidden="true" style={{ display: 'grid', gap: '14px', padding: '6px 2px' }}>
       {Array.from({ length: rows }, (_, index) => (

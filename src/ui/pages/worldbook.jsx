@@ -21,7 +21,7 @@ import { mountedWorldbooks } from '../../runtime.js';
 import { readWorldbook, saveCategoryEntry, setEntriesEnabled } from '../../worldbook-io.js';
 import { usePanel } from '../context.js';
 import { Icon } from '../icons.jsx';
-import { Badge, Banner, Button, Dropdown, Empty, IconButton, Menu, Skeleton, Spinner, Switch, cx } from '../kit.jsx';
+import { Badge, Banner, Button, Dropdown, Empty, IconButton, Menu, Skeleton, Spinner, Switch, cx, useDelayed } from '../kit.jsx';
 import { Page } from '../panel.jsx';
 
 const UNCATEGORIZED = '未分类';
@@ -73,7 +73,10 @@ export function WorldbookPage() {
   const [stale, setStale] = useState(null);
   const [saveError, setSaveError] = useState(null);
 
-  const book = load.status === 'ready' ? load.book : null;
+  // 换书或重新读取时先留着上一份内容（不可操作），新内容到了再换，列表不会一闪；读得慢才变暗
+  const book = load.book ?? null;
+  const loading = load.status === 'loading';
+  const slow = useDelayed(loading);
   const entries = useMemo(() => (book ? contentEntries(book) : []), [book]);
   const categories = draft ?? base?.categories ?? [];
   const { groups, uncategorized } = useMemo(() => resolveCategories(entries, categories), [entries, categories]);
@@ -86,7 +89,7 @@ export function WorldbookPage() {
   const read = async name => {
     if (!name) return;
     const seq = ++readSeq.current;
-    setLoad({ status: 'loading' });
+    setLoad(current => ({ status: 'loading', book: current.book }));
     try {
       await writes.current;
       const loaded = await readWorldbook(name);
@@ -183,6 +186,8 @@ export function WorldbookPage() {
   };
 
   const create = async () => {
+    // 读取期间页面上还是上一份内容，新建的分类读完就会被清掉
+    if (loading) return;
     const name = await askName('新建分类', '', -1);
     if (name) edit(addCategory(categories, name));
   };
@@ -254,7 +259,7 @@ export function WorldbookPage() {
   const actions = (
     <>
       <IconButton icon="refresh" label="重新读取" disabled={busy} onClick={refresh} />
-      <Button icon="plus" disabled={busy || load.status !== 'ready' || entries.length === 0} onClick={create}>
+      <Button icon="plus" disabled={busy || !book || entries.length === 0} onClick={create}>
         {layout === 'desk' ? '新建分类' : '分类'}
       </Button>
     </>
@@ -292,7 +297,7 @@ export function WorldbookPage() {
   );
 
   let content;
-  if (load.status === 'loading') content = <Skeleton rows={6} />;
+  if (loading && !book) content = <Skeleton rows={6} />;
   else if (load.status === 'error') {
     content = (
       <Empty icon="warn" title={load.message}>
@@ -406,7 +411,7 @@ export function WorldbookPage() {
     <Page crumb={crumb} lead={picker} actions={actions} footer={footer}>
       <div class={cx('wb', layout === 'desk' && 'is-desk')}>
         {bookList}
-        <div class="wb-content">
+        <div class={cx('wb-content', slow && 'is-loading')} inert={loading}>
           <p class="wb-note">{NOTE}</p>
           {books.error && <Banner kind="err">{books.error}</Banner>}
           {base?.error && <Banner kind="warn">分类条目无法读取：{base.error}。条目暂列在“未分类”，保存分类时会覆盖它。</Banner>}

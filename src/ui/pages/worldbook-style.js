@@ -3,6 +3,7 @@ export const WORLDBOOK_PAGE_CSS = `
 /* 电脑端：左列世界书，右列分类与条目 */
 .wb.is-desk { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; align-items: start; }
 .wb-content { min-width: 0; }
+.wb-content.is-loading { opacity: .5; }
 .wb-books { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
 .wb-book { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; padding: 7px 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: background var(--t-fast), color var(--t-fast); }
 .wb-book:hover:not(:disabled) { background: var(--hover); color: var(--fg); }

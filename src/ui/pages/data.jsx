@@ -210,6 +210,7 @@ export function DataPage() {
         notifier?.warning(error.message, 'GVU');
         await refresh();
       } else {
+        if (error.retrySnapshot) setLoad({ status: 'ready', page: { ...page, snapshot: error.retrySnapshot } });
         logWarn('保存修改失败', error);
         setSaveError(error.message);
         notifier?.error(error.message, 'GVU');

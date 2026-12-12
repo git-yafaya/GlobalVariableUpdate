@@ -30,7 +30,7 @@ const textIn = (drafts, entry) => drafts[entry.uid] ?? entry.content;
 const initRow = (item, index) => item.inits[index] ?? { uid: `draft-init-${index}`, content: '' };
 
 // 结构路径的读法：“/角色/*/好感”读作“角色 › 成员 › 好感”
-const readablePath = path => (path === '/' ? '根' : path.slice(1).split('/').map(key => (key === '*' ? MEMBER_NAME : key)).join(' › '));
+const readablePath = path => (path === '/' ? '根' : path.slice(1).split('/').map(key => (key === '*' ? MEMBER_NAME : key.replace(/~1/g, '/').replace(/~0/g, '~'))).join(' › '));
 
 const hintOf = item => (item.shadowedBy ? `${item.worldbook}（未加载）` : item.error ? `${item.worldbook}（有误）` : item.worldbook);
 
@@ -221,7 +221,10 @@ export function SchemaPage() {
     const saved = checkDeclaration(item.id, item.structure.content, []);
     setBusy(true);
     try {
-      const { notice } = await createInitEntry(target(), saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : '{}');
+      const { notice } = await createInitEntry(
+        { ...target(), baselineStructure: item.structure.content },
+        saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : '{}',
+      );
       notifier?.success(`已保存到世界书“${item.worldbook}”`, 'GVU');
       if (notice) notifier?.warning(notice, 'GVU');
       await refresh();

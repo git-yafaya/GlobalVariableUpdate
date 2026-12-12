@@ -1,20 +1,63 @@
 // 结构与初始变量条目的写回：把面板中改好的条目内容写进世界书文件，写后读回核对，并刷新 SillyTavern 的缓存与编辑器。不涉及界面。
 import { checkId, matchEntryComment, sameData, saveAsAction } from './core.js';
 import { logWarn } from './debug-log.js';
-import { PENDING_SAVE_WAIT_MS, postJson, readBook, refreshWorldbookCache, serverWorldNames, sleep } from './package-io.js';
+import { entryUid } from './package.js';
+import { PENDING_SAVE_WAIT_MS, hasUnsavedEdits, postJson, readBook, refreshWorldbookCache, serverWorldNames, sleep } from './package-io.js';
 
 /** 带 stale 标记的错误：条目与打开时不同，界面据此重新读取。 */
 const staleError = message => Object.assign(new Error(message), { stale: true });
+
+// 结构页和世界书页都要读改整本书。队列跟着书走，切换或关闭面板后仍等上一次写入、读回和刷新缓存完成。
+const pending = new Map();
+export function queueBookOperation(name, run) {
+  const result = (pending.get(name) ?? Promise.resolve()).then(run);
+  const release = () => {
+    if (pending.get(name) === tail) pending.delete(name);
+  };
+  // 单次失败由调用方处理，后面的操作仍可继续。
+  const tail = result.then(release, release);
+  pending.set(name, tail);
+  return result;
+}
 
 /** 书在名单中才读取：读取不存在的书会得到空书，而不是报错。 */
 async function readExisting(worldbook) {
   return (await serverWorldNames()).includes(worldbook) ? readBook(worldbook) : null;
 }
 
-async function readForEdit(worldbook) {
+async function existingBook(worldbook) {
   const book = await readExisting(worldbook);
   if (!book) throw staleError(`世界书“${worldbook}”已不存在，请重新读取`);
   return book;
+}
+
+function checkEntryUids(book) {
+  const seen = new Set();
+  for (const entry of Object.values(book.entries)) {
+    const uid = entryUid(entry);
+    if (uid === null || seen.has(uid)) throw staleError('条目 UID 缺失、无效或重复，请修正世界书后重新读取');
+    seen.add(uid);
+  }
+}
+
+/**
+ * 编辑器的同书修改可能还在等延时保存。先等它落盘，再用最新内容核对目标和修改，避免用旧副本覆盖其他条目。
+ * 等过仍不一致时多半是本页缓存旧了（如在别的设备上改过这本书），拒绝的话只有刷新页面才能写。照常按服务器内容写入，
+ * unsettled 让调用方写后再等一轮读回核对，被编辑器的延时保存覆盖时能发现。
+ * @returns {Promise<{book: object, unsettled: boolean}>}
+ */
+async function readSettledBook(worldbook, read = existingBook) {
+  let book = await read(worldbook);
+  if (!(await hasUnsavedEdits(worldbook, book))) return { book, unsettled: false };
+  await sleep(PENDING_SAVE_WAIT_MS);
+  book = await read(worldbook);
+  return { book, unsettled: await hasUnsavedEdits(worldbook, book) };
+}
+
+export async function readForEdit(worldbook, read) {
+  const settled = await readSettledBook(worldbook, read);
+  checkEntryUids(settled.book);
+  return settled;
 }
 
 /** 按条目的 uid 字段找条目：导入的原生书中 entries 的键可能与 uid 不同，酒馆助手报的是 uid。 */
@@ -45,7 +88,7 @@ const declarationOf = (book, id) => declarationsOf(book).get(id) ?? { structure:
 
 /** 从服务器读取所选世界书，保留只有初始变量或结构冲突的 ID，供读入弹窗提示。 */
 export async function readSchemaBook(worldbook) {
-  const book = await readForEdit(worldbook);
+  const book = await queueBookOperation(worldbook, () => existingBook(worldbook));
   return Array.from(declarationsOf(book), ([id, { structure, init }]) => ({
     id,
     structureText: structure[0]?.content ?? '',
@@ -77,6 +120,7 @@ export async function writeAndConfirm(worldbook, book, isSaved, { readBack = rea
   try {
     saved = await readBack(worldbook);
     if (!saved) throw new Error('世界书未出现在世界书列表中');
+    checkEntryUids(saved);
   } catch (error) {
     await refreshWorldbookCache(worldbook, null).catch(refreshError => logWarn('清除世界书缓存失败', refreshError));
     throw new Error(`读回失败：${error.message}`);
@@ -134,8 +178,13 @@ function sameEntryTexts(entries, baseline) {
  * @param {(structureText: string, initTexts: string[]) => {ok: boolean, error?: string}} check
  * @param {{baselineStructure: string, baselineInits: object[], initTexts: string[]}} [imported] 完整读入的草稿须核对打开时的结构和全部初始条目。
  */
-export async function saveEntries({ worldbook, id, structureUid }, edits, check, imported) {
-  const book = await readForEdit(worldbook);
+export function saveEntries(target, edits, check, imported) {
+  return queueBookOperation(target.worldbook, () => writeEntries(target, edits, check, imported));
+}
+
+async function writeEntries({ worldbook, id, structureUid }, edits, check, imported) {
+  // 结构页的写回总在读回前等待延时保存，不用看 unsettled
+  const { book } = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, 'structure', id);
   let { init } = declarationOf(book, id);
   if (imported && structure.content !== imported.baselineStructure) throw staleError('结构条目已在别处修改，请重新读取');
@@ -158,44 +207,62 @@ export async function saveEntries({ worldbook, id, structureUid }, edits, check,
 }
 
 /** 为该 ID 新建一条初始变量条目：复制结构条目的字段（免用酒馆的条目模板），关闭，排在最后。 */
-export async function createInitEntry({ worldbook, id, structureUid }, content) {
-  const book = await readForEdit(worldbook);
+export function createInitEntry(target, content) {
+  return queueBookOperation(target.worldbook, () => writeInitEntry(target, content));
+}
+
+async function writeInitEntry({ worldbook, id, structureUid, baselineStructure }, content) {
+  const { book } = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, 'structure', id);
+  if (structure.content !== baselineStructure) throw staleError('结构条目已在别处修改，请重新读取');
   if (declarationOf(book, id).init.length > 0) throw staleError('已有初始变量条目，请重新读取');
   const [entry] = setInitTexts(book, id, structure, [], [content]);
   return writeAndConfirm(worldbook, book, saved => {
     const found = entryByUid(saved, entry.uid);
-    return found?.comment === entry.comment && found?.content === content;
+    return entryByUid(saved, structureUid)?.content === baselineStructure && found?.comment === entry.comment && found?.content === content;
   });
 }
 
 /** 另存编辑器里的完整草稿。确认覆盖期间重新读取目标书，只改相应 ID 的声明。 */
-export async function saveEntriesAs(current, target, { structureText, initTexts, edits, imported }, check, confirmOverwrite) {
+export async function saveEntriesAs(current, target, draft, check, confirmOverwrite) {
   const { worldbook, id } = target;
   const idError = checkId(id);
   if (idError) throw new Error(idError);
   if (saveAsAction(current, target, false) === 'save') {
+    const { edits, imported } = draft;
     return edits.length || imported ? saveEntries(current, edits, check, imported) : { notice: null };
   }
+  return queueBookOperation(worldbook, () => writeEntriesAs(current, target, draft, check, confirmOverwrite));
+}
 
-  let book = await readForEdit(worldbook);
+async function writeEntriesAs(current, target, { structureText, initTexts }, check, confirmOverwrite) {
+  const { worldbook, id } = target;
+  // 另存按 ID 定位目标，有重复 UID 的旧条目可能正是确认后要移除的重复结构，移除后再核对 UID。
+  let { book } = await readSettledBook(worldbook);
   let declaration = declarationOf(book, id);
   const action = saveAsAction(current, target, declaration.structure.length + declaration.init.length > 0);
   if (action === 'overwrite' && !(await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) }))) return null;
 
   let sourceStructure;
   if (!declaration.structure.length && current.worldbook !== worldbook) {
-    sourceStructure = entryOf(await readForEdit(current.worldbook), current.structureUid, 'structure', current.id);
+    sourceStructure = entryOf((await readForEdit(current.worldbook)).book, current.structureUid, 'structure', current.id);
   }
   if (action === 'overwrite' || sourceStructure) {
     // 确认弹窗或读取源书期间，别处可能改了目标。无关条目和书的顶层字段取最新值。
-    book = await readForEdit(worldbook);
+    ({ book } = await readSettledBook(worldbook));
     const latest = declarationOf(book, id);
     if (!sameData(latest, declaration)) throw new Error('另存目标的条目已在别处修改，请重新确认');
     declaration = latest;
   }
 
-  let [structure, ...duplicates] = declaration.structure;
+  const [existing, ...duplicates] = declaration.structure;
+  if (duplicates.length) {
+    // 导入的原生书中键与 uid 可能不同；只移除确认时找到的目标条目。
+    const removed = new Set(duplicates);
+    book.entries = Object.fromEntries(Object.entries(book.entries).filter(([, entry]) => !removed.has(entry)));
+  }
+  checkEntryUids(book);
+  let structure = existing;
   if (structure) {
     structure.content = structureText;
   } else {
@@ -203,11 +270,6 @@ export async function saveEntriesAs(current, target, { structureText, initTexts,
     [structure] = appendEntries(book, template, `[GSchema_${id}] 结构`, [structureText]);
   }
   const inits = setInitTexts(book, id, structure, declaration.init, initTexts.length ? initTexts : ['']);
-  if (duplicates.length) {
-    // 导入的原生书中键与 uid 可能不同；只移除确认时找到的目标条目。
-    const removed = new Set(duplicates);
-    book.entries = Object.fromEntries(Object.entries(book.entries).filter(([, entry]) => !removed.has(entry)));
-  }
   checkEntries(check, structure, inits);
   return writeAndConfirm(worldbook, book, saved => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
 }

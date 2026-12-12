@@ -57,7 +57,10 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
         return { ok: true, json: async () => ({ entries: Object.fromEntries((env.books[name] ?? []).map((entry, uid) => [uid, { comment: entry.name }])) }) };
       }
       const chat = env.serverChats[JSON.parse(body).avatar_url] ?? [];
-      return { ok: true, json: async () => [{ header: true }, ...chat] };
+      // 服务器聊天首行是聊天头，正文在 mes，变量按候选序号存放。
+      return { ok: true, json: async () => [{ header: true }, ...chat.map(message => ({
+        ...message, mes: message.message, variables: Array.isArray(message.variables) ? message.variables : [message.variables],
+      }))] };
     },
     // 酒馆助手自带的 YAML 与宏展开；测试中 JSON 足够，宏只替换 {{user}}
     YAML: { parse: JSON.parse },
@@ -887,6 +890,60 @@ test('清除旧楼层后切换旧楼层的候选：按正文从初始变量重�
   assert.equal(valueOf(env, 1), 4);
 });
 
+test('清理后切换不相邻的旧候选，再从中途重演，补算中间缺失的更新且不重写更早的楼层', async () => {
+  const add = block('aaa', [{ op: 'delta', path: '/x', value: 1 }]);
+  const chat = [];
+  for (let n = 2; n <= 6; n += 1) chat.push(user('继续'), swipedFloor(['甲' + add, '乙' + add], [n, n]));
+  const env = await setup({ chat });
+  await env.runtime.clearOldFloors();
+  for (const index of [1, 5]) {
+    const message = chat[index];
+    message.swipe_id = 1;
+    message.mes = message.message = message.swipes[1];
+    await env.emit('MESSAGE_SWIPED', index);
+  }
+  assert.equal(valueOf(env, 5), 4);
+  await env.runtime.replayFloors(5);
+  assert.equal(valueOf(env, 9), 6);
+  assert.equal(valueOf(env, 3), undefined);
+  await env.runtime.replayFloors(0);
+  assert.equal(valueOf(env, 9), 6);
+});
+
+test('清理后重新载入，按留在回复中的占位符补算两个已登记楼层之间的旧更新', async () => {
+  const add = block('aaa', [{ op: 'delta', path: '/x', value: 1 }]);
+  const chat = [user('一'), slotted(settledFloor(set('aaa', 7), { x: 7, 列表: [] })),
+    user('二'), slotted(ai(add + '\n\n<GlobalStatusPlaceHolderImpl_aaa/>')), user('三'), slotted(ai(add))];
+  const env = await setup({ chat });
+  assert.equal(valueOf(env, 5), 9);
+  assert.equal(valueOf(env, 3), undefined);
+});
+
+test('世界书停用期间输出的未登记更新不会在重新开启后混入下一轮', async () => {
+  const env = await setup({ chat: [origin(), slotted(ai(set('aaa', 7)))] });
+  const books = env.books;
+  env.books = {};
+  await env.generate('normal', () => env.chat.push(user('二'), slotted(ai(set('aaa', 99)))) - 1);
+  assert.equal(valueOf(env, 3), undefined);
+  env.books = books;
+  await env.generate('normal', () => env.chat.push(user('三'), slotted(ai('无更新'))) - 1);
+  assert.equal(valueOf(env, 5), 7);
+  await env.emit('CHAT_CHANGED');
+  assert.equal(valueOf(env, 5), 7);
+});
+
+test('清理父层后删除候选，剩余候选没有更新块时不继承已删除候选的变量', async () => {
+  const message = swipedFloor(['甲' + set('aaa', 7), '乙'], [7, 1]);
+  const env = await setup({ chat: [slotted(origin()), message, user('继续'), slotted(settledFloor('末', { x: 7, 列表: [] }))] });
+  await env.runtime.clearOldFloors();
+  message.swipes.splice(0, 1);
+  await env.emit('MESSAGE_SWIPE_DELETED', { messageId: 1, swipeId: 0, newSwipeId: 0 });
+  assert.equal(valueOf(env, 1), 7, '正文还未同步，等待切换事件');
+  message.mes = message.message = '乙';
+  await env.emit('MESSAGE_SWIPED', 1);
+  assert.equal(valueOf(env, 1), 1);
+});
+
 test('挂载之前的楼层没有该 ID 的块：切换候选时不补算', async () => {
   const before = swipedFloor(['甲', '乙'], [0, 0]);
   before.variables = [{}, {}];
@@ -1052,6 +1109,69 @@ test('数据页修改最新一楼：改写本楼更新块的补丁，刷新其�
   assert.deepEqual(listOf(env, 1), ['手动']);
 });
 
+test('数据页：字符串中的分析、补丁和状态栏标签按原文保存，重演后不变', async () => {
+  const env = await manualSetup();
+  const desired = { x: 10, 列表: ['<analysis>内容</analysis>', '</GVUJSONPatch>', '<GlobalStatusPlaceHolderImpl_aaa/>'] };
+  await env.runtime.saveManualEdit('aaa', desired, (await env.runtime.readDataPage()).snapshot);
+  assert.deepEqual(variablesOf(env.chat[1]).aaa, desired);
+  await env.runtime.replayFloors(1);
+  assert.deepEqual(variablesOf(env.chat[1]).aaa, desired);
+});
+
+test('数据页：未闭合的分析段会吞掉追加块时拒绝保存，保留正文和数据', async () => {
+  const env = await setup({ chat: [origin(), slotted(ai('回复<GlobalUpdateVariable_aaa><analysis>未写完'))] });
+  const { snapshot } = await env.runtime.readDataPage();
+  const before = structuredClone(env.chat);
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 42, 列表: [] }, snapshot), /无法还原/);
+  assert.deepEqual(env.chat, before);
+});
+
+test('数据页：宿主静默保存失败时不报成功，保留可重试的快照并核对正确候选', async () => {
+  const floor = swipedFloor([set('aaa', 4), set('aaa', 7)], [4, 7], 1);
+  const env = await setup({ chat: [origin(), floor] });
+  env.serverChats[env.avatar] = structuredClone(env.chat);
+  env.saveFails = true;
+  const { snapshot } = await env.runtime.readDataPage();
+  const desired = { x: 42, 列表: [] };
+  let retry;
+  await assert.rejects(env.runtime.saveManualEdit('aaa', desired, snapshot), error => {
+    retry = error.retrySnapshot;
+    return /未能确认聊天保存/.test(error.message);
+  });
+  assert.equal(variablesOf(env.serverChats[env.avatar][1]).aaa.x, 7);
+  env.saveFails = false;
+  await env.runtime.saveManualEdit('aaa', desired, retry);
+  assert.deepEqual(env.serverChats[env.avatar][1].variables.map(slot => slot.aaa.x), [4, 42]);
+  assert.equal(blockCount(env.chat[1].message), 1);
+});
+
+test('数据页：关闭全局书后立即拒绝旧草稿，重新进入只读，原书重新开启可再次编辑', async () => {
+  const env = await manualSetup();
+  const { snapshot } = await env.runtime.readDataPage();
+  const books = env.books;
+  env.books = {};
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 42, 列表: [] }, snapshot), /未挂载/);
+  const [item] = (await env.runtime.readDataPage()).items;
+  assert.deepEqual([item.mounted, item.active, item.blocker], [false, false, '未挂载，只能查看']);
+  assert.equal(valueOf(env, 1), 7);
+  env.books = books;
+  assert.equal((await env.runtime.readDataPage()).items[0].mounted, true);
+  env.books.书 = entriesOf('bbb');
+  await env.emit('WORLDINFO_UPDATED', '书');
+  assert.equal((await env.runtime.readDataPage()).items.find(item => item.id === 'aaa').mounted, false);
+});
+
+test('数据页：直接写回同名世界书后，保存前重新核对声明', async () => {
+  const env = await manualSetup();
+  const { snapshot } = await env.runtime.readDataPage();
+  env.books.书 = entriesOf('bbb');
+  const { markWorldbookChanged } = await import('../src/host.js');
+  markWorldbookChanged();
+  await assert.rejects(env.runtime.saveManualEdit('aaa', { x: 42, 列表: [] }, snapshot), /未挂载/);
+  assert.equal(valueOf(env, 1), 7);
+  assert.equal((await env.runtime.readDataPage()).items.find(item => item.id === 'bbb').mounted, true);
+});
+
 test('数据页再次修改时仍改写同一块；改回原值后数据与修改前相同', async () => {
   const env = await manualSetup();
   await env.runtime.saveManualEdit('aaa', { x: 42, 列表: ['手动'] }, (await env.runtime.readDataPage()).snapshot);
@@ -1122,6 +1242,16 @@ test('数据页：还没有 AI 楼层时只读，数据取最近的记录；没�
 });
 
 // ── 调试页 ──
+
+test('调试预演也跳过同名外部变量', async () => {
+  const prior = user('继续');
+  prior.variables.aaa = { x: 123 };
+  const env = await setup({ chat: [prior, ai(set('aaa', 7))] });
+  const [report] = env.runtime.readDebugInfo().blocks;
+  assert.equal(report.applied, 0);
+  assert.match(report.error, /同名/);
+  assert.equal(valueOf(env, 1), undefined);
+});
 
 test('调试信息：列出已挂载的 ID，逐块给出最新一楼的结算情况；警告进入调试记录', async () => {
   const text = `回复${set('aaa', 5)}${set('aaa', '文字')}<GlobalUpdateVariable_aaa><GVUJSONPatch>[坏</GVUJSONPatch></GlobalUpdateVariable_aaa>${set('zzz', 1)}`;

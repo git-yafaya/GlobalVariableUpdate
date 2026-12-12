@@ -553,6 +553,9 @@ test('structureChanges 列出修改结构后已有数据会受影响的叶：删
   assert.deepEqual(structureChanges(schemaOf({ a: 'int' }), schemaOf({ a: 'int', b: 'str' })), [], '只新增叶不影响已有数据');
   assert.deepEqual(structureChanges(schemaOf({ a: 'int' }), schemaOf({ '*': { a: 'int' } })), ['/a']);
   assert.deepEqual(structureChanges(schemaOf({ a: 'str<=8', b: 'enum 甲 | 乙' }), schemaOf({ a: 'str ≤8', b: 'enum 甲|乙' })), [], '只是写法不同不算改动');
+  const parallel = schemaOf({ '甲/乙': 'int', 甲: { 乙: 'int' }, '甲~1乙': 'int' });
+  assert.deepEqual(structureChanges(parallel, schemaOf({ 甲: { 乙: 'int' } })), ['/甲~1乙', '/甲~01乙'], '含斜杠、波浪号的字段与嵌套路径各自独立');
+  assert.deepEqual(structureChanges(parallel, schemaOf({ '甲/乙': 'int', '甲~1乙': 'int' })), ['/甲/乙']);
 });
 
 test('分析段中嵌套分析段时按层数配对：块照常结算，外层分析段中的示例补丁不被改写', () => {

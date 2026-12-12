@@ -8,6 +8,7 @@ import {
   defaultLocation,
   finalBookName,
   finalRegexName,
+  hasWrittenRegex,
   importNotes,
   isOverwrite,
   isPlanDone,
@@ -346,7 +347,7 @@ export function ImportFlow({ file, onPick, onExit, onBusy }) {
     const rows = [...plan.books.map(item => ['book', item]), ...plan.regexes.map(item => ['regex', item])];
     const offGlobal = notGlobalBooks(plan);
     const mountNotice = offGlobal.length > 0 && `请在全局世界书中开启${offGlobal.map(name => `“${name}”`).join('、')}`;
-    const warnings = [mountNotice, ...plan.notices, plan.regexes.length > 0 && notAllowedNotice(location, true)].filter(Boolean);
+    const warnings = [mountNotice, ...plan.notices, hasWrittenRegex(plan.regexes) && notAllowedNotice(location, true)].filter(Boolean);
     const footer = done ? (
       <>
         <span class="foot-info" />

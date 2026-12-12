@@ -1,8 +1,8 @@
 // GVU 包的导入、导出与正则读写：读取包文件、正则位置、导入预览与计划、写入与服务器核对、导入记录、新建包。不涉及界面。
 import { sameData } from './core.js';
 import { logWarn } from './debug-log.js';
-import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, nameKey, validatePackage } from './package.js';
-import { hostDocument as parentDocument, hostWindow as parentWindow } from './host.js';
+import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, isTemporaryRegex, nameKey, validatePackage } from './package.js';
+import { hostDocument as parentDocument, hostWindow as parentWindow, markWorldbookChanged } from './host.js';
 
 /** 主页面的 SillyTavern：正则和设置直接在它的内存上读写，不经过酒馆助手给脚本的那一层。 */
 const st = () => parentWindow.SillyTavern.getContext();
@@ -57,7 +57,6 @@ export function locationLabel(location) {
  * 提示词模板扩展（ST-Prompt-Template）的 activateRegex 把临时正则直接放进本页的全局正则：名称为零宽空格加 ID，
  * 不单独保存，载入时清掉（该扩展 dist/index.js）。它只存在于本页，碰上别的保存时也会被带到服务器。核对和写入都不计入，写入时原样留在本页。
  */
-const isTemporaryRegex = script => String(script?.scriptName ?? '').startsWith('\u200b');
 const persistentRegexes = scripts => scripts.filter(script => !isTemporaryRegex(script));
 
 /** 读取目标位置当前的正则（内存）。角色列表中的卡片可能只是精简数据，写入前用 loadRegexes。 */
@@ -68,7 +67,8 @@ function readRegexes(location) {
   else if (location.类型 === '预设') {
     scripts = ctx.getPresetManager(location.api)?.readPresetExtensionField({ name: location.目标, path: 'regex_scripts' });
   } else scripts = ctx.characters.find(character => character.avatar === location.avatar)?.data?.extensions?.regex_scripts;
-  return Array.isArray(scripts) ? scripts : [];
+  if (!Array.isArray(scripts)) return [];
+  return location.类型 === '全局' ? persistentRegexes(scripts) : scripts;
 }
 
 /** 写入整组正则。使用 SillyTavern 自己的保存方式，不经过酒馆助手的格式转换（设计草稿第十二节第 11 项）。 */
@@ -134,7 +134,7 @@ const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。不计字段顺序和临时正则。 */
 function pageMatchesServer(location, server) {
-  return location.类型 === '角色' || sameData(persistentRegexes(readRegexes(location)), server);
+  return location.类型 === '角色' || sameData(readRegexes(location), server);
 }
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -282,6 +282,7 @@ export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false)
   if (saved) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
+  markWorldbookChanged();
   if (onlyOpenEditor) {
     // 名单更新后，酒馆 reloadEditor 会把“未选择”的空值当作第 0 本书。
     const selected = parentDocument.getElementById('world_editor_select')?.selectedOptions[0];
@@ -293,7 +294,7 @@ export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false)
 /** 页面缓存中的这本书与服务器上的不同：酒馆先改缓存、约 1 秒后才落盘，不同就说明可能有尚未保存的修改。 */
 export async function hasUnsavedEdits(name, server) {
   const { worldInfoCache } = await worldInfoModule();
-  return Boolean(worldInfoCache?.has(name)) && !sameJson(worldInfoCache.get(name), server);
+  return Boolean(worldInfoCache?.has(name)) && !sameData(worldInfoCache.get(name), server);
 }
 
 function worldInfoModule() {
@@ -413,7 +414,7 @@ function locateRegex(scripts, item, expected) {
   if (byId.length > 1) return { error: '目标位置有多条 ID 相同的正则，无法确定写入哪一条' };
   if (byId.length === 1) {
     const current = scripts[byId[0]];
-    if (sameJson(current, expected) || (item.覆盖 && sameData(current, item.original))) return { index: byId[0] };
+    if (sameData(current, expected) || (item.覆盖 && sameData(current, item.original))) return { index: byId[0] };
     return { error: '该正则已在别处修改，未覆盖' };
   }
   if (!item.覆盖) return { index: -1 };
@@ -432,23 +433,24 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', error.message);
     return;
   }
-  if (plan.regexWritten && sameJson(scripts, plan.regexWritten)) {
+  const alreadySaved = plan.regexWritten && sameData(scripts, plan.regexWritten);
+  if (alreadySaved) {
     // 上次写入已落盘，只是读回失败或超时：直接确认，不再写
-    for (const item of items) if (scripts.some(script => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+    for (const item of items) if (scripts.some(script => sameData(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
     items = items.filter(item => item.状态 !== '已写入');
     if (items.length === 0) return;
   }
   // 上次保存没有落盘时，本页已是那次写入后的列表：差异出自本次导入自己，照常重写，否则重试永远被拒、只能刷新页面
-  const pageHasOwnWrite = plan.regexWritten && sameData(persistentRegexes(readRegexes(location)), plan.regexWritten);
+  const pageHasOwnWrite = plan.regexWritten && sameData(readRegexes(location), plan.regexWritten);
   if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
-    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
+    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;
   }
-  if (!sameData(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
+  if (!alreadySaved && !sameData(scripts, plan.regexBaseline)) {
     // 目标在确认后被别处改过：已在目标中的项目直接确认，其余不写，避免覆盖错项或重复追加
     for (const item of items) {
-      if (scripts.some(script => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+      if (scripts.some(script => sameData(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
       else mark(item, '未写入', '目标位置的正则在确认后有变化，无法直接重试，请返回重新选择包导入');
     }
     return;
@@ -493,13 +495,14 @@ async function checkRegexGroup(pkg, plan, location, group, getSettings, lastChec
     return;
   }
   // 整组比较：其他正则被改动或顺序变化时，所有项目都标为未确认
-  const othersIntact = sameJson(saved, scripts);
+  const othersIntact = sameData(saved, scripts);
   if (!othersIntact && !lastCheck) return true;
+  const unchanged = !othersIntact && sameData(saved, before);
   for (const [item, expected] of writing) {
-    if (othersIntact && saved.some(script => sameJson(script, expected))) confirmRegex(pkg, plan, item);
-    else if (writeError && sameJson(saved, before)) mark(item, '未写入', writeError.message);
+    if (othersIntact && saved.some(script => sameData(script, expected))) confirmRegex(pkg, plan, item);
+    else if (writeError && unchanged) mark(item, '未写入', writeError.message);
     // SillyTavern 保存角色字段遇到错误响应时不抛错，全局设置又是延时保存：服务器上没有变化时可能尚未保存或保存失败
-    else if (sameJson(saved, before)) mark(item, '未确认', '服务器上的正则还没有变化，保存可能失败或尚未完成，请稍后重试');
+    else if (unchanged) mark(item, '未确认', '服务器上的正则还没有变化，保存可能失败或尚未完成，请稍后重试');
     else mark(item, '未确认', '目标位置的正则与预期不一致');
   }
 }
@@ -549,8 +552,10 @@ export async function writePending(pkg, plan, location, onProgress = () => {}, c
   }
   if (regexes.length === 0) return;
   onProgress(total, total);
-  if (regexes.some(item => item.状态 === '已写入')) await refreshRegexView(plan, location);
+  if (hasWrittenRegex(regexes)) await refreshRegexView(plan, location);
 }
+
+export const hasWrittenRegex = regexes => regexes.some(item => item.状态 === '已写入');
 
 /** 柏宝箱接管正则列表后，聊天载入时只同步角色正则，全局和预设正则要刷新页面才显示 */
 const SELF_SYNCED_REGEX_LIST = '.bai-bai-regex-vue-list';
@@ -612,7 +617,6 @@ export async function buildPreview(pkg, location, names = st().getWorldInfoNames
   let scripts = savedScripts;
   if (!scripts && location) {
     if (location.类型 === '角色') scripts = await fetchCharacterRegexes(location.avatar);
-    else if (location.类型 === '全局') scripts = persistentRegexes(readRegexes(location));
     else scripts = readRegexes(location);
   }
   const baseline = structuredClone(scripts ?? []);
@@ -756,31 +760,44 @@ export const defaultPackageName = (bookNames, regexes) => bookNames[0] ?? regexe
 /** 导出的文件名：去掉不能用作文件名的字符。 */
 export const packageFileName = name => `${name.replace(UNSAFE_FILE_CHARS, '_')}.json`;
 
+const jsonBlob = value => new parentWindow.Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+
 /**
  * 生成 GVU 包：读取所选世界书的完整内容，组装后用导入时的同一套规则校验。
  * @param {{名称: string, 版本: string, 作者: string}} meta
  * @param {string[]} bookNames
  * @param {object[]} regexes 所选正则的原生对象
  * @param {Map<string, string>} owners 正则名称 → 所属世界书
- * @returns {Promise<{ok: true, pkg: object, fileName: string} | {ok: false, errors: string[]}>}
+ * @returns {Promise<{ok: true, pkg: object, fileName: string, blob: Blob} | {ok: false, errors: string[]}>}
  */
 export async function makePackage(meta, bookNames, regexes, owners) {
   const selected = regexes.map(script => structuredClone(script));
   const pairs = pairRegexes(bookNames, [...new Set(selected.map(script => script.scriptName))], owners);
   const worldbooks = [];
+  const getSettings = settingsForRound();
   for (const name of bookNames) {
-    const data = await st().loadWorldInfo(name);
+    let data = await st().loadWorldInfo(name);
+    // 酒馆读书失败也可能返回空书。仅在空书时复核服务器名单和原文件，避免把读取失败打包成空白内容。
+    if (data?.entries && Object.keys(data.entries).length === 0) {
+      data = (await serverWorldNames(getSettings)).includes(name) ? await readBook(name) : null;
+    }
     if (!data) throw new Error(`读取世界书“${name}”失败`);
     worldbooks.push({ name, data: structuredClone(data), regexNames: pairs.get(name) });
   }
   const pkg = buildPackage(meta, worldbooks, selected);
   const result = validatePackage(pkg);
-  return result.ok ? { ok: true, pkg, fileName: packageFileName(meta.名称) } : result;
+  if (!result.ok) return result;
+  // 与下载共用同一份文件，计入缩进和多字节字符。
+  const blob = jsonBlob(pkg);
+  if (blob.size > MAX_PACKAGE_BYTES) return { ok: false, errors: [`导出文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB 上限，请减少内容后再试`] };
+  return { ok: true, pkg, fileName: packageFileName(meta.名称), blob };
 }
 
-/** 下载 JSON 文件：链接用主页面创建，稍后释放地址。 */
-export function downloadJson(fileName, value) {
-  const url = parentWindow.URL.createObjectURL(new parentWindow.Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
+export const downloadJson = (fileName, value) => downloadBlob(fileName, jsonBlob(value));
+
+/** 下载文件：链接用主页面创建，稍后释放地址。 */
+export function downloadBlob(fileName, blob) {
+  const url = parentWindow.URL.createObjectURL(blob);
   const link = parentDocument.createElement('a');
   link.href = url;
   link.download = fileName;

@@ -758,7 +758,7 @@ ${THEME_RULES}
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .row-label .update-new { color: var(--accent); font-weight: 560; }
-.row-label .update-link { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.row-label .update-link { margin-left: 8px; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 .row-label .update-link:hover { color: var(--fg); }
 
 /* 主题选择：每张卡片是该主题的缩略样张 */
@@ -1036,7 +1036,7 @@ function tidyText(text, enabled = () => true) {
   return TIDY_RULES.filter((rule) => enabled(rule.key)).reduce((current2, rule) => rule.run(current2), text);
 }
 
-// node_modules/fast-json-patch/index.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/fast-json-patch/index.mjs
 var fast_json_patch_exports = {};
 __export(fast_json_patch_exports, {
   JsonPatchError: () => PatchError,
@@ -1057,7 +1057,7 @@ __export(fast_json_patch_exports, {
   validator: () => validator
 });
 
-// node_modules/fast-json-patch/module/core.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/fast-json-patch/module/core.mjs
 var core_exports = {};
 __export(core_exports, {
   JsonPatchError: () => JsonPatchError,
@@ -1071,7 +1071,7 @@ __export(core_exports, {
   validator: () => validator
 });
 
-// node_modules/fast-json-patch/module/helpers.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/fast-json-patch/module/helpers.mjs
 var __extends = /* @__PURE__ */ (function() {
   var extendStatics = function(d3, b) {
     extendStatics = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(d4, b2) {
@@ -1198,7 +1198,7 @@ var PatchError = (
   })(Error)
 );
 
-// node_modules/fast-json-patch/module/core.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/fast-json-patch/module/core.mjs
 var JsonPatchError = PatchError;
 var deepClone = _deepClone;
 var objOps = {
@@ -1518,7 +1518,7 @@ function _areEquals(a4, b) {
   return a4 !== a4 && b !== b;
 }
 
-// node_modules/fast-json-patch/module/duplex.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/fast-json-patch/module/duplex.mjs
 var duplex_exports = {};
 __export(duplex_exports, {
   compare: () => compare,
@@ -1688,7 +1688,7 @@ function compare(tree1, tree2, invertible) {
   return patches;
 }
 
-// node_modules/fast-json-patch/index.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/fast-json-patch/index.mjs
 var fast_json_patch_default = Object.assign({}, core_exports, duplex_exports, {
   JsonPatchError: PatchError,
   deepClone: _deepClone,
@@ -3481,7 +3481,7 @@ function runMaintenance(task) {
 var BUTTON_NAME = "GVU 面板";
 var MAINTENANCE_NAMES = ["GVU 重新处理变量", "GVU 重演楼层", "GVU 重新读取初始变量", "GVU 清除旧楼层变量"];
 
-// node_modules/preact/dist/preact.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/preact/dist/preact.mjs
 var n;
 var t;
 var r;
@@ -3774,7 +3774,7 @@ n = { __e: function(n2, t3, r3, u3) {
   return n2.__v.__b - t3.__v.__b;
 }, e = /* @__PURE__ */ Symbol(), l = /(PointerCapture)$|Capture$/i, c = 0, a = {}, s = 0;
 
-// node_modules/preact/hooks/dist/hooks.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/preact/hooks/dist/hooks.mjs
 var t2;
 var r2;
 var u2;
@@ -3939,7 +3939,7 @@ var PanelContext = U(
 );
 var usePanel = () => j2(PanelContext);
 
-// node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
+// ../../../../../../../Users/yafaya/AGENT_works/GVU/node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
 var f3 = /* @__PURE__ */ Symbol.for("pv");
 var o3 = 0;
 function a3(t3, e3, n2, u3, a4, i3) {
@@ -7915,7 +7915,7 @@ function SchemaPage() {
 }
 
 // src/update-check.js
-var REPO_URL = "https://github.com/git-yafaya/GlobalVariableUpdate";
+var NOTICE_URL = "https://github.com/git-yafaya/GlobalVariableUpdate/blob/main/NOTICE.md";
 var REPO = "git-yafaya/GlobalVariableUpdate";
 var HOSTS = ["cdn.jsdelivr.net", "testingcf.jsdelivr.net"];
 var TIMEOUT_MS = 8e3;
@@ -8027,7 +8027,8 @@ function VersionRow() {
     try {
       const { latest, newer } = await checkForUpdate("0.7.0");
       setState({ phase: newer ? "newer" : "latest", latest });
-    } catch {
+    } catch (error) {
+      logWarn("检查更新失败", error);
       setState({ phase: "error" });
     }
   };
@@ -8038,7 +8039,7 @@ function VersionRow() {
         "新版本 ",
         state2.latest
       ] }),
-      /* @__PURE__ */ a3("a", { class: "update-link", href: REPO_URL, target: "_blank", rel: "noopener noreferrer", children: "查看说明" })
+      /* @__PURE__ */ a3("a", { class: "update-link", href: NOTICE_URL, target: "_blank", rel: "noopener noreferrer", children: "查看说明" })
     ] }),
     error: "检查失败，请稍后再试"
   }[state2.phase];

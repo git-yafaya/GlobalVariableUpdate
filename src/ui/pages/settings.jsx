@@ -1,8 +1,9 @@
 // 设置页：外观主题、回复下方显示数据、整理回复排版、输入框上方的脚本按钮、版本与检查更新。改动立即生效，不需要保存。
 import { useState } from 'preact/hooks';
+import { logWarn } from '../../debug-log.js';
 import { isDataDisplayOn, isTidyOn, setDataDisplay, setTidy } from '../../runtime.js';
 import { TIDY_RULES } from '../../tidy.js';
-import { REPO_URL, checkForUpdate } from '../../update-check.js';
+import { NOTICE_URL, checkForUpdate } from '../../update-check.js';
 import { BUTTON_NAME, MAINTENANCE_NAMES } from '../buttons.js';
 import { usePanel } from '../context.js';
 import { Button, Group, Row, Section, Switch } from '../kit.jsx';
@@ -119,7 +120,8 @@ function VersionRow() {
     try {
       const { latest, newer } = await checkForUpdate(__GVU_VERSION__);
       setState({ phase: newer ? 'newer' : 'latest', latest });
-    } catch {
+    } catch (error) {
+      logWarn('检查更新失败', error);
       setState({ phase: 'error' });
     }
   };
@@ -128,7 +130,7 @@ function VersionRow() {
     newer: (
       <>
         <span class="update-new">新版本 {state.latest}</span>
-        <a class="update-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">查看说明</a>
+        <a class="update-link" href={NOTICE_URL} target="_blank" rel="noopener noreferrer">查看说明</a>
       </>
     ),
     error: '检查失败，请稍后再试',

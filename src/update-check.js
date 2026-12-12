@@ -2,7 +2,8 @@
 // 玩家的脚本本来就经 jsDelivr 加载（见 build.mjs），这里用同一个来源和同样的备用地址，国内也能访问，且没有 GitHub API 的次数限制。
 // @latest 有缓存，新标签可能几天后才查得到，和 latest 脚本拿到新版的时间一致。
 
-export const REPO_URL = 'https://github.com/git-yafaya/GlobalVariableUpdate';
+// 更新说明写在 NOTICE.md，有新版本时链到这里
+export const NOTICE_URL = 'https://github.com/git-yafaya/GlobalVariableUpdate/blob/main/NOTICE.md';
 const REPO = 'git-yafaya/GlobalVariableUpdate';
 const HOSTS = ['cdn.jsdelivr.net', 'testingcf.jsdelivr.net'];
 const TIMEOUT_MS = 8000;

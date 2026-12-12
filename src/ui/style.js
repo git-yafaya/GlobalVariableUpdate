@@ -212,7 +212,7 @@ ${THEME_RULES}
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .row-label .update-new { color: var(--accent); font-weight: 560; }
-.row-label .update-link { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.row-label .update-link { margin-left: 8px; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 .row-label .update-link:hover { color: var(--fg); }
 
 /* 主题选择：每张卡片是该主题的缩略样张 */

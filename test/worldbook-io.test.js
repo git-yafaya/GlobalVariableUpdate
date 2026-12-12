@@ -85,21 +85,34 @@ test('只有同书修改未落盘时才等延时保存，随后按最新版本�
   assert.equal(env.books.书.entries[1].content, '编辑器中的修改');
 });
 
-test('编辑器修改始终没有落盘时，开关、分类和结构页都拒绝覆盖', async t => {
-  quick(t);
+test('等过一轮页面缓存仍与服务器不同（如在别的设备上改过这本书）时，按服务器内容照常写入，写后再等一轮读回', async t => {
+  const waits = [];
+  t.mock.method(globalThis, 'setTimeout', (resolve, ms) => {
+    waits.push(ms);
+    queueMicrotask(resolve);
+  });
   const structure = entry(1, '[GSchema_demo]', { content: '{"x":"int"}' });
   env.books.书 = { entries: { 0: entry(0, '世界观'), 1: structure } };
-  const cache = structuredClone(env.books.书);
-  cache.entries[0].content = '未落盘';
-  worldInfo.worldInfoCache.set('书', cache);
+  const stale = structuredClone(env.books.书);
+  stale.entries[0].content = '旧缓存';
+  worldInfo.worldInfoCache.set('书', structuredClone(stale));
+  await io.setEntriesEnabled('书', [{ uid: 0, comment: '世界观' }], false);
+  assert.deepEqual(waits, [PENDING_SAVE_WAIT_MS, PENDING_SAVE_WAIT_MS]);
+  assert.equal(env.books.书.entries[0].disable, true);
+  assert.equal(env.books.书.entries[0].content, '正文0');
+  // 写后缓存换成服务器内容，之后的开关不再等待
+  waits.length = 0;
+  await io.setEntriesEnabled('书', [{ uid: 0, comment: '世界观' }], true);
+  assert.deepEqual(waits, []);
+
+  worldInfo.worldInfoCache.set('书', structuredClone(stale));
+  waits.length = 0;
   const target = { worldbook: '书', id: 'demo', structureUid: 1 };
   const edits = [{ uid: 1, kind: 'structure', baseline: structure.content, content: '{"x":"num"}' }];
-  const stale = error => error.stale && /不一致/.test(error.message);
-  await assert.rejects(io.setEntriesEnabled('书', [{ uid: 0, comment: '世界观' }], false), stale);
-  await assert.rejects(io.saveCategoryEntry('书', null, '{}'), stale);
-  await assert.rejects(saveEntries(target, edits, () => ({ ok: true })), stale);
-  assert.equal(env.requests.includes('/api/worldinfo/edit'), false);
-  assert.equal(worldInfo.worldInfoCache.get('书').entries[0].content, '未落盘');
+  await saveEntries(target, edits, () => ({ ok: true }));
+  assert.deepEqual(waits, [PENDING_SAVE_WAIT_MS, PENDING_SAVE_WAIT_MS]);
+  assert.equal(env.books.书.entries[1].content, '{"x":"num"}');
+  assert.equal(env.books.书.entries[0].content, '正文0');
 });
 
 test('切页后同书开关、分类、结构写回和重新读取依次执行，前一项失败不阻塞后面的操作', async t => {

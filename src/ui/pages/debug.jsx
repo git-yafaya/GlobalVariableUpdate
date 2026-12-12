@@ -38,8 +38,8 @@ const timeOf = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: fals
 const levelLabel = level => (level === 'error' ? '错误' : '警告');
 const blockState = block =>
   block.error
-    ? '预演跳过'
-    : `预演通过 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ''}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ''}`;
+    ? '未结算'
+    : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ''}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ''}`;
 // 调试页逐行列出的问题：先列被撤销的指令，再列写入值中被忽略的部分
 const problemLines = block => [...block.rejected.map(rejectionLine), ...block.ignored.map(reason => `忽略 ${reason}`)];
 // 按结构校验的原因已带路径，不再重复

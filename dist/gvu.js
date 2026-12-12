@@ -5287,7 +5287,7 @@ function readInfo() {
 }
 var timeOf = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
 var levelLabel = (level) => level === "error" ? "错误" : "警告";
-var blockState = (block) => block.error ? "预演跳过" : `预演通过 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
+var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
 var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
@@ -6866,17 +6866,15 @@ function checkEntryUids(book) {
 }
 async function readSettledBook(worldbook, read = existingBook) {
   let book = await read(worldbook);
-  if (await hasUnsavedEdits(worldbook, book)) {
-    await sleep(PENDING_SAVE_WAIT_MS);
-    book = await read(worldbook);
-    if (await hasUnsavedEdits(worldbook, book)) throw staleError2("世界书编辑器与服务器内容仍不一致，请确认修改已保存后重新读取");
-  }
-  return book;
+  if (!await hasUnsavedEdits(worldbook, book)) return { book, unsettled: false };
+  await sleep(PENDING_SAVE_WAIT_MS);
+  book = await read(worldbook);
+  return { book, unsettled: await hasUnsavedEdits(worldbook, book) };
 }
 async function readForEdit(worldbook, read) {
-  const book = await readSettledBook(worldbook, read);
-  checkEntryUids(book);
-  return book;
+  const settled = await readSettledBook(worldbook, read);
+  checkEntryUids(settled.book);
+  return settled;
 }
 var entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => String(entry.uid) === String(uid));
 function entryOf(book, uid, kind, id) {
@@ -6967,7 +6965,7 @@ function saveEntries(target2, edits, check, imported) {
   return queueBookOperation(target2.worldbook, () => writeEntries(target2, edits, check, imported));
 }
 async function writeEntries({ worldbook, id, structureUid }, edits, check, imported) {
-  const book = await readForEdit(worldbook);
+  const { book } = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, "structure", id);
   let { init } = declarationOf(book, id);
   if (imported && structure.content !== imported.baselineStructure) throw staleError2("结构条目已在别处修改，请重新读取");
@@ -6991,7 +6989,7 @@ function createInitEntry(target2, content) {
   return queueBookOperation(target2.worldbook, () => writeInitEntry(target2, content));
 }
 async function writeInitEntry({ worldbook, id, structureUid, baselineStructure }, content) {
-  const book = await readForEdit(worldbook);
+  const { book } = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, "structure", id);
   if (structure.content !== baselineStructure) throw staleError2("结构条目已在别处修改，请重新读取");
   if (declarationOf(book, id).init.length > 0) throw staleError2("已有初始变量条目，请重新读取");
@@ -7013,16 +7011,16 @@ async function saveEntriesAs(current2, target2, draft, check, confirmOverwrite) 
 }
 async function writeEntriesAs(current2, target2, { structureText: structureText2, initTexts }, check, confirmOverwrite) {
   const { worldbook, id } = target2;
-  let book = await readSettledBook(worldbook);
+  let { book } = await readSettledBook(worldbook);
   let declaration = declarationOf(book, id);
   const action = saveAsAction(current2, target2, declaration.structure.length + declaration.init.length > 0);
   if (action === "overwrite" && !await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) })) return null;
   let sourceStructure;
   if (!declaration.structure.length && current2.worldbook !== worldbook) {
-    sourceStructure = entryOf(await readForEdit(current2.worldbook), current2.structureUid, "structure", current2.id);
+    sourceStructure = entryOf((await readForEdit(current2.worldbook)).book, current2.structureUid, "structure", current2.id);
   }
   if (action === "overwrite" || sourceStructure) {
-    book = await readSettledBook(worldbook);
+    ({ book } = await readSettledBook(worldbook));
     const latest = declarationOf(book, id);
     if (!sameData(latest, declaration)) throw new Error("另存目标的条目已在别处修改，请重新确认");
     declaration = latest;
@@ -8409,10 +8407,10 @@ var sameCategories = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var staleError3 = (message) => Object.assign(new Error(message), { stale: true });
 var sameUid2 = (a4, b) => String(a4) === String(b);
 var entriesByUid = (book) => new Map(Object.values(book.entries).map((entry) => [String(entry.uid), entry]));
-async function write(name, book, isSaved) {
+async function write(name, book, isSaved, unsettled) {
   let saved = null;
   const readBack = async (worldbook) => saved = await fetchBook(worldbook);
-  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: false });
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsettled });
   return { book: saved, notice };
 }
 function readWorldbook(name) {
@@ -8425,7 +8423,7 @@ async function fetchBook(name) {
 }
 function setEntriesEnabled(name, targets, enabled) {
   return queueBookOperation(name, async () => {
-    const book = await readForEdit(name, fetchBook);
+    const { book, unsettled } = await readForEdit(name, fetchBook);
     const entries2 = entriesByUid(book);
     const matches = (entry, target2) => entry && (entry.comment ?? "") === (target2.comment ?? "");
     let changed = false;
@@ -8444,7 +8442,7 @@ function setEntriesEnabled(name, targets, enabled) {
         const entry = written.get(String(target2.uid));
         return matches(entry, target2) && Boolean(entry.disable) === !enabled;
       });
-    });
+    }, unsettled);
   });
 }
 function appendCategoryEntry(book, template, content) {
@@ -8473,7 +8471,7 @@ function saveCategoryEntry(name, baseline, text) {
   return queueBookOperation(name, () => writeCategoryEntry(name, baseline, text));
 }
 async function writeCategoryEntry(name, baseline, text) {
-  const book = await readForEdit(name, fetchBook);
+  const { book, unsettled } = await readForEdit(name, fetchBook);
   const { entry: current2 } = readCategories(book);
   let target2 = current2;
   if (!baseline) {
@@ -8490,7 +8488,7 @@ async function writeCategoryEntry(name, baseline, text) {
   return write(name, book, (saved) => {
     const written = readCategories(saved).entry;
     return Boolean(written) && sameUid2(written.uid, uid) && written.content === text && written.disable === true;
-  });
+  }, unsettled);
 }
 
 // src/ui/pages/worldbook.jsx

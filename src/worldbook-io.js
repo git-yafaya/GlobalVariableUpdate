@@ -9,11 +9,11 @@ const staleError = message => Object.assign(new Error(message), { stale: true })
 const sameUid = (a, b) => String(a) === String(b);
 const entriesByUid = book => new Map(Object.values(book.entries).map(entry => [String(entry.uid), entry]));
 
-/** 写入前已等过同书的延时保存，写完即可读回。 */
-async function write(name, book, isSaved) {
+/** 写入前已等过同书的延时保存，一般写完即可读回；等过仍不一致（unsettled）时写后再等一轮。 */
+async function write(name, book, isSaved, unsettled) {
   let saved = null;
   const readBack = async worldbook => (saved = await fetchBook(worldbook));
-  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: false });
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsettled });
   return { book: saved, notice };
 }
 
@@ -36,7 +36,7 @@ async function fetchBook(name) {
  */
 export function setEntriesEnabled(name, targets, enabled) {
   return queueBookOperation(name, async () => {
-    const book = await readForEdit(name, fetchBook);
+    const { book, unsettled } = await readForEdit(name, fetchBook);
     const entries = entriesByUid(book);
     const matches = (entry, target) => entry && (entry.comment ?? '') === (target.comment ?? '');
     let changed = false;
@@ -55,7 +55,7 @@ export function setEntriesEnabled(name, targets, enabled) {
         const entry = written.get(String(target.uid));
         return matches(entry, target) && Boolean(entry.disable) === !enabled;
       });
-    });
+    }, unsettled);
   });
 }
 
@@ -96,7 +96,7 @@ export function saveCategoryEntry(name, baseline, text) {
 }
 
 async function writeCategoryEntry(name, baseline, text) {
-  const book = await readForEdit(name, fetchBook);
+  const { book, unsettled } = await readForEdit(name, fetchBook);
   const { entry: current } = readCategories(book);
   let target = current;
   if (!baseline) {
@@ -113,5 +113,5 @@ async function writeCategoryEntry(name, baseline, text) {
   return write(name, book, saved => {
     const written = readCategories(saved).entry;
     return Boolean(written) && sameUid(written.uid, uid) && written.content === text && written.disable === true;
-  });
+  }, unsettled);
 }

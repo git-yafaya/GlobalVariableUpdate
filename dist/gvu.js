@@ -1,4 +1,4 @@
-// GlobalVarUpdate（GVU）0.7.3：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
+// GlobalVarUpdate（GVU）0.7.4：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
 var __defProp = Object.defineProperty;
 var __export = (target2, all) => {
   for (var name in all)
@@ -5342,7 +5342,7 @@ var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied}
 var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
-  const lines = [`GVU ${"0.7.3"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
+  const lines = [`GVU ${"0.7.4"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
   if (isTauriTavern()) lines.splice(1, 0, `运行环境：${tauriHost()}`);
   if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
   else {
@@ -5429,7 +5429,7 @@ function DebugPage() {
   ] });
   return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
     /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
-      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.3" }) }),
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.4" }) }),
       isTauriTavern() && /* @__PURE__ */ a3(Row, { label: "运行环境", children: /* @__PURE__ */ a3("span", { children: tauriHost() }) }),
       /* @__PURE__ */ a3(Row, { label: isTauriTavern() ? "SillyTavern 前端" : "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
       /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
@@ -8340,7 +8340,7 @@ function VersionRow() {
   const check = async () => {
     setState({ phase: "checking" });
     try {
-      const { latest, newer } = await checkForUpdate("0.7.3");
+      const { latest, newer } = await checkForUpdate("0.7.4");
       setState({ phase: newer ? "newer" : "latest", latest });
     } catch (error) {
       logWarn("检查更新失败", error);
@@ -8359,7 +8359,7 @@ function VersionRow() {
     error: "检查失败，请稍后再试"
   }[state2.phase];
   return /* @__PURE__ */ a3(Row, { label: "版本", hint, children: [
-    /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.3" }),
+    /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.4" }),
     /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: state2.phase === "checking", onClick: check, children: state2.phase === "checking" ? "检查中" : "检查更新" })
   ] });
 }

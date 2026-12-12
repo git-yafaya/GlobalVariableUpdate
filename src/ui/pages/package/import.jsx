@@ -19,7 +19,8 @@ import {
   toPlan,
   writePending,
 } from '../../../package-io.js';
-import { guarded } from '../../../runtime.js';
+import { logWarn } from '../../../debug-log.js';
+import { guarded, mountedWorldbooks } from '../../../runtime.js';
 import { Icon } from '../../icons.jsx';
 import { Badge, Banner, Button, Dropdown, Menu, Section, Segmented, Skeleton, Spinner } from '../../kit.jsx';
 import { Page } from '../../panel.jsx';
@@ -30,6 +31,18 @@ const CRUMB = ['GVU 包', '导入'];
 const REWRITES_TEXT = regexStage({});
 const MATCH_HINT_CHARS = 32;
 const STATUS_KINDS = { 已写入: 'ok', 未确认: 'warn', 未写入: 'err' };
+
+/** 已写入但没有在全局开启的世界书：GVU 只读全局世界书，导入后由玩家自己开启。 */
+function notGlobalBooks(plan) {
+  let mounted;
+  try {
+    mounted = new Set(mountedWorldbooks().map(book => book.name));
+  } catch (error) {
+    logWarn('读取全局世界书名单失败', error);
+    return [];
+  }
+  return plan.books.filter(item => item.状态 === '已写入' && !mounted.has(item.名称)).map(item => item.名称);
+}
 
 const shorten = text => (text.length > MATCH_HINT_CHARS ? `${text.slice(0, MATCH_HINT_CHARS - 1)}…` : text);
 const locationSub = location => (!location ? '当前没有' : location.类型 === '全局' ? '所有聊天' : location.目标);
@@ -331,10 +344,12 @@ export function ImportFlow({ file, onPick, onExit, onBusy }) {
     const { plan, pkg, location } = outcome;
     const done = isPlanDone(plan);
     const rows = [...plan.books.map(item => ['book', item]), ...plan.regexes.map(item => ['regex', item])];
-    const warnings = [...plan.notices, plan.regexes.length > 0 && notAllowedNotice(location, true)].filter(Boolean);
+    const offGlobal = notGlobalBooks(plan);
+    const mountNotice = offGlobal.length > 0 && `请在全局世界书中开启${offGlobal.map(name => `“${name}”`).join('、')}`;
+    const warnings = [mountNotice, ...plan.notices, plan.regexes.length > 0 && notAllowedNotice(location, true)].filter(Boolean);
     const footer = done ? (
       <>
-        <span class="foot-info">{plan.books.length > 0 ? '世界书尚未挂载' : ''}</span>
+        <span class="foot-info" />
         <Button kind="primary" onClick={onExit}>
           完成
         </Button>

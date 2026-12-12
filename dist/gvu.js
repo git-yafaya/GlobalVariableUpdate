@@ -6122,6 +6122,16 @@ var CRUMB = ["GVU 包", "导入"];
 var REWRITES_TEXT = regexStage({});
 var MATCH_HINT_CHARS = 32;
 var STATUS_KINDS = { 已写入: "ok", 未确认: "warn", 未写入: "err" };
+function notGlobalBooks(plan) {
+  let mounted;
+  try {
+    mounted = new Set(mountedWorldbooks().map((book) => book.name));
+  } catch (error) {
+    logWarn("读取全局世界书名单失败", error);
+    return [];
+  }
+  return plan.books.filter((item) => item.状态 === "已写入" && !mounted.has(item.名称)).map((item) => item.名称);
+}
 var shorten = (text) => text.length > MATCH_HINT_CHARS ? `${text.slice(0, MATCH_HINT_CHARS - 1)}…` : text;
 var locationSub = (location) => !location ? "当前没有" : location.类型 === "全局" ? "所有聊天" : location.目标;
 function LocationCards({ locations, value, onChange, disabled }) {
@@ -6362,9 +6372,11 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
     const { plan, pkg: pkg2, location } = outcome;
     const done = isPlanDone(plan);
     const rows = [...plan.books.map((item) => ["book", item]), ...plan.regexes.map((item) => ["regex", item])];
-    const warnings = [...plan.notices, plan.regexes.length > 0 && notAllowedNotice(location, true)].filter(Boolean);
+    const offGlobal = notGlobalBooks(plan);
+    const mountNotice = offGlobal.length > 0 && `请在全局世界书中开启${offGlobal.map((name) => `“${name}”`).join("、")}`;
+    const warnings = [mountNotice, ...plan.notices, plan.regexes.length > 0 && notAllowedNotice(location, true)].filter(Boolean);
     const footer2 = done ? /* @__PURE__ */ a3($2, { children: [
-      /* @__PURE__ */ a3("span", { class: "foot-info", children: plan.books.length > 0 ? "世界书尚未挂载" : "" }),
+      /* @__PURE__ */ a3("span", { class: "foot-info" }),
       /* @__PURE__ */ a3(Button, { kind: "primary", onClick: onExit, children: "完成" })
     ] }) : /* @__PURE__ */ a3($2, { children: [
       /* @__PURE__ */ a3("span", { class: "foot-info" }),

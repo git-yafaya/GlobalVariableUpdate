@@ -8,7 +8,7 @@ Lets global worldbooks keep their own floor variables, without interfering with 
 
 [中文](README.md) · [Release notes](NOTICE.md) (Chinese) · [FAQ](docs/常见问题.md) (Chinese) · [Author protocol](docs/作者协议.md) (Chinese) · [Design draft](docs/设计草稿.md) (Chinese)
 
-![version](https://img.shields.io/badge/version-0.7.2_dev-4c6ef5)
+![version](https://img.shields.io/badge/version-0.7.3_dev-4c6ef5)
 ![license](https://img.shields.io/badge/license-MIT-2f9e44)
 ![runs on](https://img.shields.io/badge/runs_on-SillyTavern_%2B_Tavern_Helper-868e96)
 

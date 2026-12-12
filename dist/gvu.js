@@ -1,8 +1,8 @@
-// GlobalVarUpdate（GVU）0.6.0：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
+// GlobalVarUpdate（GVU）0.7.0：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
 var __defProp = Object.defineProperty;
-var __export = (target, all) => {
+var __export = (target2, all) => {
   for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
+    __defProp(target2, name, { get: all[name], enumerable: true });
 };
 
 // src/debug-log.js
@@ -516,6 +516,49 @@ button.sv-opt-name:hover, .sv-opt-x:hover:not(:disabled) { background: var(--lin
 .is-phone .sv-opt-add { flex: 1 1 120px; min-width: 120px; height: var(--tap); border-radius: 10px; }
 `;
 
+// src/ui/pages/worldbook-style.js
+var WORLDBOOK_PAGE_CSS = `
+/* 电脑端：左列世界书，右列分类与条目 */
+.wb.is-desk { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; align-items: start; }
+.wb-content { min-width: 0; }
+.wb-books { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
+.wb-book { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; padding: 7px 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: background var(--t-fast), color var(--t-fast); }
+.wb-book:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.wb-book[aria-current="true"] { background: var(--tint); color: var(--fg); }
+.wb-book-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
+.wb-book-src { color: var(--faint); font-size: var(--fs-cap); }
+.wb-note { margin: 0 2px 12px; color: var(--faint); font-size: var(--fs-sub); }
+.wb-content > .banner { margin-bottom: 12px; }
+
+/* 分类：标题一行放折叠、名称、启用数、操作和总开关 */
+.wb-group { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
+.wb-group + .wb-group { margin-top: 12px; }
+.wb-head { display: flex; align-items: center; gap: 4px; min-height: 46px; padding: 4px var(--row-x) 4px 6px; }
+.wb-head .switch { margin-left: 6px; }
+.wb-toggle { flex: 1; }
+.wb-rows { border-top: 1px solid var(--line); }
+.wb-row { position: relative; display: flex; align-items: center; gap: 6px; min-height: 46px; padding: 6px var(--row-x) 6px 34px; }
+.wb-row + .wb-row::before { content: ""; position: absolute; top: 0; left: 34px; right: 0; border-top: 1px solid var(--line); }
+.wb-row .switch { margin-left: 6px; }
+.wb-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-row.is-off .wb-title { color: var(--muted); }
+.wb-row.is-stale .wb-title { color: var(--faint); text-decoration: line-through; }
+.wb-sub { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wb-sub:empty { display: none; }
+.wb-keys { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: var(--fs-sub); }
+.wb-empty { padding: 12px var(--row-x) 14px 34px; color: var(--faint); font-size: var(--fs-sub); }
+
+/* 手机端：世界书在工具条的下拉里选，条目行加高 */
+.toolbar .wb-pick { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.toolbar .wb-pick .dd-btn { width: 100%; gap: 4px; padding-right: 6px; }
+.toolbar .wb-pick .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.is-phone .wb-head { min-height: 52px; padding-right: 6px; }
+.is-phone .wb-row { min-height: 52px; padding: 4px 6px 4px 20px; gap: 2px; }
+.is-phone .wb-row + .wb-row::before { left: 20px; }
+.is-phone .wb-empty { padding-left: 20px; }
+`;
+
 // src/ui/style.js
 var toVar = (key) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 var THEME_RULES = Object.entries(THEMES).map(([id, theme]) => {
@@ -812,6 +855,7 @@ ${DATA_PAGE_CSS}
 ${PACKAGE_PAGE_CSS}
 ${DEBUG_PAGE_CSS}
 ${SCHEMA_PAGE_CSS}
+${WORLDBOOK_PAGE_CSS}
 
 /* 系统开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {
@@ -1962,8 +2006,8 @@ function parseSchemaPaste(text, currentId, currentInitTexts, check = checkJsonDe
   const checked = check(currentId, structureText2, initTexts);
   return checked.ok ? { ok: true, structureText: structureText2, initTexts, sourceId } : checked;
 }
-function saveAsAction(current2, target, exists) {
-  if (target.worldbook === current2.worldbook && target.id === current2.id) return "save";
+function saveAsAction(current2, target2, exists) {
+  if (target2.worldbook === current2.worldbook && target2.id === current2.id) return "save";
   return exists ? "overwrite" : "create";
 }
 function leafSources(node, path = "", found = /* @__PURE__ */ new Map()) {
@@ -2029,14 +2073,14 @@ function resolvePath(schema, segments) {
   }
   return { node, parentKind, arrayLeaf };
 }
-var isRemovable = (target) => target.parentKind === "dynamic" || target.parentKind === "array";
-function checkWrite(target, op, path, value) {
-  if (target.node.kind === "element") {
+var isRemovable = (target2) => target2.parentKind === "dynamic" || target2.parentKind === "array";
+function checkWrite(target2, op, path, value) {
+  if (target2.node.kind === "element") {
     if (typeof value !== "string") return { error: "数组元素应为字符串" };
-    return { steps: [{ op, path, value }], arrayLeaf: target.arrayLeaf, ignored: [] };
+    return { steps: [{ op, path, value }], arrayLeaf: target2.arrayLeaf, ignored: [] };
   }
   const ignored = [];
-  const normalized = lenientValue(target.node, value, path, ignored);
+  const normalized = lenientValue(target2.node, value, path, ignored);
   if (!normalized.ok) return { error: normalized.error };
   return { steps: [{ op, path, value: normalized.value }], ignored };
 }
@@ -2045,10 +2089,10 @@ function checkOperation(schema, operation, data) {
   if (!SUPPORTED_OPS.has(operation.op)) return { error: `不支持的操作“${operation.op}”` };
   if (typeof operation.path !== "string" || !operation.path.startsWith("/")) return { error: "路径应以 / 开头" };
   const segments = decodePointer(operation.path);
-  const target = resolvePath(schema, segments);
-  if (target.error) return { error: target.error };
+  const target2 = resolvePath(schema, segments);
+  if (target2.error) return { error: target2.error };
   if (operation.op === "remove") {
-    if (!isRemovable(target)) return { error: "固定枝和固定叶不能删除" };
+    if (!isRemovable(target2)) return { error: "固定枝和固定叶不能删除" };
     if (valueAt(data, segments) === void 0) return { error: "要删除的数据不存在" };
     return { steps: [{ op: "remove", path: operation.path }], segments, operation: { op: "remove", path: operation.path } };
   }
@@ -2062,11 +2106,11 @@ function checkOperation(schema, operation, data) {
     if (value2 === void 0) return { error: "from 处没有数据" };
     const parentProblem = missingParent(segments, data);
     if (parentProblem) return { error: parentProblem };
-    const indexProblem = arrayIndexProblem(target, segments, data, sameParent(fromSegments, segments) ? 1 : 0);
+    const indexProblem = arrayIndexProblem(target2, segments, data, sameParent(fromSegments, segments) ? 1 : 0);
     if (indexProblem) return { error: indexProblem };
-    const write2 = checkWrite(target, "add", operation.path, value2);
-    if (write2.error) return write2;
-    return { ...write2, steps: [{ op: "remove", path: operation.from }, ...write2.steps], segments, operation: { op: "move", from: operation.from, path: operation.path } };
+    const write3 = checkWrite(target2, "add", operation.path, value2);
+    if (write3.error) return write3;
+    return { ...write3, steps: [{ op: "remove", path: operation.from }, ...write3.steps], segments, operation: { op: "move", from: operation.from, path: operation.path } };
   }
   if (!Object.hasOwn(operation, "value")) return { error: "缺少 value" };
   let { op, value } = operation;
@@ -2074,7 +2118,7 @@ function checkOperation(schema, operation, data) {
   if (op === "delta") {
     const current2 = valueAt(data, segments);
     const amount = coerceLeaf({ type: "num" }, value);
-    if (target.node.kind !== "leaf" || !["int", "num"].includes(target.node.type)) return { error: "delta 只能用于数值" };
+    if (target2.node.kind !== "leaf" || !["int", "num"].includes(target2.node.type)) return { error: "delta 只能用于数值" };
     if (typeof current2 !== "number") return { error: "要累加的数据不存在" };
     if (typeof amount !== "number") return { error: "delta 的 value 应为数值" };
     [op, value] = ["replace", current2 + amount];
@@ -2083,20 +2127,20 @@ function checkOperation(schema, operation, data) {
   if (op === "add") {
     const parentProblem = missingParent(segments, data);
     if (parentProblem) return { error: parentProblem };
-    const indexProblem = arrayIndexProblem(target, segments, data);
+    const indexProblem = arrayIndexProblem(target2, segments, data);
     if (indexProblem) return { error: indexProblem };
   }
-  const write = checkWrite(target, op, operation.path, value);
-  if (write.error) return write;
-  return { ...write, segments, operation: write.steps[0] };
+  const write2 = checkWrite(target2, op, operation.path, value);
+  if (write2.error) return write2;
+  return { ...write2, segments, operation: write2.steps[0] };
 }
 function missingParent(segments, data) {
   const parent = segments.slice(0, -1);
   if (valueAt(data, parent) !== void 0) return null;
   return `上级 /${parent.map(escapeSegment).join("/")} 不存在`;
 }
-function arrayIndexProblem(target, segments, data, removed = 0) {
-  if (target.parentKind !== "array" || segments.at(-1) === "-") return null;
+function arrayIndexProblem(target2, segments, data, removed = 0) {
+  if (target2.parentKind !== "array" || segments.at(-1) === "-") return null;
   const array = valueAt(data, segments.slice(0, -1));
   return Number(segments.at(-1)) > (array?.length ?? 0) - removed ? "数组下标超出范围" : null;
 }
@@ -2389,8 +2433,8 @@ function replaceBlockPatch(blockText, replacement) {
 }
 function withEditedPatch(text, id, ops, readPatch = JSON.parse) {
   const source = String(text ?? "");
-  const target = lastSettlingBlock(extractBlocks(source, readPatch), id);
-  if (target) return source.slice(0, target.start) + replaceBlockPatch(source.slice(target.start, target.end), patchText(ops)) + source.slice(target.end);
+  const target2 = lastSettlingBlock(extractBlocks(source, readPatch), id);
+  if (target2) return source.slice(0, target2.start) + replaceBlockPatch(source.slice(target2.start, target2.end), patchText(ops)) + source.slice(target2.end);
   if (ops.length === 0) return source;
   const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map((match) => match[1]);
   const body = `${stripStatusPlaceholders(source).trimEnd()}
@@ -2402,8 +2446,8 @@ ${patchText(ops)}
 }
 function editPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
   const blocks = extractBlocks(String(text ?? ""), readPatch);
-  const target = lastSettlingBlock(blocks, decl.id);
-  const base = settleBlocks(decl, parentData, blocks.filter((block) => block !== target)).data;
+  const target2 = lastSettlingBlock(blocks, decl.id);
+  const base = settleBlocks(decl, parentData, blocks.filter((block) => block !== target2)).data;
   const result = applyPatch2(decl.schema, base, diffData(decl.schema, base, desired, origins));
   return { ops: result.applied, data: result.data, rejected: result.rejected, adjusted: !sameData(result.data, desired) };
 }
@@ -2557,6 +2601,24 @@ function activeWorldbookNames({ strict = false } = {}) {
   const chat = currentChatKey() ? getChatWorldbookName("current") : null;
   if (chat) names.push(chat);
   return [...new Set(names)];
+}
+function mountedWorldbooks() {
+  const books = /* @__PURE__ */ new Map();
+  const add = (name, source) => {
+    if (!name) return;
+    if (!books.has(name)) books.set(name, []);
+    if (!books.get(name).includes(source)) books.get(name).push(source);
+  };
+  for (const name of getGlobalWorldbookNames()) add(name, "全局");
+  try {
+    const character = getCharWorldbookNames("current");
+    add(character.primary, "角色");
+    for (const name of character.additional) add(name, "角色");
+  } catch (error) {
+    console.debug("[GVU] 无法读取角色世界书", error);
+  }
+  if (currentChatKey()) add(getChatWorldbookName("current"), "聊天");
+  return Array.from(books, ([name, sources]) => ({ name, sources }));
 }
 var entryInfo = (entry) => ({ uid: entry.uid, comment: entry.name, content: entry.content });
 async function scanWorldbooks({ quiet = false } = {}) {
@@ -2911,8 +2973,8 @@ function processTouched() {
 }
 function settleRound(round, messageId) {
   if (round.target) {
-    const target = tavernContext().chat[messageId];
-    if (round.lost || target !== round.target || (target.swipe_id ?? 0) !== round.swipeId) {
+    const target2 = tavernContext().chat[messageId];
+    if (round.lost || target2 !== round.target || (target2.swipe_id ?? 0) !== round.swipeId) {
       if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选回复有变化，GVU 没有结算这次回复，请核对数据`]);
       ensureFloorConsistent(messageId);
       return;
@@ -3195,7 +3257,7 @@ function prepareManualWrite(id, snapshot) {
   if (snapshot?.chatKey !== currentChatKey()) throw new Error("聊天已切换，请重新打开");
   const decl = state.decls.get(id);
   if (!decl) throw new Error(`${id} 未挂载，不能修改`);
-  const target = withFloorCache(() => {
+  const target2 = withFloorCache(() => {
     const floor = latestAssistantFloor();
     if (floor < 0) throw new Error("收到第一条回复后可修改");
     if (isForeignAt(floor, id)) throw new Error(FOREIGN_MESSAGE);
@@ -3205,8 +3267,8 @@ function prepareManualWrite(id, snapshot) {
     if (!unchanged) throw staleError();
     return { decl, floor, text, message };
   });
-  if (isEditingFloor(target.floor)) throw new Error(`第 ${target.floor} 楼正在编辑，请先完成编辑`);
-  return target;
+  if (isEditingFloor(target2.floor)) throw new Error(`第 ${target2.floor} 楼正在编辑，请先完成编辑`);
+  return target2;
 }
 async function writeEdit({ decl, floor, text, message }, ops) {
   const next = withEditedPatch(text, decl.id, ops, readJsonOrYaml);
@@ -3220,14 +3282,14 @@ async function writeEdit({ decl, floor, text, message }, ops) {
   await tavernContext().saveChat();
 }
 async function saveManualEdit(id, desired, snapshot, origins) {
-  const target = prepareManualWrite(id, snapshot);
-  const { decl, floor, text } = target;
+  const target2 = prepareManualWrite(id, snapshot);
+  const { decl, floor, text } = target2;
   const edit = withFloorCache(() => editPatch(decl, parentBase(decl, floor), text, desired, { origins, readPatch: readJsonOrYaml }));
   if (edit.rejected.length > 0) {
     const { operation, reason } = edit.rejected[0];
     throw new Error(`修改未通过校验：${reason.startsWith("/") ? reason : `${operation?.path}：${reason}`}`);
   }
-  await writeEdit(target, edit.ops);
+  await writeEdit(target2, edit.ops);
   return { floor, data: edit.data, adjusted: edit.adjusted };
 }
 function ensureStyle() {
@@ -5092,7 +5154,7 @@ var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied}
 var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
-  const lines = [`GVU ${"0.6.0"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
+  const lines = [`GVU ${"0.7.0"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
   if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
   else {
     lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
@@ -5178,7 +5240,7 @@ function DebugPage() {
   ] });
   return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
     /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
-      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.6.0" }) }),
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.0" }) }),
       /* @__PURE__ */ a3(Row, { label: "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
       /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
     ] }) }),
@@ -5505,11 +5567,11 @@ function planBooks(pkg, names) {
     return { 原名: book.名称, 内容: book.内容, 配对: book.正则, existing: current2, rename, choice: current2 && !rename ? "overwrite" : "rename" };
   });
 }
-function planRegexes(pkg, target) {
-  const taken = /* @__PURE__ */ new Set([...target.map((script) => nameKey(script.scriptName ?? "")), ...pkg.正则.map((regex) => nameKey(regex.scriptName))]);
+function planRegexes(pkg, target2) {
+  const taken = /* @__PURE__ */ new Set([...target2.map((script) => nameKey(script.scriptName ?? "")), ...pkg.正则.map((regex) => nameKey(regex.scriptName))]);
   return pkg.正则.map((regex) => {
-    const matches = target.flatMap(
-      (script, index) => script.scriptName === regex.scriptName ? [{ script, position: index + 1, uniqueId: typeof script.id === "string" && script.id !== "" && target.filter((other) => other.id === script.id).length === 1 }] : []
+    const matches = target2.flatMap(
+      (script, index) => script.scriptName === regex.scriptName ? [{ script, position: index + 1, uniqueId: typeof script.id === "string" && script.id !== "" && target2.filter((other) => other.id === script.id).length === 1 }] : []
     );
     const rename = matches.length > 0 ? claimFreeName(regex.scriptName, taken) : null;
     return { 原名: regex.scriptName, regex, matches, rename, choice: matches.length > 0 && !rename ? "overwrite" : "rename", matchIndex: 0 };
@@ -5566,6 +5628,10 @@ async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
     if (!selected?.value || selected.text !== name) return;
   }
   st().reloadWorldInfoEditor?.(name);
+}
+async function hasUnsavedEdits(name, server) {
+  const { worldInfoCache } = await worldInfoModule();
+  return Boolean(worldInfoCache?.has(name)) && !sameJson(worldInfoCache.get(name), server);
 }
 function worldInfoModule() {
   const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
@@ -6166,7 +6232,7 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
     item.matchIndex = index;
     rerender();
   };
-  const write = guarded("导入", async () => {
+  const write2 = guarded("导入", async () => {
     if (busy || switching !== null) return;
     seq.current += 1;
     const current2 = preview;
@@ -6241,7 +6307,7 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
   const counts = [preview.books.length > 0 && `${preview.books.length} 本世界书`, preview.regexes.length > 0 && `${preview.regexes.length} 条正则`].filter(Boolean).join(" · ");
   const footer = /* @__PURE__ */ a3($2, { children: [
     /* @__PURE__ */ a3("span", { class: "foot-info", children: counts }),
-    /* @__PURE__ */ a3(Button, { kind: "primary", icon: busy ? void 0 : "in", onClick: write, disabled: busy || switching !== null || unavailable, children: busy ? /* @__PURE__ */ a3(Busy, { progress }) : "导入" })
+    /* @__PURE__ */ a3(Button, { kind: "primary", icon: busy ? void 0 : "in", onClick: write2, disabled: busy || switching !== null || unavailable, children: busy ? /* @__PURE__ */ a3(Busy, { progress }) : "导入" })
   ] });
   return /* @__PURE__ */ a3(Page, { crumb: CRUMB, onBack: onExit, backDisabled: busy, footer, children: /* @__PURE__ */ a3(Step, { step: "review", children: [
     /* @__PURE__ */ a3(PackageHead, { pkg, children: repick }),
@@ -6632,7 +6698,7 @@ async function readSchemaBook(worldbook) {
     error: structure.length === 0 ? `ID ${id} 缺少结构条目` : structure.length > 1 ? `ID ${id} 有多条结构条目` : null
   }));
 }
-async function writeAndConfirm(worldbook, book, isSaved) {
+async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
   let postError = null;
   try {
     await postJson("/api/worldinfo/edit", { name: worldbook, data: book });
@@ -6640,10 +6706,10 @@ async function writeAndConfirm(worldbook, book, isSaved) {
     logWarn("写入世界书的请求失败", error);
     postError = error;
   }
-  await sleep(PENDING_SAVE_WAIT_MS);
+  if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   let saved;
   try {
-    saved = await readExisting(worldbook);
+    saved = await readBack(worldbook);
     if (!saved) throw new Error("世界书未出现在世界书列表中");
   } catch (error) {
     await refreshWorldbookCache(worldbook, null).catch((refreshError) => logWarn("清除世界书缓存失败", refreshError));
@@ -6719,16 +6785,16 @@ async function createInitEntry({ worldbook, id, structureUid }, content) {
     return found?.comment === entry.comment && found?.content === content;
   });
 }
-async function saveEntriesAs(current2, target, { structureText: structureText2, initTexts, edits, imported }, check, confirmOverwrite) {
-  const { worldbook, id } = target;
+async function saveEntriesAs(current2, target2, { structureText: structureText2, initTexts, edits, imported }, check, confirmOverwrite) {
+  const { worldbook, id } = target2;
   const idError = checkId(id);
   if (idError) throw new Error(idError);
-  if (saveAsAction(current2, target, false) === "save") {
+  if (saveAsAction(current2, target2, false) === "save") {
     return edits.length || imported ? saveEntries(current2, edits, check, imported) : { notice: null };
   }
   let book = await readForEdit(worldbook);
   let declaration = declarationOf(book, id);
-  const action = saveAsAction(current2, target, declaration.structure.length + declaration.init.length > 0);
+  const action = saveAsAction(current2, target2, declaration.structure.length + declaration.init.length > 0);
   if (action === "overwrite" && !await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) })) return null;
   let sourceStructure;
   if (!declaration.structure.length && current2.worldbook !== worldbook) {
@@ -7651,7 +7717,7 @@ function SchemaPage() {
     record2?.(error.message);
     notifier?.error(error.message, "GVU");
   };
-  const target = () => ({ worldbook: item.worldbook, id: item.id, structureUid: item.structure.uid });
+  const target2 = () => ({ worldbook: item.worldbook, id: item.id, structureUid: item.structure.uid });
   const confirmStructureChange = async () => {
     if (!edits.some((edit) => edit.kind === "structure")) return true;
     const saved = parseStructureText(item.structure.content);
@@ -7665,7 +7731,7 @@ function SchemaPage() {
     });
   };
   const save = async (destination, fromDialog = false) => {
-    const current2 = target();
+    const current2 = target2();
     const same = saveAsAction(current2, destination, false) === "save";
     if (fromDialog && same && stale) throw new Error(stale);
     if (busy || fieldProblem || same && (blockedSave || stale || !await confirmStructureChange())) return false;
@@ -7711,7 +7777,7 @@ function SchemaPage() {
     const saved = checkDeclaration(item.id, item.structure.content, []);
     setBusy(true);
     try {
-      const { notice: notice2 } = await createInitEntry(target(), saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : "{}");
+      const { notice: notice2 } = await createInitEntry(target2(), saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : "{}");
       notifier?.success(`已保存到世界书“${item.worldbook}”`, "GVU");
       if (notice2) notifier?.warning(notice2, "GVU");
       await refresh();
@@ -7797,7 +7863,7 @@ function SchemaPage() {
         layout === "desk" && picker,
         viewSwitch,
         sourceSwitch,
-        /* @__PURE__ */ a3(Button, { kind: "primary", disabled: busy || Boolean(blockedSave) || Boolean(stale) || !dirty, onClick: () => save(target()), children: [
+        /* @__PURE__ */ a3(Button, { kind: "primary", disabled: busy || Boolean(blockedSave) || Boolean(stale) || !dirty, onClick: () => save(target2()), children: [
           busy && /* @__PURE__ */ a3(Spinner, { label: "正在保存" }),
           "保存"
         ] }),
@@ -7930,8 +7996,519 @@ function SettingsPage() {
     /* @__PURE__ */ a3(Section, { title: "整理回复排版", children: /* @__PURE__ */ a3(TidyRules, {}) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "作者工具", children: /* @__PURE__ */ a3(AuthorTools, {}) }),
-    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.6.0" }) }) }) })
+    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.0" }) }) }) })
   ] });
+}
+
+// src/categories.js
+var CATEGORY_FORMAT = 1;
+var CATEGORY_COMMENT = "[GVU分类] 条目分类";
+var CATEGORY_TAG = /\[GVU分类\]/i;
+var NAME_MAX = 40;
+var isCategoryComment = (comment) => CATEGORY_TAG.test(String(comment ?? ""));
+var isMetaEntry = (entry) => isCategoryComment(entry?.comment) || matchEntryComment(entry?.comment) !== null;
+var sameUid = (a4, b) => String(a4) === String(b);
+function orderedEntries(book) {
+  const order = (entry) => entry.displayIndex ?? Infinity;
+  return Object.values(book?.entries ?? {}).sort((a4, b) => order(a4) - order(b) || Number(a4.uid) - Number(b.uid));
+}
+var contentEntries = (book) => orderedEntries(book).filter((entry) => !isMetaEntry(entry));
+function checkCategoryName(name, draft, exceptIndex = -1) {
+  const trimmed = String(name ?? "").trim();
+  if (!trimmed) return "分类名称不能为空";
+  if (trimmed.length > NAME_MAX) return `分类名称不能超过 ${NAME_MAX} 个字`;
+  if (trimmed === "未分类") return "“未分类”是保留名，请换一个名称";
+  if (draft.some((category, index) => index !== exceptIndex && category.名称 === trimmed)) return `已有名为“${trimmed}”的分类`;
+  return null;
+}
+function parseCategoryText(text) {
+  if (String(text ?? "").trim() === "") return { ok: true, categories: [] };
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, error: `不是有效的 JSON：${error.message}` };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "正文须为 JSON 对象" };
+  if (value.gvu分类 !== CATEGORY_FORMAT) return { ok: false, error: `缺少 "gvu分类": ${CATEGORY_FORMAT}，或版本不受支持` };
+  const list = value.分类 ?? [];
+  if (!Array.isArray(list)) return { ok: false, error: "“分类”须为数组" };
+  const categories = [];
+  for (const [index, category] of list.entries()) {
+    if (!category || typeof category !== "object" || Array.isArray(category)) return { ok: false, error: `第 ${index + 1} 个分类须为对象` };
+    const name = typeof category.名称 === "string" ? category.名称.trim() : "";
+    const problem = checkCategoryName(name, categories);
+    if (problem) return { ok: false, error: `第 ${index + 1} 个分类：${problem}` };
+    const refs = category.条目 ?? [];
+    if (!Array.isArray(refs)) return { ok: false, error: `分类“${name}”的“条目”须为数组` };
+    const items = [];
+    for (const ref of refs) {
+      const uid = typeof ref?.uid === "string" && /^\d+$/.test(ref.uid) ? Number(ref.uid) : ref?.uid;
+      const title = typeof ref?.标题 === "string" ? ref.标题 : "";
+      if (!Number.isInteger(uid) && title === "") return { ok: false, error: `分类“${name}”中有条目既没有 uid 也没有标题` };
+      items.push({ uid: Number.isInteger(uid) ? uid : null, 标题: title });
+    }
+    categories.push({ 名称: name, 条目: items });
+  }
+  return { ok: true, categories };
+}
+function readCategories(book) {
+  const [entry = null, ...rest] = orderedEntries(book).filter((item) => isCategoryComment(item.comment));
+  const parsed = entry ? parseCategoryText(entry.content) : { ok: true, categories: [] };
+  return { entry, duplicates: rest.length, categories: parsed.ok ? parsed.categories : [], error: parsed.ok ? null : parsed.error };
+}
+function resolveCategories(entries2, categories) {
+  const claimed = /* @__PURE__ */ new Set();
+  const groups = categories.map((category) => ({ 名称: category.名称, items: category.条目.map((ref) => ({ ref, entry: null })) }));
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (item.ref.uid === null) continue;
+      const entry = entries2.find((candidate) => sameUid(candidate.uid, item.ref.uid));
+      if (entry && !claimed.has(entry)) {
+        item.entry = entry;
+        claimed.add(entry);
+      }
+    }
+  }
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (item.entry || item.ref.标题 === "") continue;
+      const entry = entries2.find((candidate) => !claimed.has(candidate) && candidate.comment === item.ref.标题);
+      if (entry) {
+        item.entry = entry;
+        claimed.add(entry);
+      }
+    }
+  }
+  return { groups, uncategorized: entries2.filter((entry) => !claimed.has(entry)) };
+}
+function categoryText(entries2, categories) {
+  const { groups } = resolveCategories(entries2, categories);
+  const value = {
+    gvu分类: CATEGORY_FORMAT,
+    分类: groups.map((group) => ({
+      名称: group.名称,
+      条目: group.items.map(({ ref, entry }) => entry ? { uid: entry.uid, 标题: entry.comment ?? "" } : { ...ref.uid === null ? {} : { uid: ref.uid }, 标题: ref.标题 })
+    }))
+  };
+  return JSON.stringify(value, null, 2);
+}
+function groupState(entries2) {
+  const enabled = entries2.filter((entry) => !entry.disable).length;
+  return { enabled, total: entries2.length, on: entries2.length > 0 && enabled === entries2.length };
+}
+function addCategory(draft, name) {
+  return [...draft, { 名称: String(name).trim(), 条目: [] }];
+}
+function renameCategory(draft, index, name) {
+  return draft.map((category, i3) => i3 === index ? { ...category, 名称: String(name).trim() } : category);
+}
+function removeCategory(draft, index) {
+  return draft.filter((_3, i3) => i3 !== index);
+}
+function moveEntry(draft, entries2, entry, target2) {
+  const { groups } = resolveCategories(entries2, draft);
+  const next = groups.map((group) => ({ 名称: group.名称, 条目: group.items.filter((item) => item.entry !== entry).map((item) => item.ref) }));
+  if (target2 !== null) next[target2].条目.push({ uid: entry.uid, 标题: entry.comment ?? "" });
+  return next;
+}
+function removeRef(draft, index, ref) {
+  return draft.map((category, i3) => i3 === index ? { ...category, 条目: category.条目.filter((item) => item !== ref) } : category);
+}
+var sameCategories = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
+
+// src/worldbook-io.js
+var staleError3 = (message) => Object.assign(new Error(message), { stale: true });
+var sameUid2 = (a4, b) => String(a4) === String(b);
+var entryByUid2 = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => sameUid2(entry.uid, uid)) ?? null;
+async function write(name, book, isSaved, unsaved) {
+  let saved = null;
+  const readBack = async (worldbook) => saved = await readWorldbook(worldbook);
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsaved });
+  return { book: saved, notice };
+}
+async function readWorldbook(name) {
+  const book = await readBook(name);
+  if (!book || typeof book.entries !== "object" || book.entries === null) throw new Error(`读取世界书“${name}”失败`);
+  return book;
+}
+async function setEntriesEnabled(name, targets, enabled) {
+  const book = await readWorldbook(name);
+  const entries2 = targets.map((target2) => {
+    const entry = entryByUid2(book, target2.uid);
+    if (!entry || (entry.comment ?? "") !== (target2.comment ?? "")) throw staleError3("条目已在别处删除或改了标题，请重新读取");
+    return entry;
+  });
+  const changing = entries2.filter((entry) => Boolean(entry.disable) === enabled);
+  if (changing.length === 0) return { book, notice: null };
+  const unsaved = await hasUnsavedEdits(name, book);
+  for (const entry of changing) entry.disable = !enabled;
+  const uids = changing.map((entry) => entry.uid);
+  return write(name, book, (saved) => uids.every((uid) => Boolean(entryByUid2(saved, uid)?.disable) === !enabled), unsaved);
+}
+function appendCategoryEntry(book, template, content) {
+  let nextUid = 0;
+  let nextIndex = 0;
+  for (const [key, entry2] of Object.entries(book.entries)) {
+    const uid = Math.max(Number(key) || 0, Number(entry2.uid) || 0);
+    nextUid = Math.max(nextUid, uid + 1);
+    nextIndex = Math.max(nextIndex, Number(entry2.displayIndex ?? uid) + 1);
+  }
+  const entry = {
+    ...structuredClone(template),
+    uid: nextUid,
+    displayIndex: nextIndex,
+    comment: CATEGORY_COMMENT,
+    content,
+    disable: true,
+    constant: false,
+    key: [],
+    keysecondary: []
+  };
+  book.entries[entry.uid] = entry;
+  return entry;
+}
+async function saveCategoryEntry(name, baseline, text) {
+  const book = await readWorldbook(name);
+  const unsaved = await hasUnsavedEdits(name, book);
+  const { entry: current2 } = readCategories(book);
+  let target2 = current2;
+  if (!baseline) {
+    if (current2) throw staleError3("分类已在别处新建，请重新读取");
+    const template = Object.values(book.entries)[0];
+    if (!template) throw staleError3(`世界书“${name}”中已没有条目，请重新读取`);
+    target2 = appendCategoryEntry(book, template, text);
+  } else {
+    if (!current2 || !sameUid2(current2.uid, baseline.uid) || (current2.content ?? "") !== baseline.content) throw staleError3("分类已在别处修改，请重新读取");
+    current2.content = text;
+    current2.disable = true;
+  }
+  const uid = target2.uid;
+  return write(name, book, (saved) => {
+    const written = readCategories(saved).entry;
+    return Boolean(written) && sameUid2(written.uid, uid) && written.content === text;
+  }, unsaved);
+}
+
+// src/ui/pages/worldbook.jsx
+var UNCATEGORIZED = "未分类";
+var NOTE = "开关直接改动世界书本身，使用这本书的所有聊天都会生效。";
+var titleOf = (entry) => entry.comment?.trim() ? entry.comment : `未命名条目 #${entry.uid}`;
+var keysOf = (entry) => Array.isArray(entry.key) ? entry.key.filter(Boolean).join("、") : "";
+var target = (entry) => ({ uid: entry.uid, comment: entry.comment ?? "" });
+var withDisable = (book, disableByUid) => ({
+  ...book,
+  entries: Object.fromEntries(
+    Object.entries(book.entries).map(([key, entry]) => {
+      const uid = String(entry.uid);
+      return [key, disableByUid.has(uid) ? { ...entry, disable: disableByUid.get(uid) } : entry];
+    })
+  )
+});
+function listBooks() {
+  try {
+    return { list: mountedWorldbooks(), error: null };
+  } catch (error) {
+    logWarn("读取生效的世界书失败", error);
+    return { list: [], error: error.message };
+  }
+}
+function baseOf(book) {
+  const read = readCategories(book);
+  return { ...read, entry: read.entry && { uid: read.entry.uid, content: read.entry.content ?? "" } };
+}
+function WorldbookPage() {
+  const { layout, confirm, ask, setLeaveGuard } = usePanel();
+  const [books, setBooks] = d2(listBooks);
+  const [selected, setSelected] = d2(books.list[0]?.name ?? null);
+  const [load, setLoad] = d2({ status: "loading" });
+  const [base, setBase] = d2(null);
+  const [draft, setDraft] = d2(null);
+  const [collapsed, setCollapsed] = d2(() => /* @__PURE__ */ new Set());
+  const [busy, setBusy] = d2(false);
+  const writes = T2(Promise.resolve());
+  const pendingWrites = T2(0);
+  const [stale, setStale] = d2(null);
+  const [saveError, setSaveError] = d2(null);
+  const book = load.status === "ready" ? load.book : null;
+  const entries2 = w2(() => book ? contentEntries(book) : [], [book]);
+  const categories = draft ?? base?.categories ?? [];
+  const { groups, uncategorized } = w2(() => resolveCategories(entries2, categories), [entries2, categories]);
+  const dirty = Boolean(draft && base && !sameCategories(draft, base.categories));
+  const dirtyRef = T2(dirty);
+  dirtyRef.current = dirty;
+  const readSeq = T2(0);
+  const read = async (name) => {
+    if (!name) return;
+    const seq = ++readSeq.current;
+    setLoad({ status: "loading" });
+    try {
+      await writes.current;
+      const loaded = await readWorldbook(name);
+      if (seq !== readSeq.current) return;
+      setLoad({ status: "ready", book: loaded });
+      setBase(baseOf(loaded));
+      setDraft(null);
+      setStale(null);
+      setSaveError(null);
+    } catch (error) {
+      if (seq !== readSeq.current) return;
+      logWarn("读取世界书失败", error);
+      setLoad({ status: "error", message: error.message });
+    }
+  };
+  A2(() => {
+    read(selected);
+  }, [selected]);
+  const askDiscard = () => confirm({ title: "放弃未保存的分类修改？", confirmLabel: "放弃", cancelLabel: "继续编辑", danger: true });
+  const mayDiscard = async () => !dirtyRef.current || askDiscard();
+  A2(() => setLeaveGuard(dirty ? askDiscard : null), [dirty]);
+  const select = async (name) => {
+    if (name === selected || !await mayDiscard()) return;
+    setDraft(null);
+    setSelected(name);
+  };
+  const refresh = async () => {
+    if (!await mayDiscard()) return;
+    const next = listBooks();
+    setBooks(next);
+    const keep = next.list.some((item) => item.name === selected) ? selected : next.list[0]?.name ?? null;
+    setDraft(null);
+    if (keep === selected) await read(selected);
+    else setSelected(keep);
+  };
+  const fail = (error, label, record2) => {
+    if (error.stale) {
+      notifier?.warning(error.message, "GVU");
+      setStale(error.message);
+      return;
+    }
+    logWarn(label, error);
+    record2?.(error.message);
+    notifier?.error(error.message, "GVU");
+  };
+  const showDisable = (disableByUid) => setLoad((current2) => current2.status === "ready" ? { ...current2, book: withDisable(current2.book, disableByUid) } : current2);
+  const toggle = (list, enabled) => {
+    if (busy || list.length === 0) return;
+    const name = selected;
+    const seq = readSeq.current;
+    const targets = list.map(target);
+    const before = new Map(list.map((entry) => [String(entry.uid), Boolean(entry.disable)]));
+    showDisable(new Map(targets.map((item) => [String(item.uid), !enabled])));
+    pendingWrites.current += 1;
+    writes.current = writes.current.then(async () => {
+      const shown = () => seq === readSeq.current;
+      try {
+        const result = await setEntriesEnabled(name, targets, enabled);
+        if (pendingWrites.current === 1 && shown()) setLoad({ status: "ready", book: result.book });
+        if (result.notice) notifier?.warning(result.notice, "GVU");
+      } catch (error) {
+        if (shown()) showDisable(before);
+        fail(error, "开关世界书条目失败");
+      } finally {
+        pendingWrites.current -= 1;
+      }
+    });
+  };
+  const edit = (next) => {
+    setDraft(next);
+    setSaveError(null);
+  };
+  const askName = async (title, value, exceptIndex) => {
+    let name = value;
+    for (; ; ) {
+      name = await ask({ title, value: name, label: "分类名称", confirmLabel: "确定" });
+      if (name === null) return null;
+      const problem = checkCategoryName(name, categories, exceptIndex);
+      if (!problem) return name.trim();
+      notifier?.warning(problem, "GVU");
+    }
+  };
+  const create = async () => {
+    const name = await askName("新建分类", "", -1);
+    if (name) edit(addCategory(categories, name));
+  };
+  const rename = async (index) => {
+    const name = await askName("重命名分类", categories[index].名称, index);
+    if (name && name !== categories[index].名称) edit(renameCategory(categories, index, name));
+  };
+  const remove = async (index) => {
+    const count = groups[index].items.filter((item) => item.entry).length;
+    const ok = await confirm({
+      title: `删除分类“${categories[index].名称}”？`,
+      body: count ? `其中的 ${count} 个条目回到“未分类”，条目本身和开关状态不变。` : "条目本身不受影响。",
+      confirmLabel: "删除",
+      danger: true
+    });
+    if (ok) edit(removeCategory(categories, index));
+  };
+  const move = (entry, to) => edit(moveEntry(categories, entries2, entry, to));
+  const save = async () => {
+    if (busy || !dirty || stale) return;
+    if (base.error && !await confirm({ title: "覆盖有误的分类条目？", body: `现有内容无法读取（${base.error}），保存后由当前分类取代。`, confirmLabel: "覆盖", danger: true })) return;
+    setBusy(true);
+    setSaveError(null);
+    try {
+      await writes.current;
+      const result = await saveCategoryEntry(selected, base.entry, categoryText(entries2, draft));
+      setLoad({ status: "ready", book: result.book });
+      setBase(baseOf(result.book));
+      setDraft(null);
+      notifier?.success(`已保存到世界书“${selected}”`, "GVU");
+      if (result.notice) notifier?.warning(result.notice, "GVU");
+    } catch (error) {
+      fail(error, "保存条目分类失败", setSaveError);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const flip = (name) => setCollapsed((current2) => {
+    const next = new Set(current2);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    return next;
+  });
+  const crumb = layout === "desk" && selected ? ["世界书", selected] : ["世界书"];
+  if (books.list.length === 0) {
+    return /* @__PURE__ */ a3(Page, { crumb: ["世界书"], children: [
+      books.error && /* @__PURE__ */ a3(Banner, { kind: "err", children: books.error }),
+      /* @__PURE__ */ a3(Empty, { icon: "book", title: "当前没有生效的世界书", children: /* @__PURE__ */ a3(Button, { onClick: refresh, children: "重新读取" }) })
+    ] });
+  }
+  const picker = layout === "phone" && /* @__PURE__ */ a3(
+    Dropdown,
+    {
+      class: "wb-pick",
+      label: "世界书",
+      value: selected,
+      disabled: busy,
+      options: books.list.map((item) => ({ value: item.name, label: item.name, hint: item.sources.join("、") })),
+      onChange: select
+    }
+  );
+  const actions = /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(IconButton, { icon: "refresh", label: "重新读取", disabled: busy, onClick: refresh }),
+    /* @__PURE__ */ a3(Button, { icon: "plus", disabled: busy || load.status !== "ready" || entries2.length === 0, onClick: create, children: layout === "desk" ? "新建分类" : "分类" })
+  ] });
+  const notice = stale ?? saveError;
+  const footer = (dirty || stale) && /* @__PURE__ */ a3("div", { class: "data-pending", children: [
+    /* @__PURE__ */ a3("div", { class: "data-pending-row", children: [
+      layout === "desk" && /* @__PURE__ */ a3("span", { class: cx("foot-info", notice && "is-err"), role: "status", title: notice ?? void 0, children: notice ?? "分类有未保存的修改" }),
+      stale ? /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: async () => await mayDiscard() && read(selected), children: "重新读取" }) : /* @__PURE__ */ a3(Button, { kind: "ghost", disabled: busy, onClick: () => edit(null), children: "放弃" }),
+      /* @__PURE__ */ a3(Button, { kind: "primary", disabled: busy || !dirty || Boolean(stale), onClick: save, children: [
+        busy && /* @__PURE__ */ a3(Spinner, { label: "正在保存" }),
+        "保存"
+      ] })
+    ] }),
+    layout === "phone" && notice && /* @__PURE__ */ a3("div", { class: "field-error", role: "alert", children: notice })
+  ] });
+  let content;
+  if (load.status === "loading") content = /* @__PURE__ */ a3(Skeleton, { rows: 6 });
+  else if (load.status === "error") {
+    content = /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: () => read(selected), children: "重试" }) });
+  } else if (entries2.length === 0) content = /* @__PURE__ */ a3(Empty, { icon: "book", title: "这本世界书中没有可开关的条目" });
+  else {
+    const moveItems = (entry, from) => [
+      ...categories.map((category, index) => ({ label: `移到“${category.名称}”`, icon: "layers", disabled: index === from, onSelect: () => move(entry, index) })),
+      ...categories.length ? ["-"] : [],
+      { label: categories.length ? "移出分类" : "先新建分类，再移入", disabled: from === null, onSelect: () => move(entry, null) }
+    ];
+    const row = (entry, from) => /* @__PURE__ */ a3("div", { class: cx("wb-row", entry.disable && "is-off"), children: [
+      /* @__PURE__ */ a3("div", { class: "wb-main", children: [
+        /* @__PURE__ */ a3("span", { class: "wb-title", title: titleOf(entry), children: titleOf(entry) }),
+        /* @__PURE__ */ a3("span", { class: "wb-sub", children: [
+          entry.constant && /* @__PURE__ */ a3(Badge, { children: "常驻" }),
+          keysOf(entry) && /* @__PURE__ */ a3("span", { class: "wb-keys", title: keysOf(entry), children: keysOf(entry) })
+        ] })
+      ] }),
+      /* @__PURE__ */ a3(Menu, { label: `移动“${titleOf(entry)}”`, title: "移到分类", items: moveItems(entry, from) }),
+      /* @__PURE__ */ a3(Switch, { label: `启用“${titleOf(entry)}”`, checked: !entry.disable, disabled: busy, onChange: (on) => toggle([entry], on) })
+    ] }, `e${entry.uid}`);
+    const staleRow = (ref, index) => /* @__PURE__ */ a3("div", { class: "wb-row is-stale", children: [
+      /* @__PURE__ */ a3("div", { class: "wb-main", children: [
+        /* @__PURE__ */ a3("span", { class: "wb-title", title: ref.标题 || `#${ref.uid}`, children: ref.标题 || `条目 #${ref.uid}` }),
+        /* @__PURE__ */ a3("span", { class: "wb-sub", children: /* @__PURE__ */ a3(Badge, { kind: "warn", children: "已失效" }) })
+      ] }),
+      /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: busy, onClick: () => edit(removeRef(categories, index, ref)), children: "移除" })
+    ] }, `s${index}:${ref.uid}:${ref.标题}`);
+    const group = ({ key, name, list, children, menu }) => {
+      const state2 = groupState(list);
+      const open2 = !collapsed.has(key);
+      return /* @__PURE__ */ a3("section", { class: "wb-group", children: [
+        /* @__PURE__ */ a3("div", { class: "wb-head", children: [
+          /* @__PURE__ */ a3("button", { type: "button", class: "dv-toggle wb-toggle", "aria-expanded": String(open2), onClick: () => flip(key), children: [
+            /* @__PURE__ */ a3(Icon, { name: "chev", size: 15, class: "dv-chev" }),
+            /* @__PURE__ */ a3("span", { class: "dv-label", children: name }),
+            /* @__PURE__ */ a3("span", { class: "dv-count", children: [
+              state2.enabled,
+              "/",
+              state2.total
+            ] })
+          ] }),
+          menu,
+          /* @__PURE__ */ a3(Switch, { label: `启用“${name}”中的全部条目`, checked: state2.on, disabled: busy || list.length === 0, onChange: (on) => toggle(list, on) })
+        ] }),
+        open2 && /* @__PURE__ */ a3("div", { class: "wb-rows", children })
+      ] }, key);
+    };
+    content = /* @__PURE__ */ a3($2, { children: [
+      groups.map((item, index) => {
+        const list = item.items.filter((ref) => ref.entry).map((ref) => ref.entry);
+        return group({
+          key: `c:${item.名称}`,
+          name: item.名称,
+          list,
+          menu: /* @__PURE__ */ a3(
+            Menu,
+            {
+              label: `分类“${item.名称}”的操作`,
+              title: item.名称,
+              items: [
+                { label: "重命名", icon: "edit", disabled: busy, onSelect: () => rename(index) },
+                { label: "删除分类", icon: "trash", danger: true, disabled: busy, onSelect: () => remove(index) }
+              ]
+            }
+          ),
+          children: item.items.length ? item.items.map((ref) => ref.entry ? row(ref.entry, index) : staleRow(ref.ref, index)) : /* @__PURE__ */ a3("div", { class: "wb-empty", children: "还没有条目，可在条目的 ⋯ 中移入" })
+        });
+      }),
+      (uncategorized.length > 0 || groups.length === 0) && group({ key: "u", name: UNCATEGORIZED, list: uncategorized, children: uncategorized.map((entry) => row(entry, null)) })
+    ] });
+  }
+  const bookList = layout === "desk" && /* @__PURE__ */ a3("nav", { class: "wb-books", "aria-label": "世界书", children: books.list.map((item) => /* @__PURE__ */ a3(
+    "button",
+    {
+      type: "button",
+      class: "wb-book",
+      "aria-current": item.name === selected ? "true" : void 0,
+      disabled: busy,
+      onClick: () => select(item.name),
+      title: item.name,
+      children: [
+        /* @__PURE__ */ a3("span", { class: "wb-book-name", children: item.name }),
+        /* @__PURE__ */ a3("span", { class: "wb-book-src", children: item.sources.join("、") })
+      ]
+    },
+    item.name
+  )) });
+  return /* @__PURE__ */ a3(Page, { crumb, lead: picker, actions, footer, children: /* @__PURE__ */ a3("div", { class: cx("wb", layout === "desk" && "is-desk"), children: [
+    bookList,
+    /* @__PURE__ */ a3("div", { class: "wb-content", children: [
+      /* @__PURE__ */ a3("p", { class: "wb-note", children: NOTE }),
+      books.error && /* @__PURE__ */ a3(Banner, { kind: "err", children: books.error }),
+      base?.error && /* @__PURE__ */ a3(Banner, { kind: "warn", children: [
+        "分类条目无法读取：",
+        base.error,
+        "。条目暂列在“未分类”，保存分类时会覆盖它。"
+      ] }),
+      base?.duplicates > 0 && /* @__PURE__ */ a3(Banner, { kind: "info", children: [
+        "书中有 ",
+        base.duplicates + 1,
+        " 条分类条目，只用排在最前的一条。"
+      ] }),
+      content
+    ] })
+  ] }) });
 }
 
 // src/ui/panel.jsx
@@ -7941,6 +8518,7 @@ var PHONE_QUERY = "(max-width: 720px)";
 var PAGES = [
   { id: "data", label: "变量", icon: "db", Component: DataPage },
   { id: "package", label: "GVU 包", icon: "box", Component: PackagePage },
+  { id: "worldbook", label: "世界书", icon: "book", Component: WorldbookPage },
   // 设置里打开后才显示
   // meta 标在侧栏项右侧：结构页供世界书作者使用，玩家不必打开
   { id: "schema", label: "结构", icon: "braces", meta: "作者用", Component: SchemaPage },
@@ -8144,14 +8722,14 @@ function Panel({ initial, root, layers, onClosed, expose }) {
   };
   const mayLeave = async () => leaveGuard.current ? leaveGuard.current() : true;
   const navigate = async (page, params = {}) => {
-    const target = pageOf(pages, page).id;
-    const changing = target !== routeRef.current.page;
+    const target2 = pageOf(pages, page).id;
+    const changing = target2 !== routeRef.current.page;
     if (changing && !await mayLeave()) return;
     if (changing) {
       leaveGuard.current = null;
-      writePref(PREF_PAGE, target);
+      writePref(PREF_PAGE, target2);
     }
-    setRoute({ page: target, params });
+    setRoute({ page: target2, params });
   };
   const close = async () => {
     if (closing.current || !await mayLeave()) return;

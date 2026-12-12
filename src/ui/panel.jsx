@@ -12,6 +12,7 @@ import { DebugPage } from './pages/debug.jsx';
 import { PackagePage } from './pages/package.jsx';
 import { SchemaPage } from './pages/schema.jsx';
 import { SettingsPage } from './pages/settings.jsx';
+import { WorldbookPage } from './pages/worldbook.jsx';
 import { PREF_DEBUG, PREF_PAGE, PREF_SCHEMA, PREF_THEME, readPref, resolveTheme, writePref } from './prefs.js';
 
 const PANEL_TITLE = 'GlobalVarUpdate';
@@ -21,6 +22,7 @@ const PHONE_QUERY = '(max-width: 720px)';
 const PAGES = [
   { id: 'data', label: '变量', icon: 'db', Component: DataPage },
   { id: 'package', label: 'GVU 包', icon: 'box', Component: PackagePage },
+  { id: 'worldbook', label: '世界书', icon: 'book', Component: WorldbookPage },
   // 设置里打开后才显示
   // meta 标在侧栏项右侧：结构页供世界书作者使用，玩家不必打开
   { id: 'schema', label: '结构', icon: 'braces', meta: '作者用', Component: SchemaPage },

@@ -46,7 +46,6 @@ function onDebugLog(listener) {
 var hostWindow = window.parent ?? window;
 var hostDocument = hostWindow.document;
 var tavern = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
-var reducedMotion = () => hostWindow.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // src/ui/themes.js
 var THEMES = {
@@ -147,10 +146,101 @@ var THEMES = {
   }
 };
 var AUTO_THEME = { light: "fir", dark: "fig" };
+var CONTRAST_RULES = [
+  ["fg", ["bg", "sunken", "surface", "hover", "tint"], 7],
+  ["muted", ["bg", "sunken", "surface", "hover"], 4.5],
+  ["faint", ["bg", "surface"], 3],
+  ["accent", ["bg", "sunken", "surface", "tint"], 4.5],
+  ["onAccent", ["accent"], 4.5],
+  ["ok", ["bg", "surface"], 4.5],
+  ["warn", ["bg", "surface"], 4.5],
+  ["err", ["bg", "surface"], 4.5],
+  ["bg", ["err"], 4.5]
+];
+var hexChannels = (hex) => hex.match(/[0-9a-f]{2}/gi).slice(0, 3).map((part) => parseInt(part, 16) / 255);
+var toHex = (channels) => `#${channels.map((v3) => Math.round(Math.min(1, Math.max(0, v3)) * 255).toString(16).padStart(2, "0")).join("")}`;
+var toLinear = (v3) => v3 <= 0.04045 ? v3 / 12.92 : ((v3 + 0.055) / 1.055) ** 2.4;
+var toGamma = (v3) => v3 <= 31308e-7 ? 12.92 * v3 : 1.055 * v3 ** (1 / 2.4) - 0.055;
 function luminance(hex) {
-  const channels = hex.match(/[0-9a-f]{2}/gi).slice(0, 3).map((part) => parseInt(part, 16) / 255);
-  const [r3, g3, b] = channels.map((v3) => v3 <= 0.04045 ? v3 / 12.92 : ((v3 + 0.055) / 1.055) ** 2.4);
+  const [r3, g3, b] = hexChannels(hex).map(toLinear);
   return 0.2126 * r3 + 0.7152 * g3 + 0.0722 * b;
+}
+function toOklab(hex) {
+  const [r3, g3, b] = hexChannels(hex).map(toLinear);
+  const l3 = Math.cbrt(0.4122214708 * r3 + 0.5363325363 * g3 + 0.0514459929 * b);
+  const m3 = Math.cbrt(0.2119034982 * r3 + 0.6806995451 * g3 + 0.1073969566 * b);
+  const s3 = Math.cbrt(0.0883024619 * r3 + 0.2817188376 * g3 + 0.6299787005 * b);
+  return [
+    0.2104542553 * l3 + 0.793617785 * m3 - 0.0040720468 * s3,
+    1.9779984951 * l3 - 2.428592205 * m3 + 0.4505937099 * s3,
+    0.0259040371 * l3 + 0.7827717662 * m3 - 0.808675766 * s3
+  ];
+}
+function fromOklab([L2, a4, b]) {
+  const l3 = (L2 + 0.3963377774 * a4 + 0.2158037573 * b) ** 3;
+  const m3 = (L2 - 0.1055613458 * a4 - 0.0638541728 * b) ** 3;
+  const s3 = (L2 - 0.0894841775 * a4 - 1.291485548 * b) ** 3;
+  const linear = [
+    4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3
+  ];
+  return toHex(linear.map((v3) => toGamma(Math.min(1, Math.max(0, v3)))));
+}
+function mix(a4, b, t3) {
+  const [pa, pb] = [toOklab(a4), toOklab(b)];
+  return fromOklab(pa.map((value, i3) => value + (pb[i3] - value) * t3));
+}
+function contrast(a4, b) {
+  const [hi, lo] = [luminance(a4), luminance(b)].sort((x2, y3) => y3 - x2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+function contrastFailures(theme) {
+  const failures = [];
+  for (const [fore, backs, min] of CONTRAST_RULES) {
+    for (const back of backs) {
+      const ratio = contrast(theme[fore], theme[back]);
+      if (ratio < min) failures.push(`${fore}/${back} ${ratio.toFixed(2)} < ${min}`);
+    }
+  }
+  return failures;
+}
+var MIX_STEP = 0.05;
+function fit(theme, key, color, toward) {
+  const [, backs, min] = CONTRAST_RULES.find(([fore]) => fore === key);
+  const known = backs.map((back) => theme[back]).filter(Boolean);
+  for (let t3 = 0; t3 <= 1 + 1e-9; t3 += MIX_STEP) {
+    const candidate = t3 === 0 ? color : mix(color, toward, t3);
+    if (known.every((back) => contrast(candidate, back) >= min)) return candidate;
+  }
+  return color;
+}
+function deriveTheme({ bg, fg, accent }) {
+  const dark = luminance(bg) < luminance(fg);
+  const theme = { name: "跟随酒馆", scheme: dark ? "dark" : "light", bg };
+  theme.surface = dark ? mix(bg, fg, 0.05) : mix(bg, "#ffffff", 0.6);
+  theme.sunken = dark ? mix(bg, "#000000", 0.2) : mix(bg, fg, 0.04);
+  theme.hover = mix(theme.surface, fg, 0.07);
+  theme.line = mix(bg, fg, 0.13);
+  theme.lineStrong = mix(bg, fg, 0.27);
+  theme.tint = mix(bg, accent, 0.16);
+  theme.fg = fit(theme, "fg", fg, dark ? "#ffffff" : "#000000");
+  const ink = theme.fg;
+  theme.muted = fit(theme, "muted", mix(ink, bg, 0.3), ink);
+  theme.faint = fit(theme, "faint", mix(ink, bg, 0.5), ink);
+  theme.accent = fit(theme, "accent", accent, ink);
+  theme.onAccent = contrast(bg, theme.accent) >= contrast(ink, theme.accent) ? bg : ink;
+  const states = THEMES[dark ? AUTO_THEME.dark : AUTO_THEME.light];
+  for (const key of ["ok", "warn", "err"]) theme[key] = fit(theme, key, states[key], ink);
+  return contrastFailures(theme).length === 0 ? theme : null;
+}
+var toVar = (key) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+function themeVars(theme) {
+  const vars = {};
+  for (const [key, value] of Object.entries(theme)) if (key !== "name" && key !== "scheme") vars[toVar(key)] = value;
+  vars["--shadow"] = theme.scheme === "dark" ? "0 24px 64px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.04)" : "0 24px 64px rgb(20 24 22 / 0.22)";
+  vars["color-scheme"] = theme.scheme;
+  return vars;
 }
 
 // src/ui/prefs.js
@@ -158,7 +248,7 @@ var PREF_THEME = "gvu_theme";
 var PREF_PAGE = "gvu_page";
 var PREF_DEBUG = "gvu_debug";
 var PREF_SCHEMA = "gvu_schema_page";
-var DARK_LUMINANCE = 0.3;
+var PREF_REDUCE_MOTION = "gvu_reduce_motion";
 function readPref(key, fallback) {
   return getVariables({ type: "script" })?.[key] ?? fallback;
 }
@@ -171,21 +261,32 @@ function writePref(key, value) {
     { type: "script" }
   );
 }
-function hostIsDark() {
+var reducedMotion = () => hostWindow.matchMedia("(prefers-reduced-motion: reduce)").matches || readPref(PREF_REDUCE_MOTION, false) === true;
+function hostColor(name) {
+  const raw = hostWindow.getComputedStyle(hostDocument.documentElement).getPropertyValue(name).trim();
+  if (!raw) return null;
   const probe = hostDocument.createElement("div");
-  probe.style.color = "var(--SmartThemeBlurTintColor, rgb(23, 23, 23))";
+  probe.style.color = raw;
   hostDocument.body.append(probe);
   const color = hostWindow.getComputedStyle(probe).color;
   probe.remove();
   const numbers = (color.match(/[\d.]+/g) ?? []).map(Number);
   const channels = color.startsWith("color(") ? numbers.slice(0, 3).map((value) => value * 255) : numbers.slice(0, 3);
-  if (channels.length < 3) return true;
-  const hex = `#${channels.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
-  return luminance(hex) < DARK_LUMINANCE;
+  if (channels.length < 3) return null;
+  return `#${channels.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+}
+function hostTheme() {
+  const bg = hostColor("--SmartThemeBlurTintColor");
+  const fg = hostColor("--SmartThemeBodyColor");
+  const accent = hostColor("--SmartThemeQuoteColor");
+  const derived = bg && fg && accent ? deriveTheme({ bg, fg, accent }) : null;
+  if (derived) return derived;
+  const dark = bg && fg ? luminance(bg) < luminance(fg) : true;
+  return THEMES[dark ? AUTO_THEME.dark : AUTO_THEME.light];
 }
 function resolveTheme(pref) {
-  if (Object.hasOwn(THEMES, pref)) return pref;
-  return hostIsDark() ? AUTO_THEME.dark : AUTO_THEME.light;
+  if (Object.hasOwn(THEMES, pref)) return { id: pref, style: null };
+  return { id: "auto", style: themeVars(hostTheme()) };
 }
 
 // src/ui/pages/data-style.js
@@ -521,6 +622,7 @@ var WORLDBOOK_PAGE_CSS = `
 /* 电脑端：左列世界书，右列分类与条目 */
 .wb.is-desk { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; align-items: start; }
 .wb-content { min-width: 0; }
+.wb-content.is-loading { opacity: .5; }
 .wb-books { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
 .wb-book { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; padding: 7px 10px; border: 0; border-radius: var(--r); background: none; color: var(--muted); text-align: left; transition: background var(--t-fast), color var(--t-fast); }
 .wb-book:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
@@ -560,11 +662,9 @@ var WORLDBOOK_PAGE_CSS = `
 `;
 
 // src/ui/style.js
-var toVar = (key) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 var THEME_RULES = Object.entries(THEMES).map(([id, theme]) => {
-  const vars = Object.entries(theme).filter(([key]) => key !== "name" && key !== "scheme").map(([key, value]) => `${toVar(key)}: ${value};`).join(" ");
-  const shadow = theme.scheme === "dark" ? "0 24px 64px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.04)" : "0 24px 64px rgb(20 24 22 / 0.22)";
-  return `.gvu[data-theme="${id}"] { ${vars} --shadow: ${shadow}; color-scheme: ${theme.scheme}; }`;
+  const vars = Object.entries(themeVars(theme)).map(([key, value]) => `${key}: ${value};`).join(" ");
+  return `.gvu[data-theme="${id}"] { ${vars} }`;
 }).join("\n");
 var hoverOnly = (css) => css.replace(/^[^@\n]*:hover[^\n]*\}$/gm, (rule) => `@media (hover: hover) { ${rule} }`);
 var PANEL_CSS = hoverOnly(`
@@ -757,8 +857,12 @@ ${THEME_RULES}
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.row-label .update-new { color: var(--accent); font-weight: 560; }
+.row-label .update-link { margin-left: 8px; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.row-label .update-link:hover { color: var(--fg); }
 
 /* 主题选择：每张卡片是该主题的缩略样张 */
+.theme-grid + .group { margin-top: 10px; }
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .theme-card { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); color: var(--fg); text-align: left; transition: border-color var(--t-fast); }
 .theme-card:hover { border-color: var(--line-strong); }
@@ -857,10 +961,11 @@ ${DEBUG_PAGE_CSS}
 ${SCHEMA_PAGE_CSS}
 ${WORLDBOOK_PAGE_CSS}
 
-/* 系统开了“减弱动态效果”就全关 */
+/* 系统或面板设置开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {
   .gvu *, .gvu *::before, .gvu *::after { transition: none !important; animation: none !important; }
 }
+.gvu.is-still *, .gvu.is-still *::before, .gvu.is-still *::after { transition: none !important; animation: none !important; }
 `);
 
 // src/toast.js
@@ -896,6 +1001,7 @@ ${THEME_RULES}
 .close:focus-visible { outline: 2px solid var(--faint); outline-offset: 1px; }
 ::selection { background: var(--tint); color: var(--fg); }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+.toasts.is-still .toast { transition: none; }
 `);
 var stack = null;
 function ensureStack() {
@@ -932,7 +1038,11 @@ function paragraph(className, text) {
 }
 function show(level, message, title = "GVU") {
   const list = ensureStack();
-  list.dataset.theme = resolveTheme(readPref(PREF_THEME, "auto"));
+  const theme = resolveTheme(readPref(PREF_THEME, "auto"));
+  list.dataset.theme = theme.id;
+  list.classList.toggle("is-still", reducedMotion());
+  list.removeAttribute("style");
+  for (const [key2, value] of Object.entries(theme.style ?? {})) list.style.setProperty(key2, value);
   const label = String(title ?? "").replace(/^GVU\s*/, "");
   const text = String(message ?? "");
   const key = `${level}
@@ -4314,7 +4424,19 @@ function SearchField({ value, onInput, placeholder = "搜索", label }) {
   ] });
 }
 var Spinner = ({ label = "正在加载" }) => /* @__PURE__ */ a3("span", { class: "spinner", role: "status", "aria-label": label });
+var LOADING_DELAY_MS = 200;
+function useDelayed(active) {
+  const [late, setLate] = d2(false);
+  A2(() => {
+    setLate(false);
+    if (!active) return void 0;
+    const timer = setTimeout(() => setLate(true), LOADING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [active]);
+  return active && late;
+}
 function Skeleton({ rows = 4 }) {
+  if (!useDelayed(true)) return null;
   return /* @__PURE__ */ a3("div", { "aria-hidden": "true", style: { display: "grid", gap: "14px", padding: "6px 2px" }, children: Array.from({ length: rows }, (_3, index) => /* @__PURE__ */ a3("div", { class: "skel", style: { width: `${88 - index * 17 % 40}%` } }, index)) });
 }
 
@@ -7911,6 +8033,45 @@ function SchemaPage() {
   );
 }
 
+// src/update-check.js
+var NOTICE_URL = "https://github.com/git-yafaya/GlobalVariableUpdate/blob/main/NOTICE.md";
+var REPO = "git-yafaya/GlobalVariableUpdate";
+var HOSTS = ["cdn.jsdelivr.net", "testingcf.jsdelivr.net"];
+var TIMEOUT_MS = 8e3;
+var VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+function compareVersions(a4, b) {
+  const pa = String(a4).match(VERSION)?.slice(1).map(Number);
+  const pb = String(b).match(VERSION)?.slice(1).map(Number);
+  if (!pa || !pb) throw new Error(`无法比较版本号 ${a4} 与 ${b}`);
+  for (let i3 = 0; i3 < 3; i3++) if (pa[i3] !== pb[i3]) return pa[i3] - pb[i3];
+  return 0;
+}
+async function readFrom(host, fetchImpl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(`https://${host}/gh/${REPO}@latest/package.json`, { cache: "no-store", signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { version } = await response.json();
+    if (!VERSION.test(String(version))) throw new Error("版本号格式不对");
+    return version;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function checkForUpdate(current2, fetchImpl = globalThis.fetch) {
+  let lastError;
+  for (const host of HOSTS) {
+    try {
+      const latest = await readFrom(host, fetchImpl);
+      return { latest, newer: compareVersions(latest, current2) > 0 };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
 // src/ui/pages/settings.jsx
 function Swatch({ theme }) {
   return /* @__PURE__ */ a3("span", { class: "theme-swatch", style: { background: theme.bg }, "aria-hidden": "true", children: [
@@ -7919,18 +8080,9 @@ function Swatch({ theme }) {
     /* @__PURE__ */ a3("span", { class: "dot", style: { background: theme.accent } })
   ] });
 }
-function AutoSwatch() {
-  const light = THEMES[AUTO_THEME.light];
-  const dark = THEMES[AUTO_THEME.dark];
-  return /* @__PURE__ */ a3("span", { class: "theme-swatch", style: { background: `linear-gradient(105deg, ${light.bg} 0 50%, ${dark.bg} 50% 100%)` }, "aria-hidden": "true", children: [
-    /* @__PURE__ */ a3("span", { class: "line", style: { top: "12px", width: "30%", background: light.fg } }),
-    /* @__PURE__ */ a3("span", { class: "line", style: { top: "12px", left: "58%", width: "30%", background: dark.fg } }),
-    /* @__PURE__ */ a3("span", { class: "dot", style: { background: dark.accent } })
-  ] });
-}
 function ThemePicker() {
   const { themePref, setThemePref } = usePanel();
-  const options = [{ id: "auto", name: "跟随酒馆" }, ...Object.entries(THEMES).map(([id, theme]) => ({ id, name: theme.name, theme }))];
+  const options = [{ id: "auto", name: "跟随酒馆", theme: hostTheme() }, ...Object.entries(THEMES).map(([id, theme]) => ({ id, name: theme.name, theme }))];
   return /* @__PURE__ */ a3("div", { class: "theme-grid", role: "radiogroup", "aria-label": "主题", children: options.map((option2) => /* @__PURE__ */ a3(
     "button",
     {
@@ -7938,9 +8090,9 @@ function ThemePicker() {
       class: "theme-card",
       role: "radio",
       "aria-checked": String(themePref === option2.id),
-      onClick: () => setThemePref(option2.id),
+      onClick: (event) => setThemePref(option2.id, event.currentTarget),
       children: [
-        option2.theme ? /* @__PURE__ */ a3(Swatch, { theme: option2.theme }) : /* @__PURE__ */ a3(AutoSwatch, {}),
+        /* @__PURE__ */ a3(Swatch, { theme: option2.theme }),
         /* @__PURE__ */ a3("span", { class: "theme-name", children: option2.name })
       ]
     },
@@ -7978,10 +8130,42 @@ function AuthorTools() {
     /* @__PURE__ */ a3(Row, { label: "显示调试页", children: /* @__PURE__ */ a3(Switch, { label: "显示调试页", checked: debug, onChange: setDebug }) })
   ] });
 }
+function VersionRow() {
+  const [state2, setState] = d2({ phase: "idle" });
+  const check = async () => {
+    setState({ phase: "checking" });
+    try {
+      const { latest, newer } = await checkForUpdate("0.7.0");
+      setState({ phase: newer ? "newer" : "latest", latest });
+    } catch (error) {
+      logWarn("检查更新失败", error);
+      setState({ phase: "error" });
+    }
+  };
+  const hint = {
+    latest: "已是最新版本",
+    newer: /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3("span", { class: "update-new", children: [
+        "新版本 ",
+        state2.latest
+      ] }),
+      /* @__PURE__ */ a3("a", { class: "update-link", href: NOTICE_URL, target: "_blank", rel: "noopener noreferrer", children: "查看说明" })
+    ] }),
+    error: "检查失败，请稍后再试"
+  }[state2.phase];
+  return /* @__PURE__ */ a3(Row, { label: "版本", hint, children: [
+    /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.0" }),
+    /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: state2.phase === "checking", onClick: check, children: state2.phase === "checking" ? "检查中" : "检查更新" })
+  ] });
+}
 function SettingsPage() {
   const [display, setDisplay] = d2(isDataDisplayOn);
+  const { still, setStill } = usePanel();
   return /* @__PURE__ */ a3(Page, { crumb: ["设置"], children: [
-    /* @__PURE__ */ a3(Section, { title: "外观", children: /* @__PURE__ */ a3(ThemePicker, {}) }),
+    /* @__PURE__ */ a3(Section, { title: "外观", children: [
+      /* @__PURE__ */ a3(ThemePicker, {}),
+      /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "减弱动态效果", children: /* @__PURE__ */ a3(Switch, { label: "减弱动态效果", checked: still, onChange: setStill }) }) })
+    ] }),
     /* @__PURE__ */ a3(Section, { title: "回复下方", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "显示 GVU 数据", children: /* @__PURE__ */ a3(
       Switch,
       {
@@ -7996,7 +8180,7 @@ function SettingsPage() {
     /* @__PURE__ */ a3(Section, { title: "整理回复排版", children: /* @__PURE__ */ a3(TidyRules, {}) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "作者工具", children: /* @__PURE__ */ a3(AuthorTools, {}) }),
-    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.0" }) }) }) })
+    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(VersionRow, {}) }) })
   ] });
 }
 
@@ -8230,7 +8414,9 @@ function WorldbookPage() {
   const pendingWrites = T2(0);
   const [stale, setStale] = d2(null);
   const [saveError, setSaveError] = d2(null);
-  const book = load.status === "ready" ? load.book : null;
+  const book = load.book ?? null;
+  const loading = load.status === "loading";
+  const slow = useDelayed(loading);
   const entries2 = w2(() => book ? contentEntries(book) : [], [book]);
   const categories = draft ?? base?.categories ?? [];
   const { groups, uncategorized } = w2(() => resolveCategories(entries2, categories), [entries2, categories]);
@@ -8241,7 +8427,7 @@ function WorldbookPage() {
   const read = async (name) => {
     if (!name) return;
     const seq = ++readSeq.current;
-    setLoad({ status: "loading" });
+    setLoad((current2) => ({ status: "loading", book: current2.book }));
     try {
       await writes.current;
       const loaded = await readWorldbook(name);
@@ -8325,6 +8511,7 @@ function WorldbookPage() {
     }
   };
   const create = async () => {
+    if (loading) return;
     const name = await askName("新建分类", "", -1);
     if (name) edit(addCategory(categories, name));
   };
@@ -8388,7 +8575,7 @@ function WorldbookPage() {
   );
   const actions = /* @__PURE__ */ a3($2, { children: [
     /* @__PURE__ */ a3(IconButton, { icon: "refresh", label: "重新读取", disabled: busy, onClick: refresh }),
-    /* @__PURE__ */ a3(Button, { icon: "plus", disabled: busy || load.status !== "ready" || entries2.length === 0, onClick: create, children: layout === "desk" ? "新建分类" : "分类" })
+    /* @__PURE__ */ a3(Button, { icon: "plus", disabled: busy || !book || entries2.length === 0, onClick: create, children: layout === "desk" ? "新建分类" : "分类" })
   ] });
   const notice = stale ?? saveError;
   const footer = (dirty || stale) && /* @__PURE__ */ a3("div", { class: "data-pending", children: [
@@ -8403,7 +8590,7 @@ function WorldbookPage() {
     layout === "phone" && notice && /* @__PURE__ */ a3("div", { class: "field-error", role: "alert", children: notice })
   ] });
   let content;
-  if (load.status === "loading") content = /* @__PURE__ */ a3(Skeleton, { rows: 6 });
+  if (loading && !book) content = /* @__PURE__ */ a3(Skeleton, { rows: 6 });
   else if (load.status === "error") {
     content = /* @__PURE__ */ a3(Empty, { icon: "warn", title: load.message, children: /* @__PURE__ */ a3(Button, { onClick: () => read(selected), children: "重试" }) });
   } else if (entries2.length === 0) content = /* @__PURE__ */ a3(Empty, { icon: "book", title: "这本世界书中没有可开关的条目" });
@@ -8493,7 +8680,7 @@ function WorldbookPage() {
   )) });
   return /* @__PURE__ */ a3(Page, { crumb, lead: picker, actions, footer, children: /* @__PURE__ */ a3("div", { class: cx("wb", layout === "desk" && "is-desk"), children: [
     bookList,
-    /* @__PURE__ */ a3("div", { class: "wb-content", children: [
+    /* @__PURE__ */ a3("div", { class: cx("wb-content", slow && "is-loading"), inert: loading, children: [
       /* @__PURE__ */ a3("p", { class: "wb-note", children: NOTE }),
       books.error && /* @__PURE__ */ a3(Banner, { kind: "err", children: books.error }),
       base?.error && /* @__PURE__ */ a3(Banner, { kind: "warn", children: [
@@ -8515,6 +8702,34 @@ function WorldbookPage() {
 var PANEL_TITLE = "GlobalVarUpdate";
 var PANEL_CLOSE_MS = 200;
 var PHONE_QUERY = "(max-width: 720px)";
+var THEME_REVEAL_MS = 450;
+var THEME_REVEAL_CSS = "::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }";
+function revealTheme(apply, origin) {
+  const panel = origin?.closest(".panel");
+  if (reducedMotion() || !hostDocument.startViewTransition || !panel) return apply();
+  const card = origin.getBoundingClientRect();
+  const box = panel.getBoundingClientRect();
+  const x2 = card.left + card.width / 2;
+  const y3 = card.top + card.height / 2;
+  const radius = Math.hypot(Math.max(x2 - box.left, box.right - x2), Math.max(y3 - box.top, box.bottom - y3));
+  const style = hostDocument.createElement("style");
+  style.textContent = THEME_REVEAL_CSS;
+  hostDocument.head.append(style);
+  const transition = hostDocument.startViewTransition(() => {
+    apply();
+    return new Promise((resolve) => setTimeout(resolve));
+  });
+  const cleanup = () => style.remove();
+  transition.finished.then(cleanup, cleanup);
+  transition.ready.then(
+    () => hostDocument.documentElement.animate(
+      { clipPath: [`circle(0px at ${x2}px ${y3}px)`, `circle(${radius}px at ${x2}px ${y3}px)`] },
+      { duration: THEME_REVEAL_MS, easing: "cubic-bezier(0.4, 0, 0.2, 1)", pseudoElement: "::view-transition-new(root)" }
+    )
+  ).catch((error) => {
+    if (error?.name !== "AbortError") logWarn("换主题的过渡动画未能播放", error);
+  });
+}
 var PAGES = [
   { id: "data", label: "变量", icon: "db", Component: DataPage },
   { id: "package", label: "GVU 包", icon: "box", Component: PackagePage },
@@ -8698,6 +8913,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
   const [dialog, setDialog] = d2(null);
   const [themePref, setThemePrefState] = d2(() => readPref(PREF_THEME, "auto"));
   const theme = w2(() => resolveTheme(themePref), [themePref]);
+  const [still, setStillState] = d2(() => readPref(PREF_REDUCE_MOTION, false) === true);
   const leaveGuard = T2(null);
   const closing = T2(false);
   const routeRef = T2(route);
@@ -8752,11 +8968,16 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     },
     setSubNav,
     root,
-    theme,
+    theme: theme.id,
     themePref,
-    setThemePref: (pref) => {
-      setThemePrefState(pref);
+    setThemePref: (pref, origin) => {
       writePref(PREF_THEME, pref);
+      revealTheme(() => setThemePrefState(pref), origin);
+    },
+    still,
+    setStill: (on) => {
+      setStillState(on);
+      writePref(PREF_REDUCE_MOTION, on);
     },
     debug,
     setDebug: (on) => {
@@ -8771,7 +8992,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
   };
   const { Component } = pageOf(pages, route.page);
   const content = /* @__PURE__ */ a3(Component, {}, route.page);
-  return /* @__PURE__ */ a3(PanelContext.Provider, { value: api, children: /* @__PURE__ */ a3("div", { class: cx("gvu", layout === "phone" && "is-phone"), "data-theme": theme, children: /* @__PURE__ */ a3("div", { class: cx("overlay", open2 && "is-open"), onMouseDown: (event) => event.target === event.currentTarget && close(), children: [
+  return /* @__PURE__ */ a3(PanelContext.Provider, { value: api, children: /* @__PURE__ */ a3("div", { class: cx("gvu", layout === "phone" && "is-phone", still && "is-still"), "data-theme": theme.id, style: theme.style, children: /* @__PURE__ */ a3("div", { class: cx("overlay", open2 && "is-open"), onMouseDown: (event) => event.target === event.currentTarget && close(), children: [
     /* @__PURE__ */ a3("div", { class: cx("panel", layout === "desk" && "is-desk"), role: "dialog", "aria-modal": "true", "aria-label": PANEL_TITLE, tabIndex: -1, children: layout === "desk" ? /* @__PURE__ */ a3($2, { children: [
       /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
       /* @__PURE__ */ a3("div", { class: "main", children: content })

@@ -67,17 +67,22 @@ export function WorldbookPage() {
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
+  // 快速换书时先发出的读取可能后到：只采用最后一次读取的结果
+  const readSeq = useRef(0);
   const read = async name => {
     if (!name) return;
+    const seq = ++readSeq.current;
     setLoad({ status: 'loading' });
     try {
       const loaded = await readWorldbook(name);
+      if (seq !== readSeq.current) return;
       setLoad({ status: 'ready', book: loaded });
       setBase(baseOf(loaded));
       setDraft(null);
       setStale(null);
       setSaveError(null);
     } catch (error) {
+      if (seq !== readSeq.current) return;
       logWarn('读取世界书失败', error);
       setLoad({ status: 'error', message: error.message });
     }

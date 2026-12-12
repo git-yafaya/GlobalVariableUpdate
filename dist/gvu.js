@@ -8199,17 +8199,21 @@ function WorldbookPage() {
   const dirty = Boolean(draft && base && !sameCategories(draft, base.categories));
   const dirtyRef = T2(dirty);
   dirtyRef.current = dirty;
+  const readSeq = T2(0);
   const read = async (name) => {
     if (!name) return;
+    const seq = ++readSeq.current;
     setLoad({ status: "loading" });
     try {
       const loaded = await readWorldbook(name);
+      if (seq !== readSeq.current) return;
       setLoad({ status: "ready", book: loaded });
       setBase(baseOf(loaded));
       setDraft(null);
       setStale(null);
       setSaveError(null);
     } catch (error) {
+      if (seq !== readSeq.current) return;
       logWarn("读取世界书失败", error);
       setLoad({ status: "error", message: error.message });
     }

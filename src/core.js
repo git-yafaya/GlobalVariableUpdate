@@ -6,7 +6,7 @@ const jsonpatch = jsonpatchModule.applyOperation ? jsonpatchModule : jsonpatchMo
 export const PROTOCOL_VERSION = 1;
 export const REGISTRY_KEY = 'gvu';
 const SCHEMA_EXPORT_VERSION = 1;
-export const RESERVED_IDS = new Set([
+const RESERVED_IDS = new Set([
   'gvu',
   'stat_data',
   'schema',
@@ -21,7 +21,7 @@ export const RESERVED_IDS = new Set([
 
 const ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 const FORBIDDEN_NAME_CHARS = /[.[\]]/;
-const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+export const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 // 与 MVU 识别 [InitVar] 相同：标记可写在条目标题的任意位置，不区分大小写，如“[GInitVar_ID] 初始变量”
 const ENTRY_COMMENT = /\[(GSchema|GInitVar)_([^\]]+)\]/i;
 const ENTRY_KINDS = { gschema: 'structure', ginitvar: 'init' };
@@ -55,7 +55,7 @@ function checkName(name) {
   return null;
 }
 
-function isPlainObject(value) {
+export function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
@@ -613,7 +613,7 @@ export function applyPatch(schema, data, operations) {
 // 状态栏占位符：对标 MVU 的 <StatusPlaceHolderImpl/>，每个 ID 一个，作者用正则把自己的那个换成状态栏
 const STATUS_PLACEHOLDER = /\n*<GlobalStatusPlaceHolderImpl_[a-z][a-z0-9_]{0,31}\/>/g;
 
-export const statusPlaceholder = id => `<GlobalStatusPlaceHolderImpl_${id}/>`;
+const statusPlaceholder = id => `<GlobalStatusPlaceHolderImpl_${id}/>`;
 
 /** 去掉基座补在回复中的状态栏占位符（连同补它时加的换行），它们不属于正文。 */
 export const stripStatusPlaceholders = text => text.replace(STATUS_PLACEHOLDER, '');
@@ -809,7 +809,7 @@ export function settleBlocks(decl, baseData, blocks) {
   return { data, applied, rejected, ignored };
 }
 
-function escapeSegment(segment) {
+export function escapeSegment(segment) {
   return segment.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 

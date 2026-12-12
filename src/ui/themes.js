@@ -97,7 +97,6 @@ export const THEMES = {
   },
 };
 
-export const THEME_IDS = Object.keys(THEMES);
 /** 跟随酒馆时，浅色背景用 fir，深色背景用 fig。 */
 export const AUTO_THEME = { light: 'fir', dark: 'fig' };
 

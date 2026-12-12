@@ -1,13 +1,8 @@
 // 数据页的草稿：表单中的修改先记在这里（数据 + 动态枝成员改名前的名字），保存时交给 runtime 写成手动修改块。纯函数，不依赖界面。
-import { defaultValue, diffData, leafError, normalizeValue, sameData } from '../../../core.js';
-
-const escapeSegment = segment => segment.replace(/~/g, '~0').replace(/\//g, '~1');
-const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+import { FORBIDDEN_NAMES, defaultValue, diffData, escapeSegment, isPlainObject as isObject, leafError, normalizeValue, sameData } from '../../../core.js';
 
 /** 路径段 → JSON Pointer，如 ['成员', '阿青'] → /成员/阿青。 */
 export const pointer = segments => segments.map(segment => `/${escapeSegment(segment)}`).join('');
-
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** 按路径段取值，只认自有属性。 */
 export const valueAt = (data, segments) => segments.reduce((current, key) => (isObject(current) && Object.hasOwn(current, key) ? current[key] : undefined), data);
@@ -77,7 +72,7 @@ export function removeMember(draft, parentSegments, name) {
 }
 
 /** 草稿中某处在原数据中的路径段；位于新增成员中时为 null。 */
-export function originSegments(schema, origins, segments) {
+function originSegments(schema, origins, segments) {
   let node = schema;
   const result = [];
   for (let index = 0; index < segments.length; index += 1) {

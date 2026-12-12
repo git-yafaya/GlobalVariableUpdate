@@ -176,6 +176,30 @@ function activeWorldbookNames({ strict = false } = {}) {
   return [...new Set(names)];
 }
 
+/**
+ * 世界书页列出的书：与扫描时相同的生效世界书，标明各自的来源（全局、角色、聊天）。
+ * @returns {{name: string, sources: string[]}[]}
+ */
+export function mountedWorldbooks() {
+  const books = new Map();
+  const add = (name, source) => {
+    if (!name) return;
+    if (!books.has(name)) books.set(name, []);
+    if (!books.get(name).includes(source)) books.get(name).push(source);
+  };
+  for (const name of getGlobalWorldbookNames()) add(name, '全局');
+  try {
+    const character = getCharWorldbookNames('current');
+    add(character.primary, '角色');
+    for (const name of character.additional) add(name, '角色');
+  } catch (error) {
+    // 群聊或未选择角色时没有角色世界书
+    console.debug('[GVU] 无法读取角色世界书', error);
+  }
+  if (currentChatKey()) add(getChatWorldbookName('current'), '聊天');
+  return Array.from(books, ([name, sources]) => ({ name, sources }));
+}
+
 /** 编辑页需要的条目信息：酒馆助手的条目把标题叫 name。 */
 const entryInfo = entry => ({ uid: entry.uid, comment: entry.name, content: entry.content });
 

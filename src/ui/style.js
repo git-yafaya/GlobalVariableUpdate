@@ -3,6 +3,7 @@ import { DATA_PAGE_CSS } from './pages/data-style.js';
 import { DEBUG_PAGE_CSS } from './pages/debug-style.js';
 import { PACKAGE_PAGE_CSS } from './pages/package-style.js';
 import { SCHEMA_PAGE_CSS } from './pages/schema-style.js';
+import { WORLDBOOK_PAGE_CSS } from './pages/worldbook-style.js';
 import { THEMES } from './themes.js';
 
 const toVar = key => `--${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`;
@@ -308,6 +309,7 @@ ${DATA_PAGE_CSS}
 ${PACKAGE_PAGE_CSS}
 ${DEBUG_PAGE_CSS}
 ${SCHEMA_PAGE_CSS}
+${WORLDBOOK_PAGE_CSS}
 
 /* 系统开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {

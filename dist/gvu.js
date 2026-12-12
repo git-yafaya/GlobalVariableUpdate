@@ -1674,7 +1674,6 @@ var ENTRY_COMMENT = /\[(GSchema|GInitVar)_([^\]]+)\]/i;
 var ENTRY_KINDS = { gschema: "structure", ginitvar: "init" };
 var TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/gi;
 var PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/gi;
-var ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/gi;
 var ANALYSIS_TAG = /<\/?analysis>/i;
 var SUPPORTED_OPS = /* @__PURE__ */ new Set(["add", "replace", "remove", "move", "insert", "delta"]);
 function matchEntryComment(comment) {
@@ -2064,7 +2063,7 @@ function checkOperation(schema, operation, data) {
     if (value2 === void 0) return { error: "from 处没有数据" };
     const parentProblem = missingParent(segments, data);
     if (parentProblem) return { error: parentProblem };
-    const indexProblem = arrayIndexProblem(target, segments, data);
+    const indexProblem = arrayIndexProblem(target, segments, data, sameParent(fromSegments, segments) ? 1 : 0);
     if (indexProblem) return { error: indexProblem };
     const write2 = checkWrite(target, "add", operation.path, value2);
     if (write2.error) return write2;
@@ -2097,11 +2096,12 @@ function missingParent(segments, data) {
   if (valueAt(data, parent) !== void 0) return null;
   return `上级 /${parent.map(escapeSegment).join("/")} 不存在`;
 }
-function arrayIndexProblem(target, segments, data) {
+function arrayIndexProblem(target, segments, data, removed = 0) {
   if (target.parentKind !== "array" || segments.at(-1) === "-") return null;
   const array = valueAt(data, segments.slice(0, -1));
-  return Number(segments.at(-1)) > (array?.length ?? 0) ? "数组下标超出范围" : null;
+  return Number(segments.at(-1)) > (array?.length ?? 0) - removed ? "数组下标超出范围" : null;
 }
+var sameParent = (from, to) => from.length === to.length && from.slice(0, -1).every((segment, index) => segment === to[index]);
 function valueAt(data, segments) {
   return segments.reduce(
     (current2, segment) => current2 !== null && typeof current2 === "object" && Object.hasOwn(current2, segment) ? current2[segment] : void 0,
@@ -2179,6 +2179,30 @@ function analysisCloseAfter(source, from) {
   }
   return -1;
 }
+function analysisRanges(text) {
+  const ranges = [];
+  let depth = 0;
+  let open2 = 0;
+  for (const match of text.matchAll(ANALYSIS_TAGS)) {
+    if (match[1] !== "/") {
+      if (depth === 0) open2 = match.index;
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0) ranges.push([open2, match.index + match[0].length]);
+    }
+  }
+  return ranges;
+}
+function stripAnalysis(text) {
+  let kept = "";
+  let last = 0;
+  for (const [from, to] of analysisRanges(text)) {
+    kept += text.slice(last, from);
+    last = to;
+  }
+  return kept + text.slice(last);
+}
 var withNested = (blocks) => blocks.flatMap((block) => [block, ...withNested(block.nested)]);
 function readBlock(source, block, readPatch) {
   const result = {
@@ -2189,7 +2213,7 @@ function readBlock(source, block, readPatch) {
     error: block.error
   };
   if (result.error) return result;
-  const body = source.slice(block.bodyStart, block.bodyEnd).replace(ANALYSIS_PATTERN, "");
+  const body = stripAnalysis(source.slice(block.bodyStart, block.bodyEnd));
   if (ANALYSIS_TAG.test(body)) return { ...result, error: OPEN_ANALYSIS_ERROR };
   if (BLOCK_TAG.test(body)) return { ...result, error: NESTED_ERROR };
   const patches = [...body.matchAll(PATCH_PATTERN)];
@@ -2358,7 +2382,7 @@ ${ops.map((op) => `  ${JSON.stringify(op)}`).join(",\n")}
 </GVUJSONPatch>`;
 }
 function replaceBlockPatch(blockText, replacement) {
-  const analyses = [...blockText.matchAll(ANALYSIS_PATTERN)].map((match) => [match.index, match.index + match[0].length]);
+  const analyses = analysisRanges(blockText);
   const patches = [...blockText.matchAll(PATCH_PATTERN)].filter((match) => !analyses.some(([from, to]) => match.index >= from && match.index < to));
   if (patches.length !== 1) throw new Error("无法定位更新块中的 GVUJSONPatch");
   const [patch] = patches;
@@ -2931,6 +2955,7 @@ async function readMentionedIds() {
     const matched = matchEntryComment(String(comment ?? ""));
     if (matched?.kind === "structure") mentioned.add(matched.id);
   };
+  const known = new Set(getWorldbookNames());
   for (const name of names) {
     try {
       const response = await hostWindow2.fetch("/api/worldinfo/get", {
@@ -2942,7 +2967,7 @@ async function readMentionedIds() {
       if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
       const book = await response.json();
       for (const entry of Object.values(book?.entries ?? {})) note(entry?.comment);
-      for (const entry of await getWorldbook(name)) note(entry.name);
+      if (known.has(name)) for (const entry of await getWorldbook(name)) note(entry.name);
     } catch (error) {
       failed.push(name);
       logWarn(`读取世界书“${name}”失败`, error);
@@ -6584,8 +6609,9 @@ async function readForEdit(worldbook) {
   if (!book) throw staleError2(`世界书“${worldbook}”已不存在，请重新读取`);
   return book;
 }
+var entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => String(entry.uid) === String(uid));
 function entryOf(book, uid, kind, id) {
-  const entry = book.entries?.[uid];
+  const entry = entryByUid(book, uid);
   const matched = entry && matchEntryComment(entry.comment);
   if (matched?.kind !== kind || matched.id !== id) throw staleError2("条目已在别处删除或改了标题，请重新读取");
   return entry;
@@ -6682,9 +6708,9 @@ async function saveEntries({ worldbook, id, structureUid }, edits, check, import
   if (imported) init = setInitTexts(book, id, structure, init, imported.initTexts);
   checkEntries(check, structure, init);
   return writeAndConfirm(worldbook, book, (saved) => {
-    if (!imported) return changed.every((edit) => saved.entries?.[edit.uid]?.content === edit.content);
+    if (!imported) return changed.every((edit) => entryByUid(saved, edit.uid)?.content === edit.content);
     const declaration = declarationOf(saved, id);
-    const written = saved.entries?.[structureUid];
+    const written = entryByUid(saved, structureUid);
     return declaration.structure.includes(written) && String(written.uid) === String(structureUid) && written.content === structure.content && sameEntryTexts(declaration.init, init);
   });
 }
@@ -6694,7 +6720,7 @@ async function createInitEntry({ worldbook, id, structureUid }, content) {
   if (declarationOf(book, id).init.length > 0) throw staleError2("已有初始变量条目，请重新读取");
   const [entry] = setInitTexts(book, id, structure, [], [content]);
   return writeAndConfirm(worldbook, book, (saved) => {
-    const found = saved.entries?.[entry.uid];
+    const found = entryByUid(saved, entry.uid);
     return found?.comment === entry.comment && found?.content === content;
   });
 }

@@ -361,6 +361,22 @@ test('服务器未保存：写后核对最多十二轮，页面已有的正则�
   assert.deepEqual(states(plan.regexes), ['已写入', '已写入']);
 });
 
+test('保存失败后重试：本页只多了上次写入的正则时照常重写并确认，不要求刷新页面', async t => {
+  const ctx = SillyTavern.getContext();
+  const failing = t.mock.method(SillyTavern, 'getContext', () => ({ ...ctx, saveSettingsDebounced() {} }));
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  const pkg = demoPackage();
+  const location = io.defaultLocation(pkg);
+  const { plan } = await importAll(pkg, location);
+  assert.deepEqual(states(plan.regexes), ['未确认', '未确认']);
+  assert.equal(env.extensionSettings.regex.length, 2, '本页内存已是写入后的列表');
+  assert.equal(env.serverRegex.length, 0);
+  failing.mock.restore();
+  await io.writePending(pkg, plan, location);
+  assert.deepEqual(states(plan.regexes), ['已写入', '已写入']);
+  assert.deepEqual(env.serverRegex.map(script => script.scriptName), ['隐藏', '美化']);
+});
+
 test('并发导入：全局和命名预设各用自己的核对结果，互不覆盖', async () => {
   env.preset = { name: '当前预设', page: [], saved: [] };
   const locations = io.currentLocations();

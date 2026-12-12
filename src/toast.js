@@ -1,7 +1,7 @@
 // GVU 自己的提示框：配色跟随面板主题，左侧带“GVU”标记，显示在页面底部正中（酒馆原生的提示框在顶部），两者不会混在一起。
 // 渲染在主页面 body 下的 Shadow DOM 里，面板没打开时也能显示；调用方式与 toastr 相同：notifier.error(消息, 标题)。
-import { hostDocument, hostWindow, reducedMotion } from './host.js';
-import { PREF_THEME, readPref, resolveTheme } from './ui/prefs.js';
+import { hostDocument, hostWindow } from './host.js';
+import { PREF_THEME, readPref, reducedMotion, resolveTheme } from './ui/prefs.js';
 import { THEME_RULES, hoverOnly } from './ui/style.js';
 
 const HOST_ID = 'gvu-toast-host';
@@ -39,6 +39,7 @@ ${THEME_RULES}
 .close:focus-visible { outline: 2px solid var(--faint); outline-offset: 1px; }
 ::selection { background: var(--tint); color: var(--fg); }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+.toasts.is-still .toast { transition: none; }
 `);
 
 /** @type {HTMLElement | null} */
@@ -84,7 +85,11 @@ function paragraph(className, text) {
 /** 显示一条提示；同样的提示还在屏幕上时只重新计时，不叠第二条。 */
 function show(level, message, title = 'GVU') {
   const list = ensureStack();
-  list.dataset.theme = resolveTheme(readPref(PREF_THEME, 'auto'));
+  const theme = resolveTheme(readPref(PREF_THEME, 'auto'));
+  list.dataset.theme = theme.id;
+  list.classList.toggle('is-still', reducedMotion());
+  list.removeAttribute('style');
+  for (const [key, value] of Object.entries(theme.style ?? {})) list.style.setProperty(key, value);
   // 标记已写着 GVU，标题里的“GVU”不再重复
   const label = String(title ?? '').replace(/^GVU\s*/, '');
   const text = String(message ?? '');

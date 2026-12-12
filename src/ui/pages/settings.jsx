@@ -6,7 +6,8 @@ import { BUTTON_NAME, MAINTENANCE_NAMES } from '../buttons.js';
 import { usePanel } from '../context.js';
 import { Group, Row, Section, Switch } from '../kit.jsx';
 import { Page } from '../panel.jsx';
-import { AUTO_THEME, THEMES } from '../themes.js';
+import { hostTheme } from '../prefs.js';
+import { THEMES } from '../themes.js';
 
 /** 缩略样张：底色、两行文字、强调色按钮。 */
 function Swatch({ theme }) {
@@ -19,22 +20,9 @@ function Swatch({ theme }) {
   );
 }
 
-/** “跟随酒馆”的样张：左浅右深。 */
-function AutoSwatch() {
-  const light = THEMES[AUTO_THEME.light];
-  const dark = THEMES[AUTO_THEME.dark];
-  return (
-    <span class="theme-swatch" style={{ background: `linear-gradient(105deg, ${light.bg} 0 50%, ${dark.bg} 50% 100%)` }} aria-hidden="true">
-      <span class="line" style={{ top: '12px', width: '30%', background: light.fg }} />
-      <span class="line" style={{ top: '12px', left: '58%', width: '30%', background: dark.fg }} />
-      <span class="dot" style={{ background: dark.accent }} />
-    </span>
-  );
-}
-
 function ThemePicker() {
   const { themePref, setThemePref } = usePanel();
-  const options = [{ id: 'auto', name: '跟随酒馆' }, ...Object.entries(THEMES).map(([id, theme]) => ({ id, name: theme.name, theme }))];
+  const options = [{ id: 'auto', name: '跟随酒馆', theme: hostTheme() }, ...Object.entries(THEMES).map(([id, theme]) => ({ id, name: theme.name, theme }))];
   return (
     <div class="theme-grid" role="radiogroup" aria-label="主题">
       {options.map(option => (
@@ -44,9 +32,9 @@ function ThemePicker() {
           class="theme-card"
           role="radio"
           aria-checked={String(themePref === option.id)}
-          onClick={() => setThemePref(option.id)}
+          onClick={event => setThemePref(option.id, event.currentTarget)}
         >
-          {option.theme ? <Swatch theme={option.theme} /> : <AutoSwatch />}
+          <Swatch theme={option.theme} />
           <span class="theme-name">{option.name}</span>
         </button>
       ))}
@@ -112,10 +100,16 @@ function AuthorTools() {
 
 export function SettingsPage() {
   const [display, setDisplay] = useState(isDataDisplayOn);
+  const { still, setStill } = usePanel();
   return (
     <Page crumb={['设置']}>
       <Section title="外观">
         <ThemePicker />
+        <Group>
+          <Row label="减弱动态效果">
+            <Switch label="减弱动态效果" checked={still} onChange={setStill} />
+          </Row>
+        </Group>
       </Section>
       <Section title="回复下方">
         <Group>

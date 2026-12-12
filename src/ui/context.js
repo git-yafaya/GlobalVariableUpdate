@@ -15,9 +15,11 @@ import { useContext } from 'preact/hooks';
  * @property {(guard: (() => Promise<boolean>) | null) => void} setLeaveGuard 页面有未保存内容时登记，离开页面或关闭面板前调用
  * @property {(nav: {items: {key: string, label: string, meta?: string}[], current?: string, onSelect: (key: string) => void} | null) => void} setSubNav 电脑端侧栏里当前页下方的子项（如各个 ID）
  * @property {ShadowRoot} root 面板所在的 Shadow Root，用于判断点击是否落在浮层外
- * @property {string} theme 实际使用的主题 ID
+ * @property {string} theme 实际使用的主题 ID，跟随酒馆时为 auto
  * @property {string} themePref 用户的选择：auto 或主题 ID
- * @property {(pref: string) => void} setThemePref
+ * @property {(pref: string, origin?: HTMLElement) => void} setThemePref origin 为被点的主题卡片，新配色从它向外展开
+ * @property {boolean} still 面板设置里是否打开了减弱动态效果
+ * @property {(on: boolean) => void} setStill
  * @property {boolean} debug 是否显示调试页
  * @property {(on: boolean) => void} setDebug
  * @property {boolean} schema 是否显示结构页

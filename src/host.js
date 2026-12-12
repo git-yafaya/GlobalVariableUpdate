@@ -2,4 +2,3 @@
 export const hostWindow = window.parent ?? window;
 export const hostDocument = hostWindow.document;
 export const tavern = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
-export const reducedMotion = () => hostWindow.matchMedia('(prefers-reduced-motion: reduce)').matches;

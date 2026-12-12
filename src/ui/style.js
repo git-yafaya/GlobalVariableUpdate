@@ -4,17 +4,15 @@ import { DEBUG_PAGE_CSS } from './pages/debug-style.js';
 import { PACKAGE_PAGE_CSS } from './pages/package-style.js';
 import { SCHEMA_PAGE_CSS } from './pages/schema-style.js';
 import { WORLDBOOK_PAGE_CSS } from './pages/worldbook-style.js';
-import { THEMES } from './themes.js';
+import { THEMES, themeVars } from './themes.js';
 
-const toVar = key => `--${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`;
+// “跟随酒馆”的颜色每次打开时推导，经内联样式给出，不在这里
 export const THEME_RULES = Object.entries(THEMES)
   .map(([id, theme]) => {
-    const vars = Object.entries(theme)
-      .filter(([key]) => key !== 'name' && key !== 'scheme')
-      .map(([key, value]) => `${toVar(key)}: ${value};`)
+    const vars = Object.entries(themeVars(theme))
+      .map(([key, value]) => `${key}: ${value};`)
       .join(' ');
-    const shadow = theme.scheme === 'dark' ? '0 24px 64px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.04)' : '0 24px 64px rgb(20 24 22 / 0.22)';
-    return `.gvu[data-theme="${id}"] { ${vars} --shadow: ${shadow}; color-scheme: ${theme.scheme}; }`;
+    return `.gvu[data-theme="${id}"] { ${vars} }`;
   })
   .join('\n');
 
@@ -213,6 +211,7 @@ ${THEME_RULES}
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
 /* 主题选择：每张卡片是该主题的缩略样张 */
+.theme-grid + .group { margin-top: 10px; }
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .theme-card { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); color: var(--fg); text-align: left; transition: border-color var(--t-fast); }
 .theme-card:hover { border-color: var(--line-strong); }
@@ -311,8 +310,9 @@ ${DEBUG_PAGE_CSS}
 ${SCHEMA_PAGE_CSS}
 ${WORLDBOOK_PAGE_CSS}
 
-/* 系统开了“减弱动态效果”就全关 */
+/* 系统或面板设置开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {
   .gvu *, .gvu *::before, .gvu *::after { transition: none !important; animation: none !important; }
 }
+.gvu.is-still *, .gvu.is-still *::before, .gvu.is-still *::after { transition: none !important; animation: none !important; }
 `);

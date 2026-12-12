@@ -2,7 +2,7 @@
 import { Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { logWarn } from '../debug-log.js';
-import { hostWindow, reducedMotion } from '../host.js';
+import { hostDocument, hostWindow } from '../host.js';
 import { PanelContext, usePanel } from './context.js';
 import { Icon } from './icons.jsx';
 import { readDataPage } from '../runtime.js';
@@ -13,11 +13,46 @@ import { PackagePage } from './pages/package.jsx';
 import { SchemaPage } from './pages/schema.jsx';
 import { SettingsPage } from './pages/settings.jsx';
 import { WorldbookPage } from './pages/worldbook.jsx';
-import { PREF_DEBUG, PREF_PAGE, PREF_SCHEMA, PREF_THEME, readPref, resolveTheme, writePref } from './prefs.js';
+import { PREF_DEBUG, PREF_PAGE, PREF_REDUCE_MOTION, PREF_SCHEMA, PREF_THEME, readPref, reducedMotion, resolveTheme, writePref } from './prefs.js';
 
 const PANEL_TITLE = 'GlobalVarUpdate';
 const PANEL_CLOSE_MS = 200;
 const PHONE_QUERY = '(max-width: 720px)';
+const THEME_REVEAL_MS = 450;
+// 视图过渡默认整页淡入淡出；换主题时关掉它，改由新画面从卡片处圆形展开。样式只在过渡期间放进主页面
+const THEME_REVEAL_CSS = '::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }';
+
+/** 换主题：浏览器截下旧画面，渲染新配色后让新画面从 origin（被点的卡片）中心圆形展开，直到盖满面板。 */
+function revealTheme(apply, origin) {
+  const panel = origin?.closest('.panel');
+  if (reducedMotion() || !hostDocument.startViewTransition || !panel) return apply();
+  const card = origin.getBoundingClientRect();
+  const box = panel.getBoundingClientRect();
+  const x = card.left + card.width / 2;
+  const y = card.top + card.height / 2;
+  const radius = Math.hypot(Math.max(x - box.left, box.right - x), Math.max(y - box.top, box.bottom - y));
+  const style = hostDocument.createElement('style');
+  style.textContent = THEME_REVEAL_CSS;
+  hostDocument.head.append(style);
+  // 回调里等 Preact 渲染完（微任务之后）再截新画面
+  const transition = hostDocument.startViewTransition(() => {
+    apply();
+    return new Promise(resolve => setTimeout(resolve));
+  });
+  const cleanup = () => style.remove();
+  transition.finished.then(cleanup, cleanup);
+  transition.ready
+    .then(() =>
+      hostDocument.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: THEME_REVEAL_MS, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', pseudoElement: '::view-transition-new(root)' },
+      ),
+    )
+    .catch(error => {
+      // 连点时上一次过渡被跳过，新配色已直接生效，不算错误
+      if (error?.name !== 'AbortError') logWarn('换主题的过渡动画未能播放', error);
+    });
+}
 
 const PAGES = [
   { id: 'data', label: '变量', icon: 'db', Component: DataPage },
@@ -258,6 +293,7 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
   const [dialog, setDialog] = useState(null);
   const [themePref, setThemePrefState] = useState(() => readPref(PREF_THEME, 'auto'));
   const theme = useMemo(() => resolveTheme(themePref), [themePref]);
+  const [still, setStillState] = useState(() => readPref(PREF_REDUCE_MOTION, false) === true);
   const leaveGuard = useRef(null);
   const closing = useRef(false);
   const routeRef = useRef(route);
@@ -318,11 +354,16 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
     },
     setSubNav,
     root,
-    theme,
+    theme: theme.id,
     themePref,
-    setThemePref: pref => {
-      setThemePrefState(pref);
+    setThemePref: (pref, origin) => {
       writePref(PREF_THEME, pref);
+      revealTheme(() => setThemePrefState(pref), origin);
+    },
+    still,
+    setStill: on => {
+      setStillState(on);
+      writePref(PREF_REDUCE_MOTION, on);
     },
     debug,
     setDebug: on => {
@@ -340,7 +381,7 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
   const content = <Component key={route.page} />;
   return (
     <PanelContext.Provider value={api}>
-      <div class={cx('gvu', layout === 'phone' && 'is-phone')} data-theme={theme}>
+      <div class={cx('gvu', layout === 'phone' && 'is-phone', still && 'is-still')} data-theme={theme.id} style={theme.style}>
         <div class={cx('overlay', open && 'is-open')} onMouseDown={event => event.target === event.currentTarget && close()}>
           <div class={cx('panel', layout === 'desk' && 'is-desk')} role="dialog" aria-modal="true" aria-label={PANEL_TITLE} tabIndex={-1}>
             {layout === 'desk' ? (

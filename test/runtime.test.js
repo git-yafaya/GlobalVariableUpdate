@@ -1189,3 +1189,29 @@ test('清除：角色仍列着已删除的世界书时照常判断，不当作�
     globalThis.getCharWorldbookNames = original;
   }
 });
+
+test('角色列着不存在的世界书时，生成照常结算，不弹读取失败的提示', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  const warnings = [];
+  env.notifier.warning = (message, title) => warnings.push([title, message]);
+  const original = globalThis.getCharWorldbookNames;
+  const originalGet = globalThis.getWorldbook;
+  globalThis.getCharWorldbookNames = () => ({ primary: '没导入的内嵌书', additional: ['已删除的书'] });
+  // 与酒馆助手相同：书不在名单中时抛错
+  globalThis.getWorldbook = async name => {
+    if (!(name in env.books)) throw new Error(`未能找到世界书 '${name}'`);
+    return env.books[name];
+  };
+  try {
+    await env.generate('normal', () => {
+      env.chat.push(user('继续'));
+      return env.chat.push(ai(`正文${set('aaa', 8)}`)) - 1;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(valueOf(env, 3), 8);
+    assert.deepEqual(warnings, []);
+  } finally {
+    globalThis.getCharWorldbookNames = original;
+    globalThis.getWorldbook = originalGet;
+  }
+});

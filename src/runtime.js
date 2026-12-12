@@ -219,7 +219,13 @@ async function scanWorldbooks({ quiet = false } = {}) {
   const problems = [];
   const failed = [];
   const declared = [];
+  // 角色或聊天可能列着不存在的书（角色卡内嵌的书没有导入，或书已删除），里面没有 GVU 条目，不读也不提示
+  const known = new Set(getWorldbookNames());
   for (const name of activeWorldbookNames()) {
+    if (!known.has(name)) {
+      console.debug(`[GVU] 跳过不存在的世界书“${name}”`);
+      continue;
+    }
     let entries;
     try {
       entries = await getWorldbook(name);

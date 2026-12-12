@@ -17,9 +17,12 @@ async function readForEdit(worldbook) {
   return book;
 }
 
+/** 按条目的 uid 字段找条目：导入的原生书中 entries 的键可能与 uid 不同，酒馆助手报的是 uid。 */
+const entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find(entry => String(entry.uid) === String(uid));
+
 /** 取出仍是该种类、该 ID 的条目，否则说明条目已被删除或改了标题。 */
 function entryOf(book, uid, kind, id) {
-  const entry = book.entries?.[uid];
+  const entry = entryByUid(book, uid);
   const matched = entry && matchEntryComment(entry.comment);
   if (matched?.kind !== kind || matched.id !== id) throw staleError('条目已在别处删除或改了标题，请重新读取');
   return entry;
@@ -143,9 +146,9 @@ export async function saveEntries({ worldbook, id, structureUid }, edits, check,
   if (imported) init = setInitTexts(book, id, structure, init, imported.initTexts);
   checkEntries(check, structure, init);
   return writeAndConfirm(worldbook, book, saved => {
-    if (!imported) return changed.every(edit => saved.entries?.[edit.uid]?.content === edit.content);
+    if (!imported) return changed.every(edit => entryByUid(saved, edit.uid)?.content === edit.content);
     const declaration = declarationOf(saved, id);
-    const written = saved.entries?.[structureUid];
+    const written = entryByUid(saved, structureUid);
     return declaration.structure.includes(written) && String(written.uid) === String(structureUid) &&
       written.content === structure.content && sameEntryTexts(declaration.init, init);
   });
@@ -158,7 +161,7 @@ export async function createInitEntry({ worldbook, id, structureUid }, content) 
   if (declarationOf(book, id).init.length > 0) throw staleError('已有初始变量条目，请重新读取');
   const [entry] = setInitTexts(book, id, structure, [], [content]);
   return writeAndConfirm(worldbook, book, saved => {
-    const found = saved.entries?.[entry.uid];
+    const found = entryByUid(saved, entry.uid);
     return found?.comment === entry.comment && found?.content === content;
   });
 }

@@ -123,3 +123,12 @@ test('修改已有分类条目时只换正文并保持停用；别处改动、�
   env.books.空书 = { entries: {} };
   await assert.rejects(io.saveCategoryEntry('空书', null, '{}'), stale);
 });
+
+test('分类条目没有 content 字段时视同空正文，可以保存', async t => {
+  quick(t);
+  const category = entry(1, '[GVU分类]', { disable: true });
+  delete category.content;
+  env.books.书 = { entries: { 0: entry(0, '世界观'), 1: category } };
+  await io.saveCategoryEntry('书', { uid: 1, content: '' }, '新');
+  assert.equal(env.books.书.entries[1].content, '新');
+});

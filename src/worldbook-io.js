@@ -85,7 +85,7 @@ export async function saveCategoryEntry(name, baseline, text) {
     if (!template) throw staleError(`世界书“${name}”中已没有条目，请重新读取`);
     target = appendCategoryEntry(book, template, text);
   } else {
-    if (!current || !sameUid(current.uid, baseline.uid) || current.content !== baseline.content) throw staleError('分类已在别处修改，请重新读取');
+    if (!current || !sameUid(current.uid, baseline.uid) || (current.content ?? '') !== baseline.content) throw staleError('分类已在别处修改，请重新读取');
     current.content = text;
     current.disable = true;
   }

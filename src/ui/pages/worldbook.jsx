@@ -67,8 +67,7 @@ export function WorldbookPage() {
   const [draft, setDraft] = useState(null);
   const [collapsed, setCollapsed] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
-  // 开关排队写入：每次都读最新的书再写，前一次写完才写下一次，不会互相覆盖；读取和保存分类也等队列写完
-  const writes = useRef(Promise.resolve());
+  // 读写由 IO 层按书排队。这里只记当前页面尚未完成的开关，以免旧结果覆盖后续点击。
   const pendingWrites = useRef(0);
   const [stale, setStale] = useState(null);
   const [saveError, setSaveError] = useState(null);
@@ -91,7 +90,6 @@ export function WorldbookPage() {
     const seq = ++readSeq.current;
     setLoad(current => ({ status: 'loading', book: current.book }));
     try {
-      await writes.current;
       const loaded = await readWorldbook(name);
       if (seq !== readSeq.current) return;
       setLoad({ status: 'ready', book: loaded });
@@ -144,7 +142,7 @@ export function WorldbookPage() {
   const showDisable = disableByUid => setLoad(current => (current.status === 'ready' ? { ...current, book: withDisable(current.book, disableByUid) } : current));
 
   /** 开关先在页面上翻转，再排队写入；写入失败时翻回去。 */
-  const toggle = (list, enabled) => {
+  const toggle = async (list, enabled) => {
     if (busy || list.length === 0) return;
     const name = selected;
     const seq = readSeq.current;
@@ -152,21 +150,19 @@ export function WorldbookPage() {
     const before = new Map(list.map(entry => [String(entry.uid), Boolean(entry.disable)]));
     showDisable(new Map(targets.map(item => [String(item.uid), !enabled])));
     pendingWrites.current += 1;
-    writes.current = writes.current.then(async () => {
-      // 期间换了书或重新读取过：页面上已不是这本书的这份内容，不再改动显示
-      const shown = () => seq === readSeq.current;
-      try {
-        const result = await setEntriesEnabled(name, targets, enabled);
-        // 只换条目，分类仍以打开时为准；后面还有排队的开关时先不换，免得把它们已翻转的显示翻回去
-        if (pendingWrites.current === 1 && shown()) setLoad({ status: 'ready', book: result.book });
-        if (result.notice) notifier?.warning(result.notice, 'GVU');
-      } catch (error) {
-        if (shown()) showDisable(before);
+    const shown = () => seq === readSeq.current;
+    try {
+      const result = await setEntriesEnabled(name, targets, enabled);
+      if (pendingWrites.current === 1 && shown()) setLoad({ status: 'ready', book: result.book });
+      if (result.notice) notifier?.warning(result.notice, 'GVU');
+    } catch (error) {
+      if (shown()) {
+        showDisable(before);
         fail(error, '开关世界书条目失败');
-      } finally {
-        pendingWrites.current -= 1;
-      }
-    });
+      } else notifier?.error(`世界书“${name}”开关失败：${error.message}`, 'GVU');
+    } finally {
+      pendingWrites.current -= 1;
+    }
   };
 
   const edit = next => {
@@ -213,7 +209,6 @@ export function WorldbookPage() {
     setBusy(true);
     setSaveError(null);
     try {
-      await writes.current;
       const result = await saveCategoryEntry(selected, base.entry, categoryText(entries, draft));
       setLoad({ status: 'ready', book: result.book });
       setBase(baseOf(result.book));
@@ -410,7 +405,7 @@ export function WorldbookPage() {
     <Page crumb={crumb} lead={picker} actions={actions} footer={footer}>
       <div class={cx('wb', layout === 'desk' && 'is-desk')}>
         {bookList}
-        <div class={cx('wb-content', slow && 'is-loading')} inert={loading}>
+        <div class={cx('wb-content', slow && 'is-loading')} inert={loading || busy}>
           <p class="wb-note">{NOTE}</p>
           {books.error && <Banner kind="err">{books.error}</Banner>}
           {base?.error && <Banner kind="warn">分类条目无法读取：{base.error}。条目暂列在“未分类”，保存分类时会覆盖它。</Banner>}

@@ -32,6 +32,7 @@ test('不合格的包被整包拒绝并列出原因', () => {
     [pkg => delete pkg.gvu包, '不是 GVU 包'],
     [pkg => (pkg.gvu包 = 2), '格式版本'],
     [pkg => (pkg.正则[1].scriptName = '隐藏'), '重复'],
+    [pkg => (pkg.正则[1].scriptName = '\u200b美化'), '零宽空格'],
     [pkg => (pkg.世界书[0].正则 = ['不存在']), '不在包内'],
     [pkg => (pkg.世界书[0].内容 = { 条目: {} }), '缺少 entries'],
     [pkg => (pkg.世界书[0].名称 = 'a/b'), '文件名'],
@@ -94,6 +95,31 @@ test('名称比较与 SillyTavern 一致：不区分大小写和重音', () => {
 test('补齐酒馆助手读取世界书所需的 key 和 keysecondary', () => {
   const entry = validatePackage(demoPackage()).pkg.世界书[0].内容.entries[0];
   assert.deepEqual([entry.key, entry.keysecondary], [[], []]);
+});
+
+test('旧包缺少 uid 时用数字键补齐，已有 uid 保留，键可以与 uid 不同', () => {
+  const pkg = demoPackage();
+  const raw = pkg.世界书[0].内容.entries;
+  delete raw[0].uid;
+  raw[1] = { uid: 7 };
+  raw.extra = { uid: '8' };
+  const { pkg: normalized } = validatePackage(pkg);
+  const entries = normalized.世界书[0].内容.entries;
+  assert.deepEqual([entries[0].uid, entries[1].uid, entries.extra.uid], [0, 7, '8']);
+  assert.equal(Object.hasOwn(raw[0], 'uid'), false);
+});
+
+test('条目 uid 不合法、缺失且无法推断、补齐后与别条冲突时拒绝整包', () => {
+  for (const entries of [
+    { a: {} }, { 1: { uid: '' } }, { 1: { uid: null } }, { 1: { uid: -1 } }, { 1: { uid: 1.5 } },
+    { 1: { uid: true } }, { 1: { uid: '9007199254740992' } }, { 1: {}, 2: { uid: 1 } }, { a: { uid: 7 }, b: { uid: '7' } },
+  ]) {
+    const pkg = demoPackage();
+    pkg.世界书[0].内容.entries = entries;
+    const result = validatePackage(pkg);
+    assert.equal(result.ok, false, JSON.stringify(entries));
+    assert.match(result.errors.join('\n'), /uid/);
+  }
 });
 
 test('名称归一与 SillyTavern 相同：日文浊点不归为同名；改名结果须可用作文件名', () => {

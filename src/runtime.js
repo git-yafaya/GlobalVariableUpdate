@@ -1,5 +1,6 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
 import { logError, logWarn } from './debug-log.js';
+import { markWorldbookChanged, worldbookRevision } from './host.js';
 import { notifier } from './toast.js';
 import { tidyText } from './tidy.js';
 import {
@@ -14,6 +15,8 @@ import {
   parseStructureEntry,
   readEscapedJson,
   registeredIdsOf,
+  sameData,
+  statusPlaceholder,
   stripStatusPlaceholders,
   withStatusPlaceholders,
   renderData,
@@ -42,6 +45,9 @@ const state = {
   decls: new Map(),
   /** decls 属于哪个聊天；换了聊天、新的扫描完成之前不用旧聊天的声明 */
   declsChat: null,
+  /** 上次扫描时可读的全局名单和世界书保存次数，供变量页核对。 */
+  scannedBooks: [],
+  scannedVersion: -1,
   /** 已提示过的问题，避免每轮重复弹出 */
   reported: new Set(),
   /** 已提示过的被撤销指令（聊天身份 + 内容），重算同一楼时不再弹出 */
@@ -51,6 +57,8 @@ const state = {
   rejectionTimer: null,
   /** 生成期间待核对的楼层：消息本身 → 聊天身份，生成结束后回查 */
   touched: new Map(),
+  /** 删除候选后，助手的变量没有前移。从这个槽位起，已有登记不能证明数据属于当前正文。 */
+  shiftedFrom: new WeakMap(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
   round: null,
   /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
@@ -68,8 +76,8 @@ const state = {
   floorCache: null,
   /** 延后的改动等生成状态解除的计时器：宿主没有发结束事件（上锁前退出、结束后才解除标记）时也能处理 */
   touchedTimer: null,
-  /** 世界书保存的次数（WORLDINFO_UPDATED），清除前的核对期间有保存时作废 */
-  worldinfoVersion: 0,
+  /** 清理时只记下受影响的楼层和 ID，不保留数据副本，也不写入聊天。 */
+  clearedIds: new WeakMap(),
 };
 
 const hostWindow = window.parent ?? window;
@@ -164,6 +172,11 @@ export function currentChatKey() {
  */
 const activeWorldbookNames = () => [...new Set(getGlobalWorldbookNames())];
 
+function availableBooks() {
+  const known = new Set(getWorldbookNames());
+  return activeWorldbookNames().filter(name => known.has(name));
+}
+
 /**
  * 世界书页列出的书：与扫描时相同，只有开启的全局世界书。
  * @returns {{name: string}[]}
@@ -190,12 +203,9 @@ async function scanWorldbooks({ quiet = false } = {}) {
   const failed = [];
   const declared = [];
   // 全局名单中可能还留着已删除的书，里面没有 GVU 条目，不读也不提示
-  const known = new Set(getWorldbookNames());
-  for (const name of activeWorldbookNames()) {
-    if (!known.has(name)) {
-      console.debug(`[GVU] 跳过不存在的世界书“${name}”`);
-      continue;
-    }
+  const names = availableBooks();
+  const version = worldbookRevision;
+  for (const name of names) {
     let entries;
     try {
       entries = await getWorldbook(name);
@@ -236,6 +246,8 @@ async function scanWorldbooks({ quiet = false } = {}) {
     report(problems);
     state.decls = decls;
     state.declsChat = chatKey;
+    state.scannedBooks = names;
+    state.scannedVersion = version;
   }
   return { decls, mentioned, problems, failed, seq, declared };
 }
@@ -281,8 +293,8 @@ function findParentRecord(id, beforeFloor) {
   for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
     const record = ownRecord(readFloorVariables(floor), id);
     if (!record) continue;
-    if (isAssistantFloor(floor)) return record;
-    userFloorRecord ??= record;
+    if (isAssistantFloor(floor)) return { ...record, floor };
+    userFloorRecord ??= { ...record, floor };
   }
   return userFloorRecord;
 }
@@ -302,16 +314,17 @@ function isForeignAt(floor, id) {
 }
 
 /**
- * 目标楼层的父层数据：最近一个有记录的楼层。之前没有记录时（初次挂载，或旧楼层的数据被清除），
- * 从初始变量起依次应用之前各 AI 楼层正文中的更新块重建；正文中没有块时就是初始变量。
+ * 清理后切换早期候选，可能只恢复了其中一楼。接续最近的记录后，仍须补算它与目标之间缺失的 AI 楼层。
  */
 function parentBase(decl, floor) {
   const parent = findParentRecord(decl.id, floor);
-  if (parent) return conformData(decl.schema, parent.data, decl.defaultData);
-  let data = structuredClone(decl.defaultData);
-  for (let index = 0; index < floor; index += 1) {
+  let data = parent ? conformData(decl.schema, parent.data, decl.defaultData) : structuredClone(decl.defaultData);
+  for (let index = parent ? parent.floor + 1 : 0; index < floor; index += 1) {
     const message = isAssistantFloor(index);
-    if (message) data = settleBlocks(decl, data, blocksIn(message.message)).data;
+    if (!message) continue;
+    // 有父层时，停用期间未登记的更新块不能混进下一轮。重载后可通过旧回复上保留的状态栏占位符识别已处理过的 ID。
+    if (parent && !state.clearedIds.get(tavernContext().chat[index])?.has(decl.id) && !message.message.includes(statusPlaceholder(decl.id))) continue;
+    data = settleBlocks(decl, data, blocksIn(message.message)).data;
   }
   return data;
 }
@@ -542,9 +555,12 @@ function ensureFloorConsistent(messageId) {
   return withFloorCache(() => {
     if (!isAssistantFloor(messageId) || state.decls.size === 0 || state.declsChat !== currentChatKey()) return false;
     const variables = readFloorVariables(messageId);
-    const due = new Map(
-      [...state.decls].filter(([id]) => !isForeignAt(messageId, id) && (findParentRecord(id, messageId) || hasBlocksThrough(id, messageId))),
-    );
+    const message = tavernContext().chat[messageId];
+    const shifted = (message.swipe_id ?? 0) >= (state.shiftedFrom.get(message) ?? Infinity);
+    const due = new Map([...state.decls].filter(([id]) => {
+      if (isForeignAt(messageId, id)) return false;
+      return (shifted && ownRecord(variables, id)) || findParentRecord(id, messageId) || hasBlocksThrough(id, messageId);
+    }));
     if (due.size === 0) return false;
     const before = Object.fromEntries([...due.keys()].map(id => [id, JSON.stringify(variables[id])]));
     settleFloor(messageId, due);
@@ -747,15 +763,14 @@ function chatLocator() {
   return ['/api/chats/get', { ch_name: character?.name, file_name: chatId, avatar_url: character?.avatar }];
 }
 
-/** 从服务器读回清除时的聊天，确认其中已没有这些 ID 的登记。 */
-async function savedChatHasNone([url, body], ids) {
+/** 读回操作开始时的聊天。单聊和群聊的首行都是聊天头，第 0 楼从第二行开始。 */
+async function readSavedChat([url, body]) {
   const context = tavernContext();
   const response = await hostWindow.fetch(url, { method: 'POST', headers: context.getRequestHeaders(), body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`读取聊天返回 ${response.status}`);
   const lines = await response.json();
   if (!Array.isArray(lines) || lines.length < 2) throw new Error('服务器上的聊天为空');
-  const remaining = countRegisteredIds(lines);
-  return ids.every(id => !remaining.has(id));
+  return lines.slice(1);
 }
 
 /** 保存聊天并读回核对；SillyTavern 的保存在超时或请求失败时不会报错，且总是保存当时打开的聊天。 */
@@ -766,7 +781,8 @@ async function saveClearedChat(chatKey, locator, ids) {
     if (currentChatKey() !== chatKey) break;
     try {
       await context.saveChat();
-      if (await savedChatHasNone(locator, ids)) return true;
+      const remaining = countRegisteredIds(await readSavedChat(locator));
+      if (ids.every(id => !remaining.has(id))) return true;
     } catch (error) {
       lastError = error;
     }
@@ -781,10 +797,10 @@ async function saveClearedChat(chatKey, locator, ids) {
  * @returns {Promise<{changed: number, saved: boolean}>}
  */
 export async function clearStoredIds(ids, chatKey) {
-  const version = state.worldinfoVersion;
+  const version = worldbookRevision;
   const check = await readMentionedIds();
   if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新选择');
-  if (state.worldinfoVersion !== version) throw new Error('核对期间有世界书被保存，请再试一次');
+  if (worldbookRevision !== version) throw new Error('核对期间有世界书被保存，请再试一次');
   if (check.failed.length > 0) throw new Error(`读取世界书“${check.failed.join('、')}”失败，无法确认 ID 是否已取消挂载`);
   if (!sameList(check.names, activeWorldbookNames())) throw new Error('世界书的挂载状态在核对期间有变化，请再试一次');
   if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再清除');
@@ -884,7 +900,10 @@ export async function clearOldFloors() {
     if (Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
   }
   if (recent.length < 2) return { changed: 0, keptFrom: null };
-  const changed = clearRegisteredIds(tavernContext().chat, null, recent[1]);
+  const changed = clearRegisteredIds(tavernContext().chat, null, recent[1], (message, ids) => {
+    if (!state.clearedIds.has(message)) state.clearedIds.set(message, new Set());
+    for (const id of ids) state.clearedIds.get(message).add(id);
+  });
   if (changed > 0) await tavernContext().saveChat();
   return { changed, keptFrom: recent[1] };
 }
@@ -913,6 +932,14 @@ const STALE_MESSAGE = '回复已变化，请重新修改';
 const FOREIGN_MESSAGE = '与其他扩展的变量同名，不能修改';
 const staleError = () => Object.assign(new Error(STALE_MESSAGE), { stale: true });
 
+/** 切换全局书不一定触发聊天切换。只在名单或书的内容变动后重扫，避免重复展开初始变量宏。 */
+async function refreshDataDeclarations(chatKey) {
+  const changed = () => state.scannedVersion !== worldbookRevision || !sameList(state.scannedBooks, availableBooks());
+  if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新打开');
+  if (state.declsChat !== chatKey || changed()) await scanWorldbooks({ quiet: true });
+  if (currentChatKey() !== chatKey || state.declsChat !== chatKey || changed()) throw new Error('聊天或世界书已变化，请重新读取');
+}
+
 /** 最后一个 AI 楼层；没有时为 -1。下一轮生成从这里接续，面板只改这一楼。 */
 function latestAssistantFloor() {
   for (let floor = lastMessageId(); floor >= 0; floor -= 1) if (isAssistantFloor(floor)) return floor;
@@ -939,6 +966,7 @@ export async function readDataPage() {
   const chatKey = currentChatKey();
   if (!chatKey) return { chat: false };
   const { ids: stored, blocked, unsaved } = await listStoredIds();
+  await refreshDataDeclarations(chatKey);
   return withFloorCache(() => {
     const ready = state.declsChat === chatKey;
     const floor = latestAssistantFloor();
@@ -972,7 +1000,8 @@ export async function readDataPage() {
       });
     }
     const json = Object.fromEntries(items.filter(item => item.mounted && item.data !== null).map(item => [item.id, JSON.stringify(item.data)]));
-    return { chat: true, ready, floor, blocked, unsaved, items, snapshot: { chatKey, floor, message, swipeId: message?.swipe_id ?? 0, text, json } };
+    const books = Object.fromEntries(decls.map(decl => [decl.id, decl.worldbook]));
+    return { chat: true, ready, floor, blocked, unsaved, items, snapshot: { chatKey, floor, message, swipeId: message?.swipe_id ?? 0, text, json, books } };
   });
 }
 
@@ -990,7 +1019,8 @@ export function readDebugInfo() {
     const dataById = new Map();
     const blocks = (floor >= 0 ? blocksIn(isAssistantFloor(floor).message) : []).map(block => {
       const decl = ready ? state.decls.get(block.id) : undefined;
-      if (block.error || !decl) return { id: block.id, error: block.error ?? '当前聊天没有挂载这个 ID', applied: 0, rejected: [], ignored: [] };
+      const error = block.error ?? (!decl ? '当前聊天没有挂载这个 ID' : isForeignAt(floor, block.id) ? '与其他扩展的变量同名，已跳过' : null);
+      if (error) return { id: block.id, error, applied: 0, rejected: [], ignored: [] };
       const result = applyPatch(decl.schema, dataById.get(block.id) ?? parentBase(decl, floor), block.operations);
       dataById.set(block.id, result.data);
       const rejected = result.rejected.map(({ operation, reason }) => ({ path: typeof operation?.path === 'string' ? operation.path : null, reason }));
@@ -1023,6 +1053,7 @@ function prepareManualWrite(id, snapshot) {
   if (snapshot?.chatKey !== currentChatKey()) throw new Error('聊天已切换，请重新打开');
   const decl = state.decls.get(id);
   if (!decl) throw new Error(`${id} 未挂载，不能修改`);
+  if (snapshot.books[id] !== decl.worldbook) throw staleError();
   const target = withFloorCache(() => {
     const floor = latestAssistantFloor();
     if (floor < 0) throw new Error('收到第一条回复后可修改');
@@ -1046,16 +1077,40 @@ function prepareManualWrite(id, snapshot) {
  * 写入新正文，再显式重算该楼（setChatMessages 不发 MESSAGE_UPDATED），刷新其后用户楼中复制来的数据，最后保存聊天。
  * 只重算这个 ID：正文中只有它的补丁变了。
  */
-async function writeEdit({ decl, floor, text, message }, ops) {
-  const next = withEditedPatch(text, decl.id, ops, readJsonOrYaml);
+async function writeEdit({ decl, floor, text, message }, edit, parent, snapshot) {
+  const id = decl.id;
+  let next = withEditedPatch(text, id, edit.ops, readJsonOrYaml);
+  if (floor > 0 && stripStatusPlaceholders(next).trim()) {
+    const ids = registeredIdsOf(readFloorVariables(floor));
+    if (!ids.includes(id)) ids.push(id);
+    next = withStatusPlaceholders(next, ids);
+  }
+  // 未闭合的分析段可能吞掉新追加的块。须让整个新正文走一遍实际解析流程，不能只预演指令。
+  if (!sameData(settleBlocks(decl, parent, blocksIn(next)).data, edit.data)) {
+    throw new Error('修改后的正文无法还原所填数据，请检查回复中未闭合或嵌套的更新块');
+  }
+  const { chatKey, swipeId } = snapshot;
+  const locator = chatLocator();
   if (next !== text) await setChatMessages([{ message_id: floor, message: next }], { refresh: 'affected' });
-  if (tavernContext().chat[floor] !== message) throw staleError();
+  if (currentChatKey() !== chatKey || tavernContext().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId ||
+      latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
   withFloorCache(() => {
-    settleFloor(floor, new Map([[decl.id, decl]]));
+    if (!settleFloor(floor, new Map([[id, decl]])) || !sameData(ownRecord(readFloorVariables(floor), id)?.data, edit.data)) throw staleError();
     for (let later = floor + 1; later <= lastMessageId(); later += 1) refreshCopies(later);
   });
   renderDisplay(floor);
-  await tavernContext().saveChat();
+  // 酒馆的 saveChat 在超时和部分失败时也正常返回。按开始时的聊天、候选及正文核对，失败时允许重试本次修改。
+  try {
+    await tavernContext().saveChat();
+    const saved = (await readSavedChat(locator))[floor];
+    const record = ownRecord(saved?.variables?.[swipeId] ?? {}, id);
+    if (saved?.mes !== next || (saved.swipe_id ?? 0) !== swipeId || !sameData(record?.data, edit.data)) {
+      throw new Error('读回的回复或变量与修改不一致');
+    }
+  } catch (error) {
+    const retrySnapshot = { ...snapshot, text: next, json: { ...snapshot.json, [id]: JSON.stringify(edit.data) } };
+    throw Object.assign(new Error(`本页已修改，未能确认聊天保存，请重试：${error.message}`), { retrySnapshot });
+  }
 }
 
 /**
@@ -1068,15 +1123,17 @@ async function writeEdit({ decl, floor, text, message }, ops) {
  * @returns {Promise<{floor: number, data: object, adjusted: boolean}>} adjusted 表示有值被调整（如越界取了边界）
  */
 export async function saveManualEdit(id, desired, snapshot, origins) {
+  await refreshDataDeclarations(snapshot?.chatKey);
   const target = prepareManualWrite(id, snapshot);
   const { decl, floor, text } = target;
-  const edit = withFloorCache(() => editPatch(decl, parentBase(decl, floor), text, desired, { origins, readPatch: readJsonOrYaml }));
+  const parent = withFloorCache(() => parentBase(decl, floor));
+  const edit = editPatch(decl, parent, text, desired, { origins, readPatch: readJsonOrYaml });
   if (edit.rejected.length > 0) {
     const { operation, reason } = edit.rejected[0];
     // 按结构校验的原因已带路径
     throw new Error(`修改未通过校验：${reason.startsWith('/') ? reason : `${operation?.path}：${reason}`}`);
   }
-  await writeEdit(target, edit.ops);
+  await writeEdit(target, edit, parent, snapshot);
   return { floor, data: edit.data, adjusted: edit.adjusted };
 }
 
@@ -1193,6 +1250,7 @@ function onSwipeDeleted({ messageId, swipeId }) {
     else if (swipeId === round.swipeId) round.lost = true;
   }
   const message = tavernContext().chat[messageId];
+  if (message) state.shiftedFrom.set(message, Math.min(swipeId, state.shiftedFrom.get(message) ?? Infinity));
   if (message && Array.isArray(message.swipes) && message.mes !== message.swipes[message.swipe_id ?? 0]) return;
   recheckFloor(messageId);
 }
@@ -1206,12 +1264,7 @@ eventOn(tavern_events.MESSAGE_RECEIVED, guarded('结算更新块', onMessageRece
 eventOn(tavern_events.MESSAGE_SWIPED, guarded('重算楼层', messageId => recheckFloor(Number(messageId))));
 eventOn(tavern_events.MESSAGE_UPDATED, guarded('刷新楼层显示', onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded('删除候选', onSwipeDeleted));
-eventOn(
-  tavern_events.WORLDINFO_UPDATED,
-  guarded('世界书更新', () => {
-    state.worldinfoVersion += 1;
-  }),
-);
+eventOn(tavern_events.WORLDINFO_UPDATED, markWorldbookChanged);
 eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED, guarded('显示数据', messageId => renderDisplay(messageId)));
 eventOn(tavern_events.MORE_MESSAGES_LOADED, guarded('显示数据', renderAllDisplays));
 /** 重新扫描当前聊天的世界书，重算最后一楼并刷新显示。 */

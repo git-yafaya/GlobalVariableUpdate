@@ -18,6 +18,8 @@ const REGEX_BOOLEAN_FIELDS = ['disabled', 'markdownOnly', 'promptOnly', 'runOnEd
 const RESERVED_PACKAGE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 const isNonEmptyString = value => typeof value === 'string' && value.trim() !== '';
+// 提示词模板的临时正则在保存核对时会被过滤，打包或导入同前缀的规则会让重试反复追加。
+export const isTemporaryRegex = script => typeof script?.scriptName === 'string' && script.scriptName.startsWith('\u200b');
 
 /**
  * 名称比较与 SillyTavern 一致（utils.js compareIgnoreCaseAndAccents），只去掉组合重音符号并忽略大小写；
@@ -67,6 +69,7 @@ function validateRegex(regex, label) {
   if (!isObject(regex)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(regex.scriptName)) errors.push(`${label}缺少名称 scriptName`);
+  else if (isTemporaryRegex(regex)) errors.push(`${label}的名称以临时正则专用的零宽空格（U+200B）开头，请改名后再试`);
   if (typeof regex.findRegex !== 'string' || regex.findRegex === '') errors.push(`${label}缺少查找正则 findRegex`);
   if (typeof regex.replaceString !== 'string') errors.push(`${label}的替换内容 replaceString 不是字符串`);
   if (!Array.isArray(regex.placement) || !regex.placement.every(value => VALID_PLACEMENTS.has(value))) {
@@ -99,6 +102,13 @@ function entryProblem(entry) {
   return null;
 }
 
+/** 只有旧包缺少 uid 时才用 entries 的数字键补齐。数字与数字字符串按同一个 uid 核对。 */
+export function entryUid(entry, key) {
+  const raw = entry?.uid === undefined ? key : entry.uid;
+  const uid = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  return Number.isSafeInteger(uid) && uid >= 0 ? uid : null;
+}
+
 function validateWorldbook(book, label, regexNames, schemaIds) {
   if (!isObject(book)) return [`${label}不是对象`];
   const errors = [];
@@ -107,14 +117,19 @@ function validateWorldbook(book, label, regexNames, schemaIds) {
   if (!isObject(book.内容) || !isObject(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
-    const entries = Object.values(book.内容.entries);
+    const entries = Object.entries(book.内容.entries);
+    const uids = new Set();
     if (entries.length > MAX_ENTRIES_PER_BOOK) errors.push(`${label}的条目超过 ${MAX_ENTRIES_PER_BOOK} 条`);
-    for (const [index, entry] of entries.entries()) {
+    for (const [index, [key, entry]] of entries.entries()) {
       const problem = entryProblem(entry);
       if (problem) {
         errors.push(`${label}的第 ${index + 1} 个条目${problem}`);
         continue;
       }
+      const uid = entryUid(entry, key);
+      if (uid === null) errors.push(`${label}的第 ${index + 1} 个条目缺少有效的 uid`);
+      else if (uids.has(uid)) errors.push(`${label}的条目 uid ${uid} 重复`);
+      else uids.add(uid);
       const matched = matchEntryComment(entry.comment ?? '');
       if (matched?.kind !== 'structure') continue;
       // 初始变量可能含宏，展开后才能解析，挂载后由运行时校验
@@ -180,7 +195,10 @@ export function validatePackage(raw) {
 /** 酒馆助手读取世界书时直接对每个条目的 key、keysecondary 调用 map，缺少时整本书读取失败，补成空数组。 */
 function withEntryDefaults(book) {
   const entries = Object.fromEntries(
-    Object.entries(book.内容.entries).map(([uid, entry]) => [uid, { ...entry, key: entry.key ?? [], keysecondary: entry.keysecondary ?? [] }]),
+    Object.entries(book.内容.entries).map(([key, entry]) => [
+      key,
+      { ...entry, uid: entry.uid ?? entryUid(entry, key), key: entry.key ?? [], keysecondary: entry.keysecondary ?? [] },
+    ]),
   );
   return { ...book, 内容: { ...book.内容, entries } };
 }

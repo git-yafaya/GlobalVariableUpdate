@@ -46,6 +46,10 @@ function onDebugLog(listener) {
 var hostWindow = window.parent ?? window;
 var hostDocument = hostWindow.document;
 var tavern = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
+var worldbookRevision = 0;
+function markWorldbookChanged() {
+  worldbookRevision += 1;
+}
 
 // src/ui/themes.js
 var THEMES = {
@@ -739,6 +743,7 @@ ${THEME_RULES}
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bar { flex: none; display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }
 .bar.has-back { padding-left: 12px; gap: 6px; }
+.bar > .toolbar-start, .bar > .toolbar-end { display: contents; }
 .crumb { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
 .crumb > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumb .sep { color: var(--faint); }
@@ -2122,7 +2127,7 @@ function saveAsAction(current2, target2, exists) {
 function leafSources(node, path = "", found = /* @__PURE__ */ new Map()) {
   if (node.kind === "leaf") found.set(path || "/", formatLeaf(node));
   else if (node.kind === "dynamic") leafSources(node.item, `${path}/*`, found);
-  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path}/${key}`, found);
+  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path}/${escapeSegment(key)}`, found);
   return found;
 }
 function structureChanges(before, after) {
@@ -2527,9 +2532,10 @@ var STATUS_PLACEHOLDER_ID = /<GlobalStatusPlaceHolderImpl_([a-z][a-z0-9_]{0,31})
 var lastSettlingBlock = (blocks, id) => blocks.findLast((block) => block.id === id && !block.error);
 function patchText(ops) {
   if (ops.length === 0) return "<GVUJSONPatch>\n[]\n</GVUJSONPatch>";
+  const lines = ops.map((op) => "  " + JSON.stringify(op).replaceAll("<", "\\u003c"));
   return `<GVUJSONPatch>
 [
-${ops.map((op) => `  ${JSON.stringify(op)}`).join(",\n")}
+${lines.join(",\n")}
 ]
 </GVUJSONPatch>`;
 }
@@ -2577,7 +2583,7 @@ function countRegisteredIds(chat) {
   }
   return counts;
 }
-function clearRegisteredIds(chat, requested, until = chat.length) {
+function clearRegisteredIds(chat, requested, until = chat.length, onClear) {
   const ids = requested?.filter((id) => checkId(id) === null);
   let changed = 0;
   for (const message of chat.slice(0, until)) {
@@ -2585,6 +2591,7 @@ function clearRegisteredIds(chat, requested, until = chat.length) {
       const registry = variables[REGISTRY_KEY];
       const targets = (ids ?? registeredIdsOf(variables)).filter((id) => typeof registry === "object" && registry !== null && Object.hasOwn(registry, id));
       if (targets.length === 0) continue;
+      onClear?.(message, targets);
       for (const id of targets) {
         delete variables[id];
         delete registry[id];
@@ -2611,6 +2618,9 @@ var state = {
   decls: /* @__PURE__ */ new Map(),
   /** decls 属于哪个聊天；换了聊天、新的扫描完成之前不用旧聊天的声明 */
   declsChat: null,
+  /** 上次扫描时可读的全局名单和世界书保存次数，供变量页核对。 */
+  scannedBooks: [],
+  scannedVersion: -1,
   /** 已提示过的问题，避免每轮重复弹出 */
   reported: /* @__PURE__ */ new Set(),
   /** 已提示过的被撤销指令（聊天身份 + 内容），重算同一楼时不再弹出 */
@@ -2620,6 +2630,8 @@ var state = {
   rejectionTimer: null,
   /** 生成期间待核对的楼层：消息本身 → 聊天身份，生成结束后回查 */
   touched: /* @__PURE__ */ new Map(),
+  /** 删除候选后，助手的变量没有前移。从这个槽位起，已有登记不能证明数据属于当前正文。 */
+  shiftedFrom: /* @__PURE__ */ new WeakMap(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
   round: null,
   /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
@@ -2637,8 +2649,8 @@ var state = {
   floorCache: null,
   /** 延后的改动等生成状态解除的计时器：宿主没有发结束事件（上锁前退出、结束后才解除标记）时也能处理 */
   touchedTimer: null,
-  /** 世界书保存的次数（WORLDINFO_UPDATED），清除前的核对期间有保存时作废 */
-  worldinfoVersion: 0
+  /** 清理时只记下受影响的楼层和 ID，不保留数据副本，也不写入聊天。 */
+  clearedIds: /* @__PURE__ */ new WeakMap()
 };
 var hostWindow2 = window.parent ?? window;
 var tavernContext = () => (globalThis.SillyTavern ?? hostWindow2.SillyTavern).getContext();
@@ -2698,6 +2710,10 @@ function currentChatKey() {
   return `char:${context.characters?.[context.characterId]?.avatar ?? context.characterId}:${chatId}`;
 }
 var activeWorldbookNames = () => [...new Set(getGlobalWorldbookNames())];
+function availableBooks() {
+  const known = new Set(getWorldbookNames());
+  return activeWorldbookNames().filter((name) => known.has(name));
+}
 var mountedWorldbooks = () => activeWorldbookNames().map((name) => ({ name }));
 var entryInfo = (entry) => ({ uid: entry.uid, comment: entry.name, content: entry.content });
 async function scanWorldbooks({ quiet = false } = {}) {
@@ -2708,12 +2724,9 @@ async function scanWorldbooks({ quiet = false } = {}) {
   const problems = [];
   const failed = [];
   const declared = [];
-  const known = new Set(getWorldbookNames());
-  for (const name of activeWorldbookNames()) {
-    if (!known.has(name)) {
-      console.debug(`[GVU] 跳过不存在的世界书“${name}”`);
-      continue;
-    }
+  const names = availableBooks();
+  const version = worldbookRevision;
+  for (const name of names) {
     let entries2;
     try {
       entries2 = await getWorldbook(name);
@@ -2753,6 +2766,8 @@ async function scanWorldbooks({ quiet = false } = {}) {
     report(problems);
     state.decls = decls;
     state.declsChat = chatKey;
+    state.scannedBooks = names;
+    state.scannedVersion = version;
   }
   return { decls, mentioned, problems, failed, seq, declared };
 }
@@ -2785,8 +2800,8 @@ function findParentRecord(id, beforeFloor) {
   for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
     const record2 = ownRecord(readFloorVariables(floor), id);
     if (!record2) continue;
-    if (isAssistantFloor(floor)) return record2;
-    userFloorRecord ??= record2;
+    if (isAssistantFloor(floor)) return { ...record2, floor };
+    userFloorRecord ??= { ...record2, floor };
   }
   return userFloorRecord;
 }
@@ -2802,11 +2817,12 @@ function isForeignAt(floor, id) {
 }
 function parentBase(decl, floor) {
   const parent = findParentRecord(decl.id, floor);
-  if (parent) return conformData(decl.schema, parent.data, decl.defaultData);
-  let data = structuredClone(decl.defaultData);
-  for (let index = 0; index < floor; index += 1) {
+  let data = parent ? conformData(decl.schema, parent.data, decl.defaultData) : structuredClone(decl.defaultData);
+  for (let index = parent ? parent.floor + 1 : 0; index < floor; index += 1) {
     const message = isAssistantFloor(index);
-    if (message) data = settleBlocks(decl, data, blocksIn(message.message)).data;
+    if (!message) continue;
+    if (parent && !state.clearedIds.get(tavernContext().chat[index])?.has(decl.id) && !message.message.includes(statusPlaceholder(decl.id))) continue;
+    data = settleBlocks(decl, data, blocksIn(message.message)).data;
   }
   return data;
 }
@@ -2975,9 +2991,12 @@ function ensureFloorConsistent(messageId) {
   return withFloorCache(() => {
     if (!isAssistantFloor(messageId) || state.decls.size === 0 || state.declsChat !== currentChatKey()) return false;
     const variables = readFloorVariables(messageId);
-    const due = new Map(
-      [...state.decls].filter(([id]) => !isForeignAt(messageId, id) && (findParentRecord(id, messageId) || hasBlocksThrough(id, messageId)))
-    );
+    const message = tavernContext().chat[messageId];
+    const shifted = (message.swipe_id ?? 0) >= (state.shiftedFrom.get(message) ?? Infinity);
+    const due = new Map([...state.decls].filter(([id]) => {
+      if (isForeignAt(messageId, id)) return false;
+      return shifted && ownRecord(variables, id) || findParentRecord(id, messageId) || hasBlocksThrough(id, messageId);
+    }));
     if (due.size === 0) return false;
     const before = Object.fromEntries([...due.keys()].map((id) => [id, JSON.stringify(variables[id])]));
     settleFloor(messageId, due);
@@ -3131,14 +3150,13 @@ function chatLocator() {
   const character = context.characters?.[context.characterId];
   return ["/api/chats/get", { ch_name: character?.name, file_name: chatId, avatar_url: character?.avatar }];
 }
-async function savedChatHasNone([url, body], ids) {
+async function readSavedChat([url, body]) {
   const context = tavernContext();
   const response = await hostWindow2.fetch(url, { method: "POST", headers: context.getRequestHeaders(), body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`读取聊天返回 ${response.status}`);
   const lines = await response.json();
   if (!Array.isArray(lines) || lines.length < 2) throw new Error("服务器上的聊天为空");
-  const remaining = countRegisteredIds(lines);
-  return ids.every((id) => !remaining.has(id));
+  return lines.slice(1);
 }
 async function saveClearedChat(chatKey, locator, ids) {
   const context = tavernContext();
@@ -3147,7 +3165,8 @@ async function saveClearedChat(chatKey, locator, ids) {
     if (currentChatKey() !== chatKey) break;
     try {
       await context.saveChat();
-      if (await savedChatHasNone(locator, ids)) return true;
+      const remaining = countRegisteredIds(await readSavedChat(locator));
+      if (ids.every((id) => !remaining.has(id))) return true;
     } catch (error) {
       lastError = error;
     }
@@ -3156,10 +3175,10 @@ async function saveClearedChat(chatKey, locator, ids) {
   return false;
 }
 async function clearStoredIds(ids, chatKey) {
-  const version = state.worldinfoVersion;
+  const version = worldbookRevision;
   const check = await readMentionedIds();
   if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新选择");
-  if (state.worldinfoVersion !== version) throw new Error("核对期间有世界书被保存，请再试一次");
+  if (worldbookRevision !== version) throw new Error("核对期间有世界书被保存，请再试一次");
   if (check.failed.length > 0) throw new Error(`读取世界书“${check.failed.join("、")}”失败，无法确认 ID 是否已取消挂载`);
   if (!sameList(check.names, activeWorldbookNames())) throw new Error("世界书的挂载状态在核对期间有变化，请再试一次");
   if (isGenerating()) throw new Error("正在生成回复，请在生成结束后再清除");
@@ -3171,14 +3190,14 @@ async function clearStoredIds(ids, chatKey) {
   for (const id of ids) state.decls.delete(id);
   void refreshChat();
   const seq = ++state.clearSeq;
-  const pending = state.pendingClear.get(chatKey) ?? /* @__PURE__ */ new Map();
-  for (const id of ids) pending.set(id, seq);
-  state.pendingClear.set(chatKey, pending);
-  const unsaved = [...pending.keys()];
+  const pending2 = state.pendingClear.get(chatKey) ?? /* @__PURE__ */ new Map();
+  for (const id of ids) pending2.set(id, seq);
+  state.pendingClear.set(chatKey, pending2);
+  const unsaved = [...pending2.keys()];
   const saved = await saveClearedChat(chatKey, locator, unsaved);
   if (saved) {
-    for (const [id, owner] of pending) if (owner <= seq) pending.delete(id);
-    if (pending.size === 0 && state.pendingClear.get(chatKey) === pending) state.pendingClear.delete(chatKey);
+    for (const [id, owner] of pending2) if (owner <= seq) pending2.delete(id);
+    if (pending2.size === 0 && state.pendingClear.get(chatKey) === pending2) state.pendingClear.delete(chatKey);
   }
   return { changed, saved };
 }
@@ -3233,7 +3252,10 @@ async function clearOldFloors() {
     if (Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
   }
   if (recent.length < 2) return { changed: 0, keptFrom: null };
-  const changed = clearRegisteredIds(tavernContext().chat, null, recent[1]);
+  const changed = clearRegisteredIds(tavernContext().chat, null, recent[1], (message, ids) => {
+    if (!state.clearedIds.has(message)) state.clearedIds.set(message, /* @__PURE__ */ new Set());
+    for (const id of ids) state.clearedIds.get(message).add(id);
+  });
   if (changed > 0) await tavernContext().saveChat();
   return { changed, keptFrom: recent[1] };
 }
@@ -3251,6 +3273,12 @@ async function reloadInitialData() {
 var STALE_MESSAGE = "回复已变化，请重新修改";
 var FOREIGN_MESSAGE = "与其他扩展的变量同名，不能修改";
 var staleError = () => Object.assign(new Error(STALE_MESSAGE), { stale: true });
+async function refreshDataDeclarations(chatKey) {
+  const changed = () => state.scannedVersion !== worldbookRevision || !sameList(state.scannedBooks, availableBooks());
+  if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新打开");
+  if (state.declsChat !== chatKey || changed()) await scanWorldbooks({ quiet: true });
+  if (currentChatKey() !== chatKey || state.declsChat !== chatKey || changed()) throw new Error("聊天或世界书已变化，请重新读取");
+}
 function latestAssistantFloor() {
   for (let floor = lastMessageId(); floor >= 0; floor -= 1) if (isAssistantFloor(floor)) return floor;
   return -1;
@@ -3264,6 +3292,7 @@ async function readDataPage() {
   const chatKey = currentChatKey();
   if (!chatKey) return { chat: false };
   const { ids: stored, blocked, unsaved } = await listStoredIds();
+  await refreshDataDeclarations(chatKey);
   return withFloorCache(() => {
     const ready = state.declsChat === chatKey;
     const floor = latestAssistantFloor();
@@ -3297,7 +3326,8 @@ async function readDataPage() {
       });
     }
     const json = Object.fromEntries(items.filter((item) => item.mounted && item.data !== null).map((item) => [item.id, JSON.stringify(item.data)]));
-    return { chat: true, ready, floor, blocked, unsaved, items, snapshot: { chatKey, floor, message, swipeId: message?.swipe_id ?? 0, text, json } };
+    const books = Object.fromEntries(decls.map((decl) => [decl.id, decl.worldbook]));
+    return { chat: true, ready, floor, blocked, unsaved, items, snapshot: { chatKey, floor, message, swipeId: message?.swipe_id ?? 0, text, json, books } };
   });
 }
 function readDebugInfo() {
@@ -3309,7 +3339,8 @@ function readDebugInfo() {
     const dataById = /* @__PURE__ */ new Map();
     const blocks = (floor >= 0 ? blocksIn(isAssistantFloor(floor).message) : []).map((block) => {
       const decl = ready ? state.decls.get(block.id) : void 0;
-      if (block.error || !decl) return { id: block.id, error: block.error ?? "当前聊天没有挂载这个 ID", applied: 0, rejected: [], ignored: [] };
+      const error = block.error ?? (!decl ? "当前聊天没有挂载这个 ID" : isForeignAt(floor, block.id) ? "与其他扩展的变量同名，已跳过" : null);
+      if (error) return { id: block.id, error, applied: 0, rejected: [], ignored: [] };
       const result = applyPatch2(decl.schema, dataById.get(block.id) ?? parentBase(decl, floor), block.operations);
       dataById.set(block.id, result.data);
       const rejected = result.rejected.map(({ operation, reason }) => ({ path: typeof operation?.path === "string" ? operation.path : null, reason }));
@@ -3330,6 +3361,7 @@ function prepareManualWrite(id, snapshot) {
   if (snapshot?.chatKey !== currentChatKey()) throw new Error("聊天已切换，请重新打开");
   const decl = state.decls.get(id);
   if (!decl) throw new Error(`${id} 未挂载，不能修改`);
+  if (snapshot.books[id] !== decl.worldbook) throw staleError();
   const target2 = withFloorCache(() => {
     const floor = latestAssistantFloor();
     if (floor < 0) throw new Error("收到第一条回复后可修改");
@@ -3343,26 +3375,49 @@ function prepareManualWrite(id, snapshot) {
   if (isEditingFloor(target2.floor)) throw new Error(`第 ${target2.floor} 楼正在编辑，请先完成编辑`);
   return target2;
 }
-async function writeEdit({ decl, floor, text, message }, ops) {
-  const next = withEditedPatch(text, decl.id, ops, readJsonOrYaml);
+async function writeEdit({ decl, floor, text, message }, edit, parent, snapshot) {
+  const id = decl.id;
+  let next = withEditedPatch(text, id, edit.ops, readJsonOrYaml);
+  if (floor > 0 && stripStatusPlaceholders(next).trim()) {
+    const ids = registeredIdsOf(readFloorVariables(floor));
+    if (!ids.includes(id)) ids.push(id);
+    next = withStatusPlaceholders(next, ids);
+  }
+  if (!sameData(settleBlocks(decl, parent, blocksIn(next)).data, edit.data)) {
+    throw new Error("修改后的正文无法还原所填数据，请检查回复中未闭合或嵌套的更新块");
+  }
+  const { chatKey, swipeId } = snapshot;
+  const locator = chatLocator();
   if (next !== text) await setChatMessages([{ message_id: floor, message: next }], { refresh: "affected" });
-  if (tavernContext().chat[floor] !== message) throw staleError();
+  if (currentChatKey() !== chatKey || tavernContext().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId || latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
   withFloorCache(() => {
-    settleFloor(floor, /* @__PURE__ */ new Map([[decl.id, decl]]));
+    if (!settleFloor(floor, /* @__PURE__ */ new Map([[id, decl]])) || !sameData(ownRecord(readFloorVariables(floor), id)?.data, edit.data)) throw staleError();
     for (let later = floor + 1; later <= lastMessageId(); later += 1) refreshCopies(later);
   });
   renderDisplay(floor);
-  await tavernContext().saveChat();
+  try {
+    await tavernContext().saveChat();
+    const saved = (await readSavedChat(locator))[floor];
+    const record2 = ownRecord(saved?.variables?.[swipeId] ?? {}, id);
+    if (saved?.mes !== next || (saved.swipe_id ?? 0) !== swipeId || !sameData(record2?.data, edit.data)) {
+      throw new Error("读回的回复或变量与修改不一致");
+    }
+  } catch (error) {
+    const retrySnapshot = { ...snapshot, text: next, json: { ...snapshot.json, [id]: JSON.stringify(edit.data) } };
+    throw Object.assign(new Error(`本页已修改，未能确认聊天保存，请重试：${error.message}`), { retrySnapshot });
+  }
 }
 async function saveManualEdit(id, desired, snapshot, origins) {
+  await refreshDataDeclarations(snapshot?.chatKey);
   const target2 = prepareManualWrite(id, snapshot);
   const { decl, floor, text } = target2;
-  const edit = withFloorCache(() => editPatch(decl, parentBase(decl, floor), text, desired, { origins, readPatch: readJsonOrYaml }));
+  const parent = withFloorCache(() => parentBase(decl, floor));
+  const edit = editPatch(decl, parent, text, desired, { origins, readPatch: readJsonOrYaml });
   if (edit.rejected.length > 0) {
     const { operation, reason } = edit.rejected[0];
     throw new Error(`修改未通过校验：${reason.startsWith("/") ? reason : `${operation?.path}：${reason}`}`);
   }
-  await writeEdit(target2, edit.ops);
+  await writeEdit(target2, edit, parent, snapshot);
   return { floor, data: edit.data, adjusted: edit.adjusted };
 }
 function ensureStyle() {
@@ -3456,6 +3511,7 @@ function onSwipeDeleted({ messageId, swipeId }) {
     else if (swipeId === round.swipeId) round.lost = true;
   }
   const message = tavernContext().chat[messageId];
+  if (message) state.shiftedFrom.set(message, Math.min(swipeId, state.shiftedFrom.get(message) ?? Infinity));
   if (message && Array.isArray(message.swipes) && message.mes !== message.swipes[message.swipe_id ?? 0]) return;
   recheckFloor(messageId);
 }
@@ -3468,12 +3524,7 @@ eventOn(tavern_events.MESSAGE_RECEIVED, guarded("结算更新块", onMessageRece
 eventOn(tavern_events.MESSAGE_SWIPED, guarded("重算楼层", (messageId) => recheckFloor(Number(messageId))));
 eventOn(tavern_events.MESSAGE_UPDATED, guarded("刷新楼层显示", onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded("删除候选", onSwipeDeleted));
-eventOn(
-  tavern_events.WORLDINFO_UPDATED,
-  guarded("世界书更新", () => {
-    state.worldinfoVersion += 1;
-  })
-);
+eventOn(tavern_events.WORLDINFO_UPDATED, markWorldbookChanged);
 eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED, guarded("显示数据", (messageId) => renderDisplay(messageId)));
 eventOn(tavern_events.MORE_MESSAGES_LOADED, guarded("显示数据", renderAllDisplays));
 var refreshChat = guarded("切换聊天", async () => {
@@ -5083,6 +5134,7 @@ function DataPage() {
         notifier?.warning(error.message, "GVU");
         await refresh();
       } else {
+        if (error.retrySnapshot) setLoad({ status: "ready", page: { ...page, snapshot: error.retrySnapshot } });
         logWarn("保存修改失败", error);
         setSaveError(error.message);
         notifier?.error(error.message, "GVU");
@@ -5235,7 +5287,7 @@ function readInfo() {
 }
 var timeOf = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
 var levelLabel = (level) => level === "error" ? "错误" : "警告";
-var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
+var blockState = (block) => block.error ? "预演跳过" : `预演通过 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
 var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
@@ -5353,6 +5405,7 @@ var VALID_PLACEMENTS = /* @__PURE__ */ new Set([1, 2, 3, 5, 6]);
 var REGEX_BOOLEAN_FIELDS = ["disabled", "markdownOnly", "promptOnly", "runOnEdit"];
 var RESERVED_PACKAGE_NAMES = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 var isNonEmptyString = (value) => typeof value === "string" && value.trim() !== "";
+var isTemporaryRegex = (script) => typeof script?.scriptName === "string" && script.scriptName.startsWith("​");
 var nameKey = (name) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 var utf8Bytes = (text) => new TextEncoder().encode(text).length;
 function fileNameProblem(name, { reserveSuffix = true } = {}) {
@@ -5381,6 +5434,7 @@ function validateRegex(regex, label) {
   if (!isPlainObject(regex)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(regex.scriptName)) errors.push(`${label}缺少名称 scriptName`);
+  else if (isTemporaryRegex(regex)) errors.push(`${label}的名称以临时正则专用的零宽空格（U+200B）开头，请改名后再试`);
   if (typeof regex.findRegex !== "string" || regex.findRegex === "") errors.push(`${label}缺少查找正则 findRegex`);
   if (typeof regex.replaceString !== "string") errors.push(`${label}的替换内容 replaceString 不是字符串`);
   if (!Array.isArray(regex.placement) || !regex.placement.every((value) => VALID_PLACEMENTS.has(value))) {
@@ -5410,6 +5464,11 @@ function entryProblem(entry) {
   }
   return null;
 }
+function entryUid(entry, key) {
+  const raw = entry?.uid === void 0 ? key : entry.uid;
+  const uid = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
+  return Number.isSafeInteger(uid) && uid >= 0 ? uid : null;
+}
 function validateWorldbook(book, label, regexNames, schemaIds) {
   if (!isPlainObject(book)) return [`${label}不是对象`];
   const errors = [];
@@ -5418,14 +5477,19 @@ function validateWorldbook(book, label, regexNames, schemaIds) {
   if (!isPlainObject(book.内容) || !isPlainObject(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
-    const entries2 = Object.values(book.内容.entries);
+    const entries2 = Object.entries(book.内容.entries);
+    const uids = /* @__PURE__ */ new Set();
     if (entries2.length > MAX_ENTRIES_PER_BOOK) errors.push(`${label}的条目超过 ${MAX_ENTRIES_PER_BOOK} 条`);
-    for (const [index, entry] of entries2.entries()) {
+    for (const [index, [key, entry]] of entries2.entries()) {
       const problem = entryProblem(entry);
       if (problem) {
         errors.push(`${label}的第 ${index + 1} 个条目${problem}`);
         continue;
       }
+      const uid = entryUid(entry, key);
+      if (uid === null) errors.push(`${label}的第 ${index + 1} 个条目缺少有效的 uid`);
+      else if (uids.has(uid)) errors.push(`${label}的条目 uid ${uid} 重复`);
+      else uids.add(uid);
       const matched = matchEntryComment(entry.comment ?? "");
       if (matched?.kind !== "structure") continue;
       const result = parseStructureEntry(entry.content ?? "", matched.id);
@@ -5479,7 +5543,10 @@ function validatePackage(raw) {
 }
 function withEntryDefaults(book) {
   const entries2 = Object.fromEntries(
-    Object.entries(book.内容.entries).map(([uid, entry]) => [uid, { ...entry, key: entry.key ?? [], keysecondary: entry.keysecondary ?? [] }])
+    Object.entries(book.内容.entries).map(([key, entry]) => [
+      key,
+      { ...entry, uid: entry.uid ?? entryUid(entry, key), key: entry.key ?? [], keysecondary: entry.keysecondary ?? [] }
+    ])
   );
   return { ...book, 内容: { ...book.内容, entries: entries2 } };
 }
@@ -5538,7 +5605,6 @@ function locationLabel(location) {
   if (location.类型 === "预设") return `预设 · ${location.目标}`;
   return `角色 · ${location.目标}`;
 }
-var isTemporaryRegex = (script) => String(script?.scriptName ?? "").startsWith("​");
 var persistentRegexes = (scripts) => scripts.filter((script) => !isTemporaryRegex(script));
 function readRegexes(location) {
   const ctx = st();
@@ -5547,7 +5613,8 @@ function readRegexes(location) {
   else if (location.类型 === "预设") {
     scripts = ctx.getPresetManager(location.api)?.readPresetExtensionField({ name: location.目标, path: "regex_scripts" });
   } else scripts = ctx.characters.find((character) => character.avatar === location.avatar)?.data?.extensions?.regex_scripts;
-  return Array.isArray(scripts) ? scripts : [];
+  if (!Array.isArray(scripts)) return [];
+  return location.类型 === "全局" ? persistentRegexes(scripts) : scripts;
 }
 async function writeRegexes(location, scripts) {
   const ctx = st();
@@ -5597,7 +5664,7 @@ async function loadRegexes(location, getSettings = readSettings) {
 }
 var sameJson = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 function pageMatchesServer(location, server) {
-  return location.类型 === "角色" || sameData(persistentRegexes(readRegexes(location)), server);
+  return location.类型 === "角色" || sameData(readRegexes(location), server);
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function describeMismatch(page, server) {
@@ -5708,6 +5775,7 @@ async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
   if (saved) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
+  markWorldbookChanged();
   if (onlyOpenEditor) {
     const selected = hostDocument.getElementById("world_editor_select")?.selectedOptions[0];
     if (!selected?.value || selected.text !== name) return;
@@ -5716,7 +5784,7 @@ async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
 }
 async function hasUnsavedEdits(name, server) {
   const { worldInfoCache } = await worldInfoModule();
-  return Boolean(worldInfoCache?.has(name)) && !sameJson(worldInfoCache.get(name), server);
+  return Boolean(worldInfoCache?.has(name)) && !sameData(worldInfoCache.get(name), server);
 }
 function worldInfoModule() {
   const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
@@ -5807,7 +5875,7 @@ function locateRegex(scripts, item, expected) {
   if (byId.length > 1) return { error: "目标位置有多条 ID 相同的正则，无法确定写入哪一条" };
   if (byId.length === 1) {
     const current2 = scripts[byId[0]];
-    if (sameJson(current2, expected) || item.覆盖 && sameData(current2, item.original)) return { index: byId[0] };
+    if (sameData(current2, expected) || item.覆盖 && sameData(current2, item.original)) return { index: byId[0] };
     return { error: "该正则已在别处修改，未覆盖" };
   }
   if (!item.覆盖) return { index: -1 };
@@ -5824,20 +5892,21 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", error.message);
     return;
   }
-  if (plan.regexWritten && sameJson(scripts, plan.regexWritten)) {
-    for (const item of items) if (scripts.some((script) => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+  const alreadySaved = plan.regexWritten && sameData(scripts, plan.regexWritten);
+  if (alreadySaved) {
+    for (const item of items) if (scripts.some((script) => sameData(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
     items = items.filter((item) => item.状态 !== "已写入");
     if (items.length === 0) return;
   }
-  const pageHasOwnWrite = plan.regexWritten && sameData(persistentRegexes(readRegexes(location)), plan.regexWritten);
+  const pageHasOwnWrite = plan.regexWritten && sameData(readRegexes(location), plan.regexWritten);
   if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
-    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
+    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
     return;
   }
-  if (!sameData(scripts, plan.regexBaseline) && !(plan.regexWritten && sameJson(scripts, plan.regexWritten))) {
+  if (!alreadySaved && !sameData(scripts, plan.regexBaseline)) {
     for (const item of items) {
-      if (scripts.some((script) => sameJson(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
+      if (scripts.some((script) => sameData(script, expectedRegex(item)))) confirmRegex(pkg, plan, item);
       else mark(item, "未写入", "目标位置的正则在确认后有变化，无法直接重试，请返回重新选择包导入");
     }
     return;
@@ -5878,12 +5947,13 @@ async function checkRegexGroup(pkg, plan, location, group, getSettings, lastChec
     for (const [item] of writing) mark(item, "未确认", error.message);
     return;
   }
-  const othersIntact = sameJson(saved, scripts);
+  const othersIntact = sameData(saved, scripts);
   if (!othersIntact && !lastCheck) return true;
+  const unchanged = !othersIntact && sameData(saved, before);
   for (const [item, expected] of writing) {
-    if (othersIntact && saved.some((script) => sameJson(script, expected))) confirmRegex(pkg, plan, item);
-    else if (writeError && sameJson(saved, before)) mark(item, "未写入", writeError.message);
-    else if (sameJson(saved, before)) mark(item, "未确认", "服务器上的正则还没有变化，保存可能失败或尚未完成，请稍后重试");
+    if (othersIntact && saved.some((script) => sameData(script, expected))) confirmRegex(pkg, plan, item);
+    else if (writeError && unchanged) mark(item, "未写入", writeError.message);
+    else if (unchanged) mark(item, "未确认", "服务器上的正则还没有变化，保存可能失败或尚未完成，请稍后重试");
     else mark(item, "未确认", "目标位置的正则与预期不一致");
   }
 }
@@ -5928,8 +5998,9 @@ async function writePending(pkg, plan, location, onProgress = () => {
   }
   if (regexes.length === 0) return;
   onProgress(total, total);
-  if (regexes.some((item) => item.状态 === "已写入")) await refreshRegexView(plan, location);
+  if (hasWrittenRegex(regexes)) await refreshRegexView(plan, location);
 }
+var hasWrittenRegex = (regexes) => regexes.some((item) => item.状态 === "已写入");
 var SELF_SYNCED_REGEX_LIST = ".bai-bai-regex-vue-list";
 async function refreshRegexView(plan, location) {
   if (hostDocument.body.dataset.generating === "true") {
@@ -5969,7 +6040,6 @@ async function buildPreview(pkg, location, names = st().getWorldInfoNames(), sav
   let scripts = savedScripts;
   if (!scripts && location) {
     if (location.类型 === "角色") scripts = await fetchCharacterRegexes(location.avatar);
-    else if (location.类型 === "全局") scripts = persistentRegexes(readRegexes(location));
     else scripts = readRegexes(location);
   }
   const baseline = structuredClone(scripts ?? []);
@@ -6068,21 +6138,30 @@ function pairRegexes(bookNames, regexNames, owners) {
 }
 var defaultPackageName = (bookNames, regexes) => bookNames[0] ?? regexes[0]?.scriptName ?? "";
 var packageFileName = (name) => `${name.replace(UNSAFE_FILE_CHARS, "_")}.json`;
+var jsonBlob = (value) => new hostWindow.Blob([JSON.stringify(value, null, 2)], { type: "application/json" });
 async function makePackage(meta, bookNames, regexes, owners) {
   const selected = regexes.map((script) => structuredClone(script));
   const pairs = pairRegexes(bookNames, [...new Set(selected.map((script) => script.scriptName))], owners);
   const worldbooks = [];
+  const getSettings = settingsForRound();
   for (const name of bookNames) {
-    const data = await st().loadWorldInfo(name);
+    let data = await st().loadWorldInfo(name);
+    if (data?.entries && Object.keys(data.entries).length === 0) {
+      data = (await serverWorldNames(getSettings)).includes(name) ? await readBook(name) : null;
+    }
     if (!data) throw new Error(`读取世界书“${name}”失败`);
     worldbooks.push({ name, data: structuredClone(data), regexNames: pairs.get(name) });
   }
   const pkg = buildPackage(meta, worldbooks, selected);
   const result = validatePackage(pkg);
-  return result.ok ? { ok: true, pkg, fileName: packageFileName(meta.名称) } : result;
+  if (!result.ok) return result;
+  const blob = jsonBlob(pkg);
+  if (blob.size > MAX_PACKAGE_BYTES) return { ok: false, errors: [`导出文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB 上限，请减少内容后再试`] };
+  return { ok: true, pkg, fileName: packageFileName(meta.名称), blob };
 }
-function downloadJson(fileName, value) {
-  const url = hostWindow.URL.createObjectURL(new hostWindow.Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+var downloadJson = (fileName, value) => downloadBlob(fileName, jsonBlob(value));
+function downloadBlob(fileName, blob) {
+  const url = hostWindow.URL.createObjectURL(blob);
   const link = hostDocument.createElement("a");
   link.href = url;
   link.download = fileName;
@@ -6374,7 +6453,7 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
     const rows = [...plan.books.map((item) => ["book", item]), ...plan.regexes.map((item) => ["regex", item])];
     const offGlobal = notGlobalBooks(plan);
     const mountNotice = offGlobal.length > 0 && `请在全局世界书中开启${offGlobal.map((name) => `“${name}”`).join("、")}`;
-    const warnings = [mountNotice, ...plan.notices, plan.regexes.length > 0 && notAllowedNotice(location, true)].filter(Boolean);
+    const warnings = [mountNotice, ...plan.notices, hasWrittenRegex(plan.regexes) && notAllowedNotice(location, true)].filter(Boolean);
     const footer2 = done ? /* @__PURE__ */ a3($2, { children: [
       /* @__PURE__ */ a3("span", { class: "foot-info" }),
       /* @__PURE__ */ a3(Button, { kind: "primary", onClick: onExit, children: "完成" })
@@ -6624,7 +6703,7 @@ function PackFlow({ onExit }) {
         setErrors(result.errors);
         return;
       }
-      downloadJson(result.fileName, result.pkg);
+      downloadBlob(result.fileName, result.blob);
       writePref(PREF_AUTHOR, author);
       notifier?.success(`已导出 ${result.fileName}`, "GVU");
     } finally {
@@ -6759,12 +6838,44 @@ function PackagePage() {
 
 // src/entry-io.js
 var staleError2 = (message) => Object.assign(new Error(message), { stale: true });
+var pending = /* @__PURE__ */ new Map();
+function queueBookOperation(name, run) {
+  const result = (pending.get(name) ?? Promise.resolve()).then(run);
+  const release = () => {
+    if (pending.get(name) === tail) pending.delete(name);
+  };
+  const tail = result.then(release, release);
+  pending.set(name, tail);
+  return result;
+}
 async function readExisting(worldbook) {
   return (await serverWorldNames()).includes(worldbook) ? readBook(worldbook) : null;
 }
-async function readForEdit(worldbook) {
+async function existingBook(worldbook) {
   const book = await readExisting(worldbook);
   if (!book) throw staleError2(`世界书“${worldbook}”已不存在，请重新读取`);
+  return book;
+}
+function checkEntryUids(book) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of Object.values(book.entries)) {
+    const uid = entryUid(entry);
+    if (uid === null || seen.has(uid)) throw staleError2("条目 UID 缺失、无效或重复，请修正世界书后重新读取");
+    seen.add(uid);
+  }
+}
+async function readSettledBook(worldbook, read = existingBook) {
+  let book = await read(worldbook);
+  if (await hasUnsavedEdits(worldbook, book)) {
+    await sleep(PENDING_SAVE_WAIT_MS);
+    book = await read(worldbook);
+    if (await hasUnsavedEdits(worldbook, book)) throw staleError2("世界书编辑器与服务器内容仍不一致，请确认修改已保存后重新读取");
+  }
+  return book;
+}
+async function readForEdit(worldbook, read) {
+  const book = await readSettledBook(worldbook, read);
+  checkEntryUids(book);
   return book;
 }
 var entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => String(entry.uid) === String(uid));
@@ -6787,7 +6898,7 @@ function declarationsOf(book) {
 }
 var declarationOf = (book, id) => declarationsOf(book).get(id) ?? { structure: [], init: [] };
 async function readSchemaBook(worldbook) {
-  const book = await readForEdit(worldbook);
+  const book = await queueBookOperation(worldbook, () => existingBook(worldbook));
   return Array.from(declarationsOf(book), ([id, { structure, init }]) => ({
     id,
     structureText: structure[0]?.content ?? "",
@@ -6808,6 +6919,7 @@ async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisti
   try {
     saved = await readBack(worldbook);
     if (!saved) throw new Error("世界书未出现在世界书列表中");
+    checkEntryUids(saved);
   } catch (error) {
     await refreshWorldbookCache(worldbook, null).catch((refreshError) => logWarn("清除世界书缓存失败", refreshError));
     throw new Error(`读回失败：${error.message}`);
@@ -6851,7 +6963,10 @@ function checkEntries(check, structure, inits) {
 function sameEntryTexts(entries2, baseline) {
   return entries2.length === baseline.length && entries2.every((entry, i3) => String(entry.uid) === String(baseline[i3].uid) && entry.content === baseline[i3].content);
 }
-async function saveEntries({ worldbook, id, structureUid }, edits, check, imported) {
+function saveEntries(target2, edits, check, imported) {
+  return queueBookOperation(target2.worldbook, () => writeEntries(target2, edits, check, imported));
+}
+async function writeEntries({ worldbook, id, structureUid }, edits, check, imported) {
   const book = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, "structure", id);
   let { init } = declarationOf(book, id);
@@ -6872,24 +6987,33 @@ async function saveEntries({ worldbook, id, structureUid }, edits, check, import
     return declaration.structure.includes(written) && String(written.uid) === String(structureUid) && written.content === structure.content && sameEntryTexts(declaration.init, init);
   });
 }
-async function createInitEntry({ worldbook, id, structureUid }, content) {
+function createInitEntry(target2, content) {
+  return queueBookOperation(target2.worldbook, () => writeInitEntry(target2, content));
+}
+async function writeInitEntry({ worldbook, id, structureUid, baselineStructure }, content) {
   const book = await readForEdit(worldbook);
   const structure = entryOf(book, structureUid, "structure", id);
+  if (structure.content !== baselineStructure) throw staleError2("结构条目已在别处修改，请重新读取");
   if (declarationOf(book, id).init.length > 0) throw staleError2("已有初始变量条目，请重新读取");
   const [entry] = setInitTexts(book, id, structure, [], [content]);
   return writeAndConfirm(worldbook, book, (saved) => {
     const found = entryByUid(saved, entry.uid);
-    return found?.comment === entry.comment && found?.content === content;
+    return entryByUid(saved, structureUid)?.content === baselineStructure && found?.comment === entry.comment && found?.content === content;
   });
 }
-async function saveEntriesAs(current2, target2, { structureText: structureText2, initTexts, edits, imported }, check, confirmOverwrite) {
+async function saveEntriesAs(current2, target2, draft, check, confirmOverwrite) {
   const { worldbook, id } = target2;
   const idError = checkId(id);
   if (idError) throw new Error(idError);
   if (saveAsAction(current2, target2, false) === "save") {
+    const { edits, imported } = draft;
     return edits.length || imported ? saveEntries(current2, edits, check, imported) : { notice: null };
   }
-  let book = await readForEdit(worldbook);
+  return queueBookOperation(worldbook, () => writeEntriesAs(current2, target2, draft, check, confirmOverwrite));
+}
+async function writeEntriesAs(current2, target2, { structureText: structureText2, initTexts }, check, confirmOverwrite) {
+  const { worldbook, id } = target2;
+  let book = await readSettledBook(worldbook);
   let declaration = declarationOf(book, id);
   const action = saveAsAction(current2, target2, declaration.structure.length + declaration.init.length > 0);
   if (action === "overwrite" && !await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) })) return null;
@@ -6898,12 +7022,18 @@ async function saveEntriesAs(current2, target2, { structureText: structureText2,
     sourceStructure = entryOf(await readForEdit(current2.worldbook), current2.structureUid, "structure", current2.id);
   }
   if (action === "overwrite" || sourceStructure) {
-    book = await readForEdit(worldbook);
+    book = await readSettledBook(worldbook);
     const latest = declarationOf(book, id);
     if (!sameData(latest, declaration)) throw new Error("另存目标的条目已在别处修改，请重新确认");
     declaration = latest;
   }
-  let [structure, ...duplicates] = declaration.structure;
+  const [existing, ...duplicates] = declaration.structure;
+  if (duplicates.length) {
+    const removed = new Set(duplicates);
+    book.entries = Object.fromEntries(Object.entries(book.entries).filter(([, entry]) => !removed.has(entry)));
+  }
+  checkEntryUids(book);
+  let structure = existing;
   if (structure) {
     structure.content = structureText2;
   } else {
@@ -6911,10 +7041,6 @@ async function saveEntriesAs(current2, target2, { structureText: structureText2,
     [structure] = appendEntries(book, template, `[GSchema_${id}] 结构`, [structureText2]);
   }
   const inits = setInitTexts(book, id, structure, declaration.init, initTexts.length ? initTexts : [""]);
-  if (duplicates.length) {
-    const removed = new Set(duplicates);
-    book.entries = Object.fromEntries(Object.entries(book.entries).filter(([, entry]) => !removed.has(entry)));
-  }
   checkEntries(check, structure, inits);
   return writeAndConfirm(worldbook, book, (saved) => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
 }
@@ -7708,7 +7834,7 @@ var keyOf = (item) => `${item.worldbook}
 ${item.structure.uid}`;
 var textIn = (drafts, entry) => drafts[entry.uid] ?? entry.content;
 var initRow = (item, index) => item.inits[index] ?? { uid: `draft-init-${index}`, content: "" };
-var readablePath = (path) => path === "/" ? "根" : path.slice(1).split("/").map((key) => key === "*" ? MEMBER_NAME : key).join(" › ");
+var readablePath = (path) => path === "/" ? "根" : path.slice(1).split("/").map((key) => key === "*" ? MEMBER_NAME : key.replace(/~1/g, "/").replace(/~0/g, "~")).join(" › ");
 var hintOf = (item) => item.shadowedBy ? `${item.worldbook}（未加载）` : item.error ? `${item.worldbook}（有误）` : item.worldbook;
 function viewOptions(inits) {
   const names = inits.length <= 1 ? ["初始变量"] : inits.map((_3, index) => `初始变量 ${index + 1}`);
@@ -7874,7 +8000,10 @@ function SchemaPage() {
     const saved = checkDeclaration(item.id, item.structure.content, []);
     setBusy(true);
     try {
-      const { notice: notice2 } = await createInitEntry(target2(), saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : "{}");
+      const { notice: notice2 } = await createInitEntry(
+        { ...target2(), baselineStructure: item.structure.content },
+        saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : "{}"
+      );
       notifier?.success(`已保存到世界书“${item.worldbook}”`, "GVU");
       if (notice2) notifier?.warning(notice2, "GVU");
       await refresh();
@@ -8279,31 +8408,44 @@ var sameCategories = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 // src/worldbook-io.js
 var staleError3 = (message) => Object.assign(new Error(message), { stale: true });
 var sameUid2 = (a4, b) => String(a4) === String(b);
-var entryByUid2 = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => sameUid2(entry.uid, uid)) ?? null;
-async function write(name, book, isSaved, unsaved) {
+var entriesByUid = (book) => new Map(Object.values(book.entries).map((entry) => [String(entry.uid), entry]));
+async function write(name, book, isSaved) {
   let saved = null;
-  const readBack = async (worldbook) => saved = await readWorldbook(worldbook);
-  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsaved });
+  const readBack = async (worldbook) => saved = await fetchBook(worldbook);
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: false });
   return { book: saved, notice };
 }
-async function readWorldbook(name) {
+function readWorldbook(name) {
+  return queueBookOperation(name, () => fetchBook(name));
+}
+async function fetchBook(name) {
   const book = await readBook(name);
   if (!book || typeof book.entries !== "object" || book.entries === null) throw new Error(`读取世界书“${name}”失败`);
   return book;
 }
-async function setEntriesEnabled(name, targets, enabled) {
-  const book = await readWorldbook(name);
-  const entries2 = targets.map((target2) => {
-    const entry = entryByUid2(book, target2.uid);
-    if (!entry || (entry.comment ?? "") !== (target2.comment ?? "")) throw staleError3("条目已在别处删除或改了标题，请重新读取");
-    return entry;
+function setEntriesEnabled(name, targets, enabled) {
+  return queueBookOperation(name, async () => {
+    const book = await readForEdit(name, fetchBook);
+    const entries2 = entriesByUid(book);
+    const matches = (entry, target2) => entry && (entry.comment ?? "") === (target2.comment ?? "");
+    let changed = false;
+    for (const target2 of targets) {
+      const entry = entries2.get(String(target2.uid));
+      if (!matches(entry, target2)) throw staleError3("条目已在别处删除或改了标题，请重新读取");
+      if (Boolean(entry.disable) === enabled) {
+        entry.disable = !enabled;
+        changed = true;
+      }
+    }
+    if (!changed) return { book, notice: null };
+    return write(name, book, (saved) => {
+      const written = entriesByUid(saved);
+      return targets.every((target2) => {
+        const entry = written.get(String(target2.uid));
+        return matches(entry, target2) && Boolean(entry.disable) === !enabled;
+      });
+    });
   });
-  const changing = entries2.filter((entry) => Boolean(entry.disable) === enabled);
-  if (changing.length === 0) return { book, notice: null };
-  const unsaved = await hasUnsavedEdits(name, book);
-  for (const entry of changing) entry.disable = !enabled;
-  const uids = changing.map((entry) => entry.uid);
-  return write(name, book, (saved) => uids.every((uid) => Boolean(entryByUid2(saved, uid)?.disable) === !enabled), unsaved);
 }
 function appendCategoryEntry(book, template, content) {
   let nextUid = 0;
@@ -8327,9 +8469,11 @@ function appendCategoryEntry(book, template, content) {
   book.entries[entry.uid] = entry;
   return entry;
 }
-async function saveCategoryEntry(name, baseline, text) {
-  const book = await readWorldbook(name);
-  const unsaved = await hasUnsavedEdits(name, book);
+function saveCategoryEntry(name, baseline, text) {
+  return queueBookOperation(name, () => writeCategoryEntry(name, baseline, text));
+}
+async function writeCategoryEntry(name, baseline, text) {
+  const book = await readForEdit(name, fetchBook);
   const { entry: current2 } = readCategories(book);
   let target2 = current2;
   if (!baseline) {
@@ -8345,8 +8489,8 @@ async function saveCategoryEntry(name, baseline, text) {
   const uid = target2.uid;
   return write(name, book, (saved) => {
     const written = readCategories(saved).entry;
-    return Boolean(written) && sameUid2(written.uid, uid) && written.content === text;
-  }, unsaved);
+    return Boolean(written) && sameUid2(written.uid, uid) && written.content === text && written.disable === true;
+  });
 }
 
 // src/ui/pages/worldbook.jsx
@@ -8385,7 +8529,6 @@ function WorldbookPage() {
   const [draft, setDraft] = d2(null);
   const [collapsed, setCollapsed] = d2(() => /* @__PURE__ */ new Set());
   const [busy, setBusy] = d2(false);
-  const writes = T2(Promise.resolve());
   const pendingWrites = T2(0);
   const [stale, setStale] = d2(null);
   const [saveError, setSaveError] = d2(null);
@@ -8404,7 +8547,6 @@ function WorldbookPage() {
     const seq = ++readSeq.current;
     setLoad((current2) => ({ status: "loading", book: current2.book }));
     try {
-      await writes.current;
       const loaded = await readWorldbook(name);
       if (seq !== readSeq.current) return;
       setLoad({ status: "ready", book: loaded });
@@ -8449,7 +8591,7 @@ function WorldbookPage() {
     notifier?.error(error.message, "GVU");
   };
   const showDisable = (disableByUid) => setLoad((current2) => current2.status === "ready" ? { ...current2, book: withDisable(current2.book, disableByUid) } : current2);
-  const toggle = (list, enabled) => {
+  const toggle = async (list, enabled) => {
     if (busy || list.length === 0) return;
     const name = selected;
     const seq = readSeq.current;
@@ -8457,19 +8599,19 @@ function WorldbookPage() {
     const before = new Map(list.map((entry) => [String(entry.uid), Boolean(entry.disable)]));
     showDisable(new Map(targets.map((item) => [String(item.uid), !enabled])));
     pendingWrites.current += 1;
-    writes.current = writes.current.then(async () => {
-      const shown = () => seq === readSeq.current;
-      try {
-        const result = await setEntriesEnabled(name, targets, enabled);
-        if (pendingWrites.current === 1 && shown()) setLoad({ status: "ready", book: result.book });
-        if (result.notice) notifier?.warning(result.notice, "GVU");
-      } catch (error) {
-        if (shown()) showDisable(before);
+    const shown = () => seq === readSeq.current;
+    try {
+      const result = await setEntriesEnabled(name, targets, enabled);
+      if (pendingWrites.current === 1 && shown()) setLoad({ status: "ready", book: result.book });
+      if (result.notice) notifier?.warning(result.notice, "GVU");
+    } catch (error) {
+      if (shown()) {
+        showDisable(before);
         fail(error, "开关世界书条目失败");
-      } finally {
-        pendingWrites.current -= 1;
-      }
-    });
+      } else notifier?.error(`世界书“${name}”开关失败：${error.message}`, "GVU");
+    } finally {
+      pendingWrites.current -= 1;
+    }
   };
   const edit = (next) => {
     setDraft(next);
@@ -8511,7 +8653,6 @@ function WorldbookPage() {
     setBusy(true);
     setSaveError(null);
     try {
-      await writes.current;
       const result = await saveCategoryEntry(selected, base.entry, categoryText(entries2, draft));
       setLoad({ status: "ready", book: result.book });
       setBase(baseOf(result.book));
@@ -8652,7 +8793,7 @@ function WorldbookPage() {
   )) });
   return /* @__PURE__ */ a3(Page, { crumb, lead: picker, actions, footer, children: /* @__PURE__ */ a3("div", { class: cx("wb", layout === "desk" && "is-desk"), children: [
     bookList,
-    /* @__PURE__ */ a3("div", { class: cx("wb-content", slow && "is-loading"), inert: loading, children: [
+    /* @__PURE__ */ a3("div", { class: cx("wb-content", slow && "is-loading"), inert: loading || busy, children: [
       /* @__PURE__ */ a3("p", { class: "wb-note", children: NOTE }),
       books.error && /* @__PURE__ */ a3(Banner, { kind: "err", children: books.error }),
       base?.error && /* @__PURE__ */ a3(Banner, { kind: "warn", children: [
@@ -8733,31 +8874,19 @@ function Page({ crumb, lead, badge, onBack, backDisabled = false, actions, foote
     if (hasFooter) body.current?.querySelector(":focus")?.scrollIntoView({ block: "nearest" });
   }, [hasFooter]);
   const back = onBack && /* @__PURE__ */ a3(IconButton, { icon: "chevLeft", label: "返回", disabled: backDisabled, onClick: onBack });
-  if (layout === "desk") {
-    return /* @__PURE__ */ a3($2, { children: [
-      /* @__PURE__ */ a3("div", { class: cx("bar", back && "has-back"), children: [
+  const phone = layout === "phone";
+  return /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3("div", { class: cx(phone ? "toolbar page-enter" : "bar", back && "has-back"), children: [
+      /* @__PURE__ */ a3("div", { class: "toolbar-start", children: [
         back,
-        /* @__PURE__ */ a3("div", { class: "crumb", children: crumb.map(
+        phone ? lead || /* @__PURE__ */ a3("span", { class: "title", children: title }) : /* @__PURE__ */ a3("div", { class: "crumb", children: crumb.map(
           (part, index) => index === crumb.length - 1 ? /* @__PURE__ */ a3("strong", { children: part }, part) : /* @__PURE__ */ a3($2, { children: [
             /* @__PURE__ */ a3("span", { class: "is-parent", children: part }),
             /* @__PURE__ */ a3("span", { class: "sep", "aria-hidden": "true", children: "/" })
           ] }, part)
         ) }),
         badge,
-        /* @__PURE__ */ a3("span", { class: "spacer" }),
-        actions,
-        /* @__PURE__ */ a3(IconButton, { icon: "x", label: "关闭", onClick: close })
-      ] }),
-      /* @__PURE__ */ a3("div", { ref: body, class: "body page-enter", children }),
-      footer && /* @__PURE__ */ a3("div", { class: "foot", children: footer })
-    ] });
-  }
-  return /* @__PURE__ */ a3($2, { children: [
-    /* @__PURE__ */ a3("div", { class: cx("toolbar page-enter", back && "has-back"), children: [
-      /* @__PURE__ */ a3("div", { class: "toolbar-start", children: [
-        back,
-        lead || /* @__PURE__ */ a3("span", { class: "title", children: title }),
-        badge
+        !phone && /* @__PURE__ */ a3("span", { class: "spacer" })
       ] }),
       /* @__PURE__ */ a3("div", { class: "toolbar-end", children: [
         actions,
@@ -8963,14 +9092,11 @@ function Panel({ initial, root, layers, onClosed, expose }) {
     }
   };
   const { Component } = pageOf(pages, route.page);
-  const content = /* @__PURE__ */ a3(Component, {}, route.page);
   return /* @__PURE__ */ a3(PanelContext.Provider, { value: api, children: /* @__PURE__ */ a3("div", { class: cx("gvu", layout === "phone" && "is-phone", still && "is-still"), "data-theme": theme.id, style: theme.style, children: /* @__PURE__ */ a3("div", { class: cx("overlay", open2 && "is-open"), onMouseDown: (event) => event.target === event.currentTarget && close(), children: [
-    /* @__PURE__ */ a3("div", { class: cx("panel", layout === "desk" && "is-desk"), role: "dialog", "aria-modal": "true", "aria-label": PANEL_TITLE, tabIndex: -1, children: layout === "desk" ? /* @__PURE__ */ a3($2, { children: [
-      /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
-      /* @__PURE__ */ a3("div", { class: "main", children: content })
-    ] }) : /* @__PURE__ */ a3($2, { children: [
-      content,
-      /* @__PURE__ */ a3("div", { class: "phone-tabs", children: /* @__PURE__ */ a3(
+    /* @__PURE__ */ a3("div", { class: cx("panel", layout === "desk" && "is-desk"), role: "dialog", "aria-modal": "true", "aria-label": PANEL_TITLE, tabIndex: -1, children: [
+      layout === "desk" && /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
+      /* @__PURE__ */ a3("div", { class: "main", children: /* @__PURE__ */ a3(Component, {}, route.page) }),
+      layout === "phone" && /* @__PURE__ */ a3("div", { class: "phone-tabs", children: /* @__PURE__ */ a3(
         Segmented,
         {
           tabs: true,
@@ -8980,7 +9106,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
           onChange: navigate
         }
       ) })
-    ] }) }),
+    ] }),
     dialog && /* @__PURE__ */ a3(Dialog, { dialog, finish: finishDialog })
   ] }) }) });
 }

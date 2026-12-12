@@ -399,7 +399,7 @@ export function saveAsAction(current, target, exists) {
 function leafSources(node, path = '', found = new Map()) {
   if (node.kind === 'leaf') found.set(path || '/', formatLeaf(node));
   else if (node.kind === 'dynamic') leafSources(node.item, `${path}/*`, found);
-  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path}/${key}`, found);
+  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path}/${escapeSegment(key)}`, found);
   return found;
 }
 
@@ -615,7 +615,7 @@ export function applyPatch(schema, data, operations) {
 // 状态栏占位符：对标 MVU 的 <StatusPlaceHolderImpl/>，每个 ID 一个，作者用正则把自己的那个换成状态栏
 const STATUS_PLACEHOLDER = /\n*<GlobalStatusPlaceHolderImpl_[a-z][a-z0-9_]{0,31}\/>/g;
 
-const statusPlaceholder = id => `<GlobalStatusPlaceHolderImpl_${id}/>`;
+export const statusPlaceholder = id => `<GlobalStatusPlaceHolderImpl_${id}/>`;
 
 /** 去掉基座补在回复中的状态栏占位符（连同补它时加的换行），它们不属于正文。 */
 export const stripStatusPlaceholders = text => text.replace(STATUS_PLACEHOLDER, '');
@@ -927,7 +927,9 @@ const lastSettlingBlock = (blocks, id) => blocks.findLast(block => block.id === 
 /** 补丁标签及其内容，一行一条指令。 */
 function patchText(ops) {
   if (ops.length === 0) return '<GVUJSONPatch>\n[]\n</GVUJSONPatch>';
-  return `<GVUJSONPatch>\n[\n${ops.map(op => `  ${JSON.stringify(op)}`).join(',\n')}\n]\n</GVUJSONPatch>`;
+  // 字符串里的分析标签、补丁结束标签和占位符都是数据，不能参与正文的标签配对。
+  const lines = ops.map(op => '  ' + JSON.stringify(op).replaceAll('<', '\\u003c'));
+  return `<GVUJSONPatch>\n[\n${lines.join(',\n')}\n]\n</GVUJSONPatch>`;
 }
 
 /** 把块中分析段之外的 <GVUJSONPatch> 换成 replacement；能结算的块恰有一个这样的补丁。 */
@@ -1005,9 +1007,11 @@ export function countRegisteredIds(chat) {
 /**
  * 从楼层 [0, until) 的全部 swipe 中删除指定 ID 的数据键及其登记；未登记的同名键属于其他扩展，不动。
  * @param {string[] | null} requested 要删除的 ID；null 表示各 swipe 中已登记的全部 ID
+ * @param {number} until 结束楼层号，不含该楼
+ * @param {(message: object, ids: string[]) => void} [onClear] 仅通知实际清理的楼层及 ID
  * @returns {number} 改动的 swipe 数
  */
-export function clearRegisteredIds(chat, requested, until = chat.length) {
+export function clearRegisteredIds(chat, requested, until = chat.length, onClear) {
   const ids = requested?.filter(id => checkId(id) === null);
   let changed = 0;
   for (const message of chat.slice(0, until)) {
@@ -1015,6 +1019,7 @@ export function clearRegisteredIds(chat, requested, until = chat.length) {
       const registry = variables[REGISTRY_KEY];
       const targets = (ids ?? registeredIdsOf(variables)).filter(id => typeof registry === 'object' && registry !== null && Object.hasOwn(registry, id));
       if (targets.length === 0) continue;
+      onClear?.(message, targets);
       for (const id of targets) {
         delete variables[id];
         delete registry[id];

@@ -1,7 +1,7 @@
 // 新建包子流程：选择世界书和正则 → 填写信息与配对 → 导出 GVU 包文件。组装与校验在 package-io.js。
 import { useEffect, useState } from 'preact/hooks';
 import { notifier } from '../../../toast.js';
-import { defaultPackageName, downloadJson, locationLabel, makePackage, packingSources } from '../../../package-io.js';
+import { defaultPackageName, downloadBlob, locationLabel, makePackage, packingSources } from '../../../package-io.js';
 import { guarded } from '../../../runtime.js';
 import { usePanel } from '../../context.js';
 import { Icon } from '../../icons.jsx';
@@ -135,7 +135,7 @@ export function PackFlow({ onExit }) {
         setErrors(result.errors);
         return;
       }
-      downloadJson(result.fileName, result.pkg);
+      downloadBlob(result.fileName, result.blob);
       writePref(PREF_AUTHOR, author);
       notifier?.success(`已导出 ${result.fileName}`, 'GVU');
     } finally {

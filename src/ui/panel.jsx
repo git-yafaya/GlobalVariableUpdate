@@ -94,42 +94,31 @@ export function Page({ crumb, lead, badge, onBack, backDisabled = false, actions
     if (hasFooter) body.current?.querySelector(':focus')?.scrollIntoView({ block: 'nearest' });
   }, [hasFooter]);
   const back = onBack && <IconButton icon="chevLeft" label="返回" disabled={backDisabled} onClick={onBack} />;
-  if (layout === 'desk') {
-    return (
-      <>
-        <div class={cx('bar', back && 'has-back')}>
-          {back}
-          <div class="crumb">
-            {crumb.map((part, index) =>
-              index === crumb.length - 1 ? (
-                <strong key={part}>{part}</strong>
-              ) : (
-                <Fragment key={part}>
-                  <span class="is-parent">{part}</span>
-                  <span class="sep" aria-hidden="true">/</span>
-                </Fragment>
-              ),
-            )}
-          </div>
-          {badge}
-          <span class="spacer" />
-          {actions}
-          <IconButton icon="x" label="关闭" onClick={close} />
-        </div>
-        <div ref={body} class="body page-enter">
-          {children}
-        </div>
-        {footer && <div class="foot">{footer}</div>}
-      </>
-    );
-  }
+  const phone = layout === 'phone';
+  // 切换布局时保留操作区和正文的父节点，结构页弹窗与编辑器的输入才不会随组件卸载。
   return (
     <>
-      <div class={cx('toolbar page-enter', back && 'has-back')}>
+      <div class={cx(phone ? 'toolbar page-enter' : 'bar', back && 'has-back')}>
         <div class="toolbar-start">
           {back}
-          {lead || <span class="title">{title}</span>}
+          {phone ? (
+            lead || <span class="title">{title}</span>
+          ) : (
+            <div class="crumb">
+              {crumb.map((part, index) =>
+                index === crumb.length - 1 ? (
+                  <strong key={part}>{part}</strong>
+                ) : (
+                  <Fragment key={part}>
+                    <span class="is-parent">{part}</span>
+                    <span class="sep" aria-hidden="true">/</span>
+                  </Fragment>
+                ),
+              )}
+            </div>
+          )}
           {badge}
+          {!phone && <span class="spacer" />}
         </div>
         <div class="toolbar-end">
           {actions}
@@ -137,8 +126,8 @@ export function Page({ crumb, lead, badge, onBack, backDisabled = false, actions
         </div>
       </div>
       <div ref={body} class="body page-enter">
-          {children}
-        </div>
+        {children}
+      </div>
       {footer && <div class="foot">{footer}</div>}
     </>
   );
@@ -378,30 +367,25 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
   };
 
   const { Component } = pageOf(pages, route.page);
-  const content = <Component key={route.page} />;
   return (
     <PanelContext.Provider value={api}>
       <div class={cx('gvu', layout === 'phone' && 'is-phone', still && 'is-still')} data-theme={theme.id} style={theme.style}>
         <div class={cx('overlay', open && 'is-open')} onMouseDown={event => event.target === event.currentTarget && close()}>
           <div class={cx('panel', layout === 'desk' && 'is-desk')} role="dialog" aria-modal="true" aria-label={PANEL_TITLE} tabIndex={-1}>
-            {layout === 'desk' ? (
-              <>
-                <SideNav pages={pages} page={route.page} subNav={subNav} navigate={navigate} />
-                <div class="main">{content}</div>
-              </>
-            ) : (
-              <>
-                {content}
-                <div class="phone-tabs">
-                  <Segmented
-                    tabs
-                    label="页面"
-                    options={pages.map(item => ({ value: item.id, label: item.label, icon: item.icon }))}
-                    value={route.page}
-                    onChange={navigate}
-                  />
-                </div>
-              </>
+            {layout === 'desk' && <SideNav pages={pages} page={route.page} subNav={subNav} navigate={navigate} />}
+            <div class="main">
+              <Component key={route.page} />
+            </div>
+            {layout === 'phone' && (
+              <div class="phone-tabs">
+                <Segmented
+                  tabs
+                  label="页面"
+                  options={pages.map(item => ({ value: item.id, label: item.label, icon: item.icon }))}
+                  value={route.page}
+                  onChange={navigate}
+                />
+              </div>
             )}
           </div>
           {dialog && <Dialog dialog={dialog} finish={finishDialog} />}

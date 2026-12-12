@@ -1,27 +1,28 @@
 // 世界书页的读写：读取一本世界书，批量开关条目，保存 [GVU分类] 条目。写后读回核对并刷新酒馆缓存，写法同结构页（entry-io.js）。不涉及界面。
 // 只读写单本书的文件，不下载整份酒馆设置：页面列出的书来自本页已挂载的名单，开关时每次都要快。
 import { CATEGORY_COMMENT, readCategories } from './categories.js';
-import { writeAndConfirm } from './entry-io.js';
-import { hasUnsavedEdits, readBook } from './package-io.js';
+import { queueBookOperation, readForEdit, writeAndConfirm } from './entry-io.js';
+import { readBook } from './package-io.js';
 
 const staleError = message => Object.assign(new Error(message), { stale: true });
 
 const sameUid = (a, b) => String(a) === String(b);
-const entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find(entry => sameUid(entry.uid, uid)) ?? null;
+const entriesByUid = book => new Map(Object.values(book.entries).map(entry => [String(entry.uid), entry]));
 
-/**
- * 写入并读回核对，返回读回的整本书。
- * @param {boolean} unsaved 写入前页面中有这本书尚未落盘的修改：只有这时才要等延时保存过去再读回，否则开关每次都要多等 1.5 秒
- */
-async function write(name, book, isSaved, unsaved) {
+/** 写入前已等过同书的延时保存，写完即可读回。 */
+async function write(name, book, isSaved) {
   let saved = null;
-  const readBack = async worldbook => (saved = await readWorldbook(worldbook));
-  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsaved });
+  const readBack = async worldbook => (saved = await fetchBook(worldbook));
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: false });
   return { book: saved, notice };
 }
 
 /** 读取整本书。SillyTavern 读取不存在的书时返回空书，交给后面的核对发现。 */
-export async function readWorldbook(name) {
+export function readWorldbook(name) {
+  return queueBookOperation(name, () => fetchBook(name));
+}
+
+async function fetchBook(name) {
   const book = await readBook(name);
   if (!book || typeof book.entries !== 'object' || book.entries === null) throw new Error(`读取世界书“${name}”失败`);
   return book;
@@ -33,19 +34,29 @@ export async function readWorldbook(name) {
  * @param {{uid: number | string, comment: string}[]} targets 打开页面时读到的条目
  * @returns {Promise<{book: object, notice: string | null}>} book 为写入后读回的整本书；全部已是目标状态时不写入
  */
-export async function setEntriesEnabled(name, targets, enabled) {
-  const book = await readWorldbook(name);
-  const entries = targets.map(target => {
-    const entry = entryByUid(book, target.uid);
-    if (!entry || (entry.comment ?? '') !== (target.comment ?? '')) throw staleError('条目已在别处删除或改了标题，请重新读取');
-    return entry;
+export function setEntriesEnabled(name, targets, enabled) {
+  return queueBookOperation(name, async () => {
+    const book = await readForEdit(name, fetchBook);
+    const entries = entriesByUid(book);
+    const matches = (entry, target) => entry && (entry.comment ?? '') === (target.comment ?? '');
+    let changed = false;
+    for (const target of targets) {
+      const entry = entries.get(String(target.uid));
+      if (!matches(entry, target)) throw staleError('条目已在别处删除或改了标题，请重新读取');
+      if (Boolean(entry.disable) === enabled) {
+        entry.disable = !enabled;
+        changed = true;
+      }
+    }
+    if (!changed) return { book, notice: null };
+    return write(name, book, saved => {
+      const written = entriesByUid(saved);
+      return targets.every(target => {
+        const entry = written.get(String(target.uid));
+        return matches(entry, target) && Boolean(entry.disable) === !enabled;
+      });
+    });
   });
-  const changing = entries.filter(entry => Boolean(entry.disable) === enabled);
-  if (changing.length === 0) return { book, notice: null };
-  const unsaved = await hasUnsavedEdits(name, book);
-  for (const entry of changing) entry.disable = !enabled;
-  const uids = changing.map(entry => entry.uid);
-  return write(name, book, saved => uids.every(uid => Boolean(entryByUid(saved, uid)?.disable) === !enabled), unsaved);
 }
 
 /** 新的分类条目：复制书中一个条目的原生字段，免用酒馆的条目模板；始终停用，排在最后。 */
@@ -80,9 +91,12 @@ function appendCategoryEntry(book, template, content) {
  * @param {string} text 新的正文
  * @returns {Promise<{book: object, notice: string | null}>}
  */
-export async function saveCategoryEntry(name, baseline, text) {
-  const book = await readWorldbook(name);
-  const unsaved = await hasUnsavedEdits(name, book);
+export function saveCategoryEntry(name, baseline, text) {
+  return queueBookOperation(name, () => writeCategoryEntry(name, baseline, text));
+}
+
+async function writeCategoryEntry(name, baseline, text) {
+  const book = await readForEdit(name, fetchBook);
   const { entry: current } = readCategories(book);
   let target = current;
   if (!baseline) {
@@ -98,6 +112,6 @@ export async function saveCategoryEntry(name, baseline, text) {
   const uid = target.uid;
   return write(name, book, saved => {
     const written = readCategories(saved).entry;
-    return Boolean(written) && sameUid(written.uid, uid) && written.content === text;
-  }, unsaved);
+    return Boolean(written) && sameUid(written.uid, uid) && written.content === text && written.disable === true;
+  });
 }

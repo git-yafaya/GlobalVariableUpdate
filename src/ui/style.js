@@ -92,6 +92,7 @@ ${THEME_RULES}
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bar { flex: none; display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }
 .bar.has-back { padding-left: 12px; gap: 6px; }
+.bar > .toolbar-start, .bar > .toolbar-end { display: contents; }
 .crumb { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
 .crumb > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumb .sep { color: var(--faint); }

@@ -432,7 +432,9 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
     items = items.filter(item => item.状态 !== '已写入');
     if (items.length === 0) return;
   }
-  if (!pageMatchesServer(location, scripts)) {
+  // 上次保存没有落盘时，本页已是那次写入后的列表：差异出自本次导入自己，照常重写，否则重试永远被拒、只能刷新页面
+  const pageHasOwnWrite = plan.regexWritten && sameData(persistentRegexes(readRegexes(location)), plan.regexWritten);
+  if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
     logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;

@@ -2929,7 +2929,7 @@ async function onMessageReceived(messageId, type) {
     state.preparedAt = 0;
     state.touched.delete(tavernContext().chat[messageId]);
     settleRound(round, messageId);
-  } else if (!round || round.chatKey !== currentChatKey()) {
+  } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
     ensureFloorConsistent(messageId);
   }
   renderDisplay(messageId);
@@ -5678,7 +5678,8 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
     items = items.filter((item) => item.状态 !== "已写入");
     if (items.length === 0) return;
   }
-  if (!pageMatchesServer(location, scripts)) {
+  const pageHasOwnWrite = plan.regexWritten && sameData(persistentRegexes(readRegexes(location)), plan.regexWritten);
+  if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
     logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
     return;

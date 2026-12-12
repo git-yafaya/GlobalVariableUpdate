@@ -211,6 +211,9 @@ ${THEME_RULES}
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.row-label .update-new { color: var(--accent); font-weight: 560; }
+.row-label .update-link { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.row-label .update-link:hover { color: var(--fg); }
 
 /* 主题选择：每张卡片是该主题的缩略样张 */
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }

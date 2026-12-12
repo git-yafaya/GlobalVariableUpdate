@@ -67,6 +67,7 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     tavern_events: new Proxy({}, { get: (_target, key) => String(key) }),
     eventOn: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     getGlobalWorldbookNames: () => Object.keys(env.books),
+    getWorldbookNames: () => Object.keys(env.books),
     getCharWorldbookNames: () => ({ primary: null, additional: [] }),
     getChatWorldbookName: () => null,
     getWorldbook: async name => {
@@ -1160,4 +1161,18 @@ test('开场白和命令插入的消息不整理', async () => {
   const env = await setup({ chat: [origin(), ai('旁白\\n<a1>')] });
   await env.emit('MESSAGE_RECEIVED', 1, 'command');
   assert.equal(env.chat[1].message.startsWith('旁白\\n<a1>'), true);
+});
+
+test('清除：角色仍列着已删除的世界书时照常判断，不当作读取失败', async () => {
+  const floor = settledFloor('回复', { x: 7, 列表: [] }, 'zzz');
+  const env = await setup({ chat: [user('你好'), { ...floor, variables: [floor.variables] }] });
+  const key = env.runtime.currentChatKey();
+  const original = globalThis.getCharWorldbookNames;
+  globalThis.getCharWorldbookNames = () => ({ primary: null, additional: ['已删除的书'] });
+  try {
+    assert.equal((await env.runtime.listStoredIds()).blocked, null);
+    assert.deepEqual(await env.runtime.clearStoredIds(['zzz'], key), { changed: 1, saved: true });
+  } finally {
+    globalThis.getCharWorldbookNames = original;
+  }
 });

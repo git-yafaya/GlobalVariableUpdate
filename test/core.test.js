@@ -554,3 +554,27 @@ test('structureChanges 列出修改结构后已有数据会受影响的叶：删
   assert.deepEqual(structureChanges(schemaOf({ a: 'int' }), schemaOf({ '*': { a: 'int' } })), ['/a']);
   assert.deepEqual(structureChanges(schemaOf({ a: 'str<=8', b: 'enum 甲 | 乙' }), schemaOf({ a: 'str ≤8', b: 'enum 甲|乙' })), [], '只是写法不同不算改动');
 });
+
+test('分析段中嵌套分析段时按层数配对：块照常结算，外层分析段中的示例补丁不被改写', () => {
+  const example = '<GVUJSONPatch>[{"op":"replace","path":"/x","value":9}]</GVUJSONPatch>';
+  const real = '<GVUJSONPatch>[{"op":"replace","path":"/x","value":1}]</GVUJSONPatch>';
+  const text = `<GlobalUpdateVariable_aaa><analysis>甲 <analysis>乙</analysis> 丙 ${example}</analysis>${real}</GlobalUpdateVariable_aaa>`;
+  const [block] = extractBlocks(text);
+  assert.equal(block.error, null);
+  assert.equal(block.operations[0].value, 1);
+  const edited = withEditedPatch(text, 'aaa', [{ op: 'replace', path: '/x', value: 5 }]);
+  assert.ok(edited.includes(example), '分析段中的示例原样保留');
+  assert.equal(extractBlocks(edited)[0].operations[0].value, 5);
+  const open = extractBlocks('<GlobalUpdateVariable_aaa><analysis>甲 <analysis>乙</analysis>' + real + '</GlobalUpdateVariable_aaa>');
+  assert.match(open[0].error, /未闭合/, '外层分析段未闭合时仍拒绝');
+});
+
+test('move：同一数组内移到末尾之后的下标时给出中文原因，移到最后一位照常执行', () => {
+  const decl = demoDecl();
+  let result = applyPatch(decl.schema, decl.defaultData, [{ op: 'add', path: '/动态枝B/甲', value: { 叶3: ['a', 'b'], 叶4: '乙' } }]);
+  result = applyPatch(decl.schema, result.data, [{ op: 'move', from: '/动态枝B/甲/叶3/0', path: '/动态枝B/甲/叶3/2' }]);
+  assert.equal(result.rejected[0]?.reason, '数组下标超出范围');
+  result = applyPatch(decl.schema, result.data, [{ op: 'move', from: '/动态枝B/甲/叶3/0', path: '/动态枝B/甲/叶3/1' }]);
+  assert.equal(result.rejected.length, 0);
+  assert.deepEqual(result.data.动态枝B.甲.叶3, ['b', 'a']);
+});

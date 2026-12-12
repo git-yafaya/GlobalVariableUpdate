@@ -672,6 +672,16 @@ test('保存条目：改写结构和初始变量并写入服务器，复核收�
   assert.equal(env.books['书'].entries[2].content, '{}');
 });
 
+test('保存条目：entries 的键与 uid 不同（导入的原生书）时按 uid 找条目', async () => {
+  const structure = gvuEntry(7, '[GSchema_demo] 结构', '{"a":"int"}');
+  const init = gvuEntry(9, '[GInitVar_demo] 初始变量', '{"a":1}');
+  env.books['书'] = { entries: { 0: structure, 1: init, 7: gvuEntry(5, '世界观', '无关') } };
+  const edits = [{ uid: 7, kind: 'structure', baseline: '{"a":"int"}', content: '{"a":"num"}' }];
+  assert.deepEqual(await entryIo.saveEntries({ ...target, structureUid: 7 }, edits, okCheck([])), { notice: null });
+  assert.equal(env.books['书'].entries[0].content, '{"a":"num"}');
+  assert.equal(env.books['书'].entries[7].content, '无关');
+});
+
 test('保存条目：打开后内容被别处改过时抛 stale，服务器内容不变', async () => {
   env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"str"}'));
   const before = structuredClone(env.books['书']);

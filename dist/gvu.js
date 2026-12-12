@@ -2739,7 +2739,12 @@ async function scanWorldbooks({ quiet = false } = {}) {
   const problems = [];
   const failed = [];
   const declared = [];
+  const known = new Set(getWorldbookNames());
   for (const name of activeWorldbookNames()) {
+    if (!known.has(name)) {
+      console.debug(`[GVU] 跳过不存在的世界书“${name}”`);
+      continue;
+    }
     let entries2;
     try {
       entries2 = await getWorldbook(name);

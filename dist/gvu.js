@@ -758,6 +758,9 @@ ${THEME_RULES}
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.row-label .update-new { color: var(--accent); font-weight: 560; }
+.row-label .update-link { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.row-label .update-link:hover { color: var(--fg); }
 
 /* 主题选择：每张卡片是该主题的缩略样张 */
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
@@ -7887,6 +7890,45 @@ function SchemaPage() {
   );
 }
 
+// src/update-check.js
+var REPO_URL = "https://github.com/git-yafaya/GlobalVariableUpdate";
+var REPO = "git-yafaya/GlobalVariableUpdate";
+var HOSTS = ["cdn.jsdelivr.net", "testingcf.jsdelivr.net"];
+var TIMEOUT_MS = 8e3;
+var VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+function compareVersions(a4, b) {
+  const pa = String(a4).match(VERSION)?.slice(1).map(Number);
+  const pb = String(b).match(VERSION)?.slice(1).map(Number);
+  if (!pa || !pb) throw new Error(`无法比较版本号 ${a4} 与 ${b}`);
+  for (let i3 = 0; i3 < 3; i3++) if (pa[i3] !== pb[i3]) return pa[i3] - pb[i3];
+  return 0;
+}
+async function readFrom(host, fetchImpl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(`https://${host}/gh/${REPO}@latest/package.json`, { cache: "no-store", signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { version } = await response.json();
+    if (!VERSION.test(String(version))) throw new Error("版本号格式不对");
+    return version;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function checkForUpdate(current2, fetchImpl = globalThis.fetch) {
+  let lastError;
+  for (const host of HOSTS) {
+    try {
+      const latest = await readFrom(host, fetchImpl);
+      return { latest, newer: compareVersions(latest, current2) > 0 };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
 // src/ui/pages/settings.jsx
 function Swatch({ theme }) {
   return /* @__PURE__ */ a3("span", { class: "theme-swatch", style: { background: theme.bg }, "aria-hidden": "true", children: [
@@ -7954,6 +7996,33 @@ function AuthorTools() {
     /* @__PURE__ */ a3(Row, { label: "显示调试页", children: /* @__PURE__ */ a3(Switch, { label: "显示调试页", checked: debug, onChange: setDebug }) })
   ] });
 }
+function VersionRow() {
+  const [state2, setState] = d2({ phase: "idle" });
+  const check = async () => {
+    setState({ phase: "checking" });
+    try {
+      const { latest, newer } = await checkForUpdate("0.7.0");
+      setState({ phase: newer ? "newer" : "latest", latest });
+    } catch {
+      setState({ phase: "error" });
+    }
+  };
+  const hint = {
+    latest: "已是最新版本",
+    newer: /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3("span", { class: "update-new", children: [
+        "新版本 ",
+        state2.latest
+      ] }),
+      /* @__PURE__ */ a3("a", { class: "update-link", href: REPO_URL, target: "_blank", rel: "noopener noreferrer", children: "查看说明" })
+    ] }),
+    error: "检查失败，请稍后再试"
+  }[state2.phase];
+  return /* @__PURE__ */ a3(Row, { label: "版本", hint, children: [
+    /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.0" }),
+    /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: state2.phase === "checking", onClick: check, children: state2.phase === "checking" ? "检查中" : "检查更新" })
+  ] });
+}
 function SettingsPage() {
   const [display, setDisplay] = d2(isDataDisplayOn);
   return /* @__PURE__ */ a3(Page, { crumb: ["设置"], children: [
@@ -7972,7 +8041,7 @@ function SettingsPage() {
     /* @__PURE__ */ a3(Section, { title: "整理回复排版", children: /* @__PURE__ */ a3(TidyRules, {}) }),
     /* @__PURE__ */ a3(Section, { title: "输入框上方的按钮", children: /* @__PURE__ */ a3(ScriptButtons, {}) }),
     /* @__PURE__ */ a3(Section, { title: "作者工具", children: /* @__PURE__ */ a3(AuthorTools, {}) }),
-    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "版本", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.0" }) }) }) })
+    /* @__PURE__ */ a3(Section, { title: "关于", children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(VersionRow, {}) }) })
   ] });
 }
 

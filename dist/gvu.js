@@ -628,7 +628,6 @@ var WORLDBOOK_PAGE_CSS = `
 .wb-book:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
 .wb-book[aria-current="true"] { background: var(--tint); color: var(--fg); }
 .wb-book-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
-.wb-book-src { color: var(--faint); font-size: var(--fs-cap); }
 .wb-note { margin: 0 2px 12px; color: var(--faint); font-size: var(--fs-sub); }
 .wb-content > .banner { margin-bottom: 12px; }
 
@@ -2698,38 +2697,8 @@ function currentChatKey() {
   if (context.groupId) return `group:${context.groupId}:${chatId}`;
   return `char:${context.characters?.[context.characterId]?.avatar ?? context.characterId}:${chatId}`;
 }
-function activeWorldbookNames({ strict = false } = {}) {
-  const names = [...getGlobalWorldbookNames()];
-  try {
-    const character = getCharWorldbookNames("current");
-    if (character.primary) names.push(character.primary);
-    names.push(...character.additional);
-  } catch (error) {
-    if (strict && !tavernContext().groupId) throw new Error(`无法读取角色绑定的世界书：${error.message}`);
-    console.debug("[GVU] 无法读取角色世界书", error);
-  }
-  const chat = currentChatKey() ? getChatWorldbookName("current") : null;
-  if (chat) names.push(chat);
-  return [...new Set(names)];
-}
-function mountedWorldbooks() {
-  const books = /* @__PURE__ */ new Map();
-  const add = (name, source) => {
-    if (!name) return;
-    if (!books.has(name)) books.set(name, []);
-    if (!books.get(name).includes(source)) books.get(name).push(source);
-  };
-  for (const name of getGlobalWorldbookNames()) add(name, "全局");
-  try {
-    const character = getCharWorldbookNames("current");
-    add(character.primary, "角色");
-    for (const name of character.additional) add(name, "角色");
-  } catch (error) {
-    console.debug("[GVU] 无法读取角色世界书", error);
-  }
-  if (currentChatKey()) add(getChatWorldbookName("current"), "聊天");
-  return Array.from(books, ([name, sources]) => ({ name, sources }));
-}
+var activeWorldbookNames = () => [...new Set(getGlobalWorldbookNames())];
+var mountedWorldbooks = () => activeWorldbookNames().map((name) => ({ name }));
 var entryInfo = (entry) => ({ uid: entry.uid, comment: entry.name, content: entry.content });
 async function scanWorldbooks({ quiet = false } = {}) {
   const seq = quiet ? state.scanSeq : ++state.scanSeq;
@@ -3111,19 +3080,8 @@ async function onMessageReceived(messageId, type) {
   }
   renderDisplay(messageId);
 }
-function clearWorldbookNames() {
-  const names = activeWorldbookNames({ strict: true });
-  const context = tavernContext();
-  const group = context.groupId ? context.groups?.find((item) => item.id === context.groupId) : null;
-  for (const avatar of group?.members ?? []) {
-    const books = getCharWorldbookNames(avatar);
-    if (books.primary) names.push(books.primary);
-    names.push(...books.additional);
-  }
-  return [...new Set(names)];
-}
 async function readMentionedIds() {
-  const names = clearWorldbookNames();
+  const names = activeWorldbookNames();
   const context = tavernContext();
   const mentioned = /* @__PURE__ */ new Set();
   const failed = [];
@@ -3203,7 +3161,7 @@ async function clearStoredIds(ids, chatKey) {
   if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新选择");
   if (state.worldinfoVersion !== version) throw new Error("核对期间有世界书被保存，请再试一次");
   if (check.failed.length > 0) throw new Error(`读取世界书“${check.failed.join("、")}”失败，无法确认 ID 是否已取消挂载`);
-  if (!sameList(check.names, clearWorldbookNames())) throw new Error("世界书的挂载状态在核对期间有变化，请再试一次");
+  if (!sameList(check.names, activeWorldbookNames())) throw new Error("世界书的挂载状态在核对期间有变化，请再试一次");
   if (isGenerating()) throw new Error("正在生成回复，请在生成结束后再清除");
   const active = ids.filter((id) => check.mentioned.has(id));
   if (active.length > 0) throw new Error(`${active.join("、")} 仍出现在生效的世界书中，请先取消挂载`);
@@ -8398,7 +8356,7 @@ function listBooks() {
   try {
     return { list: mountedWorldbooks(), error: null };
   } catch (error) {
-    logWarn("读取生效的世界书失败", error);
+    logWarn("读取开启的全局世界书失败", error);
     return { list: [], error: error.message };
   }
 }
@@ -8564,7 +8522,7 @@ function WorldbookPage() {
   if (books.list.length === 0) {
     return /* @__PURE__ */ a3(Page, { crumb: ["世界书"], children: [
       books.error && /* @__PURE__ */ a3(Banner, { kind: "err", children: books.error }),
-      /* @__PURE__ */ a3(Empty, { icon: "book", title: "当前没有生效的世界书", children: /* @__PURE__ */ a3(Button, { onClick: refresh, children: "重新读取" }) })
+      /* @__PURE__ */ a3(Empty, { icon: "book", title: "没有开启的全局世界书", children: /* @__PURE__ */ a3(Button, { onClick: refresh, children: "重新读取" }) })
     ] });
   }
   const picker = layout === "phone" && /* @__PURE__ */ a3(
@@ -8574,7 +8532,7 @@ function WorldbookPage() {
       label: "世界书",
       value: selected,
       disabled: busy,
-      options: books.list.map((item) => ({ value: item.name, label: item.name, hint: item.sources.join("、") })),
+      options: books.list.map((item) => ({ value: item.name, label: item.name })),
       onChange: select
     }
   );
@@ -8676,10 +8634,7 @@ function WorldbookPage() {
       disabled: busy,
       onClick: () => select(item.name),
       title: item.name,
-      children: [
-        /* @__PURE__ */ a3("span", { class: "wb-book-name", children: item.name }),
-        /* @__PURE__ */ a3("span", { class: "wb-book-src", children: item.sources.join("、") })
-      ]
+      children: /* @__PURE__ */ a3("span", { class: "wb-book-name", children: item.name })
     },
     item.name
   )) });

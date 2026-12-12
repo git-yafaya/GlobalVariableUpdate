@@ -76,7 +76,7 @@ Click "GVU 面板" in the magic wand menu to open the panel (the interface is in
 | --- | --- |
 | 变量 (Variables) | View the GVU data in the current chat, edit the data of the latest reply, run maintenance, and clear data left by unmounted worldbooks |
 | GVU 包 (GVU packages) | Review imported GVU packages; import a GVU package, with regexes placed globally, in the current preset, or in the current character; create a package: pick worldbooks and regexes, set their pairing, and generate a GVU package (a JSON file) |
-| 世界书 (Worldbooks) | Lists the active global, character, and chat worldbooks; sort entries into categories and turn them on or off by category or one by one. Toggles change the worldbook itself, so they apply to every chat that uses it |
+| 世界书 (Worldbooks) | Lists the enabled global worldbooks; sort entries into categories and turn them on or off by category or one by one. Toggles change the worldbook itself, so they apply to every chat that uses it |
 | 结构 (Structure) | For worldbook authors, shown after turning it on in 设置 (Settings): edit each ID's structure and initial variables visually or as source, and save them back to the worldbook; you can also save them to another worldbook, or import, copy, and export them as JSON |
 | 调试 (Debug) | Shown after turning it on in 设置 (Settings): versions, mounted IDs, how each update block in the latest reply was applied, and warnings and errors; can be copied as a report |
 | 设置 (Settings) | Choose a theme, reduce motion, configure the data display under replies and the script buttons above the input box, turn on the structure and debug pages, and check for updates next to the version number |

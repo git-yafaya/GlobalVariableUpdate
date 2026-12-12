@@ -1176,16 +1176,71 @@ test('开场白和命令插入的消息不整理', async () => {
   assert.equal(env.chat[1].message.startsWith('旁白\\n<a1>'), true);
 });
 
-test('清除：角色仍列着已删除的世界书时照常判断，不当作读取失败', async () => {
+test('清除：全局名单中还留着已删除的世界书时照常判断，不当作读取失败', async () => {
   const floor = settledFloor('回复', { x: 7, 列表: [] }, 'zzz');
   const env = await setup({ chat: [user('你好'), { ...floor, variables: [floor.variables] }] });
   const key = env.runtime.currentChatKey();
-  const original = globalThis.getCharWorldbookNames;
-  globalThis.getCharWorldbookNames = () => ({ primary: null, additional: ['已删除的书'] });
+  const original = globalThis.getGlobalWorldbookNames;
+  globalThis.getGlobalWorldbookNames = () => ['书', '已删除的书'];
   try {
     assert.equal((await env.runtime.listStoredIds()).blocked, null);
     assert.deepEqual(await env.runtime.clearStoredIds(['zzz'], key), { changed: 1, saved: true });
   } finally {
-    globalThis.getCharWorldbookNames = original;
+    globalThis.getGlobalWorldbookNames = original;
+  }
+});
+
+test('全局名单中还留着已删除的世界书时，生成照常结算，不弹读取失败的提示', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  const warnings = [];
+  env.notifier.warning = (message, title) => warnings.push([title, message]);
+  const original = globalThis.getGlobalWorldbookNames;
+  const originalGet = globalThis.getWorldbook;
+  globalThis.getGlobalWorldbookNames = () => ['书', '已删除的书'];
+  // 与酒馆助手相同：书不在名单中时抛错
+  globalThis.getWorldbook = async name => {
+    if (!(name in env.books)) throw new Error(`未能找到世界书 '${name}'`);
+    return env.books[name];
+  };
+  try {
+    await env.generate('normal', () => {
+      env.chat.push(user('继续'));
+      return env.chat.push(ai(`正文${set('aaa', 8)}`)) - 1;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(valueOf(env, 3), 8);
+    assert.deepEqual(warnings, []);
+  } finally {
+    globalThis.getGlobalWorldbookNames = original;
+    globalThis.getWorldbook = originalGet;
+  }
+});
+
+test('只读全局世界书：绑在角色或聊天上的 GVU 书不加载，世界书页也不列出', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  env.books.角色书 = entriesOf('bbb');
+  env.books.聊天书 = entriesOf('ccc');
+  const originals = { global: globalThis.getGlobalWorldbookNames, char: globalThis.getCharWorldbookNames, chat: globalThis.getChatWorldbookName };
+  const read = [];
+  const originalGet = globalThis.getWorldbook;
+  globalThis.getGlobalWorldbookNames = () => ['书'];
+  globalThis.getCharWorldbookNames = () => ({ primary: '角色书', additional: [] });
+  globalThis.getChatWorldbookName = () => '聊天书';
+  globalThis.getWorldbook = async name => (read.push(name), env.books[name]);
+  try {
+    await env.generate('normal', () => {
+      env.chat.push(user('继续'));
+      return env.chat.push(ai(`正文${set('aaa', 8)}${set('bbb', 5)}${set('ccc', 5)}`)) - 1;
+    });
+    assert.equal(valueOf(env, 3), 8);
+    assert.equal(valueOf(env, 3, 'bbb'), undefined);
+    assert.equal(valueOf(env, 3, 'ccc'), undefined);
+    assert.deepEqual([...new Set(read)], ['书']);
+    assert.deepEqual(env.runtime.mountedWorldbooks(), [{ name: '书' }]);
+  } finally {
+    globalThis.getGlobalWorldbookNames = originals.global;
+    globalThis.getCharWorldbookNames = originals.char;
+    globalThis.getChatWorldbookName = originals.chat;
+    globalThis.getWorldbook = originalGet;
   }
 });

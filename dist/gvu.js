@@ -146,7 +146,6 @@ var THEMES = {
     err: "#ff6f8f"
   }
 };
-var THEME_IDS = Object.keys(THEMES);
 var AUTO_THEME = { light: "fir", dark: "fig" };
 function luminance(hex) {
   const channels = hex.match(/[0-9a-f]{2}/gi).slice(0, 3).map((part) => parseInt(part, 16) / 255);
@@ -1721,7 +1720,6 @@ var ENTRY_COMMENT = /\[(GSchema|GInitVar)_([^\]]+)\]/i;
 var ENTRY_KINDS = { gschema: "structure", ginitvar: "init" };
 var TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/gi;
 var PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/gi;
-var ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/gi;
 var ANALYSIS_TAG = /<\/?analysis>/i;
 var SUPPORTED_OPS = /* @__PURE__ */ new Set(["add", "replace", "remove", "move", "insert", "delta"]);
 function matchEntryComment(comment) {
@@ -2111,7 +2109,7 @@ function checkOperation(schema, operation, data) {
     if (value2 === void 0) return { error: "from 处没有数据" };
     const parentProblem = missingParent(segments, data);
     if (parentProblem) return { error: parentProblem };
-    const indexProblem = arrayIndexProblem(target2, segments, data);
+    const indexProblem = arrayIndexProblem(target2, segments, data, sameParent(fromSegments, segments) ? 1 : 0);
     if (indexProblem) return { error: indexProblem };
     const write3 = checkWrite(target2, "add", operation.path, value2);
     if (write3.error) return write3;
@@ -2144,11 +2142,12 @@ function missingParent(segments, data) {
   if (valueAt(data, parent) !== void 0) return null;
   return `上级 /${parent.map(escapeSegment).join("/")} 不存在`;
 }
-function arrayIndexProblem(target2, segments, data) {
+function arrayIndexProblem(target2, segments, data, removed = 0) {
   if (target2.parentKind !== "array" || segments.at(-1) === "-") return null;
   const array = valueAt(data, segments.slice(0, -1));
-  return Number(segments.at(-1)) > (array?.length ?? 0) ? "数组下标超出范围" : null;
+  return Number(segments.at(-1)) > (array?.length ?? 0) - removed ? "数组下标超出范围" : null;
 }
+var sameParent = (from, to) => from.length === to.length && from.slice(0, -1).every((segment, index) => segment === to[index]);
 function valueAt(data, segments) {
   return segments.reduce(
     (current2, segment) => current2 !== null && typeof current2 === "object" && Object.hasOwn(current2, segment) ? current2[segment] : void 0,
@@ -2226,6 +2225,30 @@ function analysisCloseAfter(source, from) {
   }
   return -1;
 }
+function analysisRanges(text) {
+  const ranges = [];
+  let depth = 0;
+  let open2 = 0;
+  for (const match of text.matchAll(ANALYSIS_TAGS)) {
+    if (match[1] !== "/") {
+      if (depth === 0) open2 = match.index;
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0) ranges.push([open2, match.index + match[0].length]);
+    }
+  }
+  return ranges;
+}
+function stripAnalysis(text) {
+  let kept = "";
+  let last = 0;
+  for (const [from, to] of analysisRanges(text)) {
+    kept += text.slice(last, from);
+    last = to;
+  }
+  return kept + text.slice(last);
+}
 var withNested = (blocks) => blocks.flatMap((block) => [block, ...withNested(block.nested)]);
 function readBlock(source, block, readPatch) {
   const result = {
@@ -2236,7 +2259,7 @@ function readBlock(source, block, readPatch) {
     error: block.error
   };
   if (result.error) return result;
-  const body = source.slice(block.bodyStart, block.bodyEnd).replace(ANALYSIS_PATTERN, "");
+  const body = stripAnalysis(source.slice(block.bodyStart, block.bodyEnd));
   if (ANALYSIS_TAG.test(body)) return { ...result, error: OPEN_ANALYSIS_ERROR };
   if (BLOCK_TAG.test(body)) return { ...result, error: NESTED_ERROR };
   const patches = [...body.matchAll(PATCH_PATTERN)];
@@ -2405,7 +2428,7 @@ ${ops.map((op) => `  ${JSON.stringify(op)}`).join(",\n")}
 </GVUJSONPatch>`;
 }
 function replaceBlockPatch(blockText, replacement) {
-  const analyses = [...blockText.matchAll(ANALYSIS_PATTERN)].map((match) => [match.index, match.index + match[0].length]);
+  const analyses = analysisRanges(blockText);
   const patches = [...blockText.matchAll(PATCH_PATTERN)].filter((match) => !analyses.some(([from, to]) => match.index >= from && match.index < to));
   if (patches.length !== 1) throw new Error("无法定位更新块中的 GVUJSONPatch");
   const [patch] = patches;
@@ -2971,7 +2994,7 @@ async function onMessageReceived(messageId, type) {
     state.preparedAt = 0;
     state.touched.delete(tavernContext().chat[messageId]);
     settleRound(round, messageId);
-  } else if (!round || round.chatKey !== currentChatKey()) {
+  } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
     ensureFloorConsistent(messageId);
   }
   renderDisplay(messageId);
@@ -2996,6 +3019,7 @@ async function readMentionedIds() {
     const matched = matchEntryComment(String(comment ?? ""));
     if (matched?.kind === "structure") mentioned.add(matched.id);
   };
+  const known = new Set(getWorldbookNames());
   for (const name of names) {
     try {
       const response = await hostWindow2.fetch("/api/worldinfo/get", {
@@ -3007,7 +3031,7 @@ async function readMentionedIds() {
       if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
       const book = await response.json();
       for (const entry of Object.values(book?.entries ?? {})) note(entry?.comment);
-      for (const entry of await getWorldbook(name)) note(entry.name);
+      if (known.has(name)) for (const entry of await getWorldbook(name)) note(entry.name);
     } catch (error) {
       failed.push(name);
       logWarn(`读取世界书“${name}”失败`, error);
@@ -4298,11 +4322,8 @@ function Skeleton({ rows = 4 }) {
 }
 
 // src/ui/pages/data/draft.js
-var escapeSegment2 = (segment) => segment.replace(/~/g, "~0").replace(/\//g, "~1");
-var FORBIDDEN_NAMES2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-var pointer = (segments) => segments.map((segment) => `/${escapeSegment2(segment)}`).join("");
-var isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var valueAt2 = (data, segments) => segments.reduce((current2, key) => isObject(current2) && Object.hasOwn(current2, key) ? current2[key] : void 0, data);
+var pointer = (segments) => segments.map((segment) => `/${escapeSegment(segment)}`).join("");
+var valueAt2 = (data, segments) => segments.reduce((current2, key) => isPlainObject(current2) && Object.hasOwn(current2, key) ? current2[key] : void 0, data);
 function setAt(data, segments, value) {
   if (segments.length === 0) return value;
   const [head, ...rest] = segments;
@@ -4331,7 +4352,7 @@ function withName(origins, parent, name, origin) {
 function renameMember(draft, parentSegments, from, to) {
   const parent = pointer(parentSegments);
   const origin = originOf(draft.origins, parent, from);
-  const moved = moveOrigins(draft.origins, `${parent}/${escapeSegment2(from)}`, `${parent}/${escapeSegment2(to)}`);
+  const moved = moveOrigins(draft.origins, `${parent}/${escapeSegment(from)}`, `${parent}/${escapeSegment(to)}`);
   const members = Object.fromEntries(Object.entries(valueAt2(draft.data, parentSegments)).map(([key, value]) => [key === from ? to : key, value]));
   return { data: setAt(draft.data, parentSegments, members), origins: withName(withName(moved, parent, from), parent, to, origin) };
 }
@@ -4343,7 +4364,7 @@ function removeMember(draft, parentSegments, name) {
   const parent = pointer(parentSegments);
   const members = { ...valueAt2(draft.data, parentSegments) };
   delete members[name];
-  const origins = withName(moveOrigins(draft.origins, `${parent}/${escapeSegment2(name)}`, null), parent, name);
+  const origins = withName(moveOrigins(draft.origins, `${parent}/${escapeSegment(name)}`, null), parent, name);
   return { data: setAt(draft.data, parentSegments, members), origins };
 }
 function originSegments(schema, origins, segments) {
@@ -4386,12 +4407,12 @@ function collectErrors(node, value, segments = [], out = {}) {
 function memberNameError(name, siblings, noun = "成员") {
   if (name === "") return "名称不能为空";
   if (/[.[\]]/.test(name)) return "名称不能包含 . [ ]";
-  if (FORBIDDEN_NAMES2.has(name)) return "名称不能使用保留字";
+  if (FORBIDDEN_NAMES.has(name)) return "名称不能使用保留字";
   if (siblings.includes(name)) return `已有同名${noun}`;
   return null;
 }
 function newMember(itemNode, presets, name) {
-  return isObject(presets) && Object.hasOwn(presets, name) ? structuredClone(presets[name]) : defaultValue(itemNode);
+  return isPlainObject(presets) && Object.hasOwn(presets, name) ? structuredClone(presets[name]) : defaultValue(itemNode);
 }
 function parseNumber(text) {
   const trimmed = String(text).trim();
@@ -4472,7 +4493,6 @@ function Runs({ items }) {
   flush();
   return out;
 }
-var isObject2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function LeafValue({ value }) {
   if (Array.isArray(value)) {
     if (value.length === 0) return /* @__PURE__ */ a3("span", { class: "faint", children: "—" });
@@ -4487,7 +4507,7 @@ function Entries({ value, node, segments, fold }) {
   const items = Object.entries(value).map(([key, child]) => {
     const childNode = node?.kind === "branch" ? node.children[key] : node?.kind === "dynamic" ? node.item : void 0;
     const path = [...segments, key];
-    if (isObject2(child)) {
+    if (isPlainObject(child)) {
       const count = childNode?.kind === "dynamic" ? Object.keys(child).length : null;
       return [
         false,
@@ -4506,7 +4526,7 @@ function Entries({ value, node, segments, fold }) {
 }
 function ViewTree({ id, value, schema }) {
   const fold = useCollapsed(id);
-  return /* @__PURE__ */ a3("div", { class: "dv", children: isObject2(value) ? /* @__PURE__ */ a3(Entries, { value, node: schema, segments: [], fold }) : /* @__PURE__ */ a3("div", { class: "dv-rows", children: /* @__PURE__ */ a3("div", { class: "dv-row", children: /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafValue, { value }) }) }) }) });
+  return /* @__PURE__ */ a3("div", { class: "dv", children: isPlainObject(value) ? /* @__PURE__ */ a3(Entries, { value, node: schema, segments: [], fold }) : /* @__PURE__ */ a3("div", { class: "dv-rows", children: /* @__PURE__ */ a3("div", { class: "dv-row", children: /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafValue, { value }) }) }) }) });
 }
 
 // src/ui/pages/data/editor.jsx
@@ -5250,7 +5270,6 @@ var RENAME_SUFFIX_BYTES = 4;
 var VALID_PLACEMENTS = /* @__PURE__ */ new Set([1, 2, 3, 5, 6]);
 var REGEX_BOOLEAN_FIELDS = ["disabled", "markdownOnly", "promptOnly", "runOnEdit"];
 var RESERVED_PACKAGE_NAMES = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-var isObject3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isNonEmptyString = (value) => typeof value === "string" && value.trim() !== "";
 var nameKey = (name) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 var utf8Bytes = (text) => new TextEncoder().encode(text).length;
@@ -5277,7 +5296,7 @@ function buildPackage(meta, worldbooks, regexes) {
   };
 }
 function validateRegex(regex, label) {
-  if (!isObject3(regex)) return [`${label}不是对象`];
+  if (!isPlainObject(regex)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(regex.scriptName)) errors.push(`${label}缺少名称 scriptName`);
   if (typeof regex.findRegex !== "string" || regex.findRegex === "") errors.push(`${label}缺少查找正则 findRegex`);
@@ -5299,7 +5318,7 @@ function validateRegex(regex, label) {
   return errors;
 }
 function entryProblem(entry) {
-  if (!isObject3(entry)) return "不是对象";
+  if (!isPlainObject(entry)) return "不是对象";
   if (entry.content !== void 0 && typeof entry.content !== "string") return "的 content 不是字符串";
   if (entry.comment !== void 0 && typeof entry.comment !== "string") return "的 comment 不是字符串";
   for (const field of ["key", "keysecondary"]) {
@@ -5310,11 +5329,11 @@ function entryProblem(entry) {
   return null;
 }
 function validateWorldbook(book, label, regexNames, schemaIds) {
-  if (!isObject3(book)) return [`${label}不是对象`];
+  if (!isPlainObject(book)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
   else if (fileNameProblem(book.名称)) errors.push(`${label}的名称“${book.名称}”${fileNameProblem(book.名称)}`);
-  if (!isObject3(book.内容) || !isObject3(book.内容.entries)) {
+  if (!isPlainObject(book.内容) || !isPlainObject(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
     const entries2 = Object.values(book.内容.entries);
@@ -5343,7 +5362,7 @@ function validateWorldbook(book, label, regexNames, schemaIds) {
   return errors;
 }
 function validatePackage(raw) {
-  if (!isObject3(raw)) return { ok: false, errors: ["文件内容不是 GVU 包"] };
+  if (!isPlainObject(raw)) return { ok: false, errors: ["文件内容不是 GVU 包"] };
   if (tooDeep(raw)) return { ok: false, errors: [`包内数据嵌套超过 ${MAX_JSON_DEPTH} 层`] };
   if (!Object.hasOwn(raw, "gvu包")) return { ok: false, errors: ["这不是 GVU 包（缺少 gvu包 字段）"] };
   if (raw.gvu包 !== PACKAGE_VERSION) return { ok: false, errors: [`包格式版本应为 ${PACKAGE_VERSION}，实际为 ${JSON.stringify(raw.gvu包)}`] };
@@ -5613,6 +5632,10 @@ async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
   }
   st().reloadWorldInfoEditor?.(name);
 }
+async function hasUnsavedEdits(name, server) {
+  const { worldInfoCache } = await worldInfoModule();
+  return Boolean(worldInfoCache?.has(name)) && !sameJson(worldInfoCache.get(name), server);
+}
 function worldInfoModule() {
   const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
   return new hostWindow.Function("url", "return import(url)")(moduleUrl);
@@ -5724,7 +5747,8 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
     items = items.filter((item) => item.状态 !== "已写入");
     if (items.length === 0) return;
   }
-  if (!pageMatchesServer(location, scripts)) {
+  const pageHasOwnWrite = plan.regexWritten && sameData(persistentRegexes(readRegexes(location)), plan.regexWritten);
+  if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
     logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
     return;
@@ -6649,8 +6673,9 @@ async function readForEdit(worldbook) {
   if (!book) throw staleError2(`世界书“${worldbook}”已不存在，请重新读取`);
   return book;
 }
+var entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => String(entry.uid) === String(uid));
 function entryOf(book, uid, kind, id) {
-  const entry = book.entries?.[uid];
+  const entry = entryByUid(book, uid);
   const matched = entry && matchEntryComment(entry.comment);
   if (matched?.kind !== kind || matched.id !== id) throw staleError2("条目已在别处删除或改了标题，请重新读取");
   return entry;
@@ -6676,7 +6701,7 @@ async function readSchemaBook(worldbook) {
     error: structure.length === 0 ? `ID ${id} 缺少结构条目` : structure.length > 1 ? `ID ${id} 有多条结构条目` : null
   }));
 }
-async function writeAndConfirm(worldbook, book, isSaved, readBack = readExisting) {
+async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
   let postError = null;
   try {
     await postJson("/api/worldinfo/edit", { name: worldbook, data: book });
@@ -6684,7 +6709,7 @@ async function writeAndConfirm(worldbook, book, isSaved, readBack = readExisting
     logWarn("写入世界书的请求失败", error);
     postError = error;
   }
-  await sleep(PENDING_SAVE_WAIT_MS);
+  if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   let saved;
   try {
     saved = await readBack(worldbook);
@@ -6747,9 +6772,9 @@ async function saveEntries({ worldbook, id, structureUid }, edits, check, import
   if (imported) init = setInitTexts(book, id, structure, init, imported.initTexts);
   checkEntries(check, structure, init);
   return writeAndConfirm(worldbook, book, (saved) => {
-    if (!imported) return changed.every((edit) => saved.entries?.[edit.uid]?.content === edit.content);
+    if (!imported) return changed.every((edit) => entryByUid(saved, edit.uid)?.content === edit.content);
     const declaration = declarationOf(saved, id);
-    const written = saved.entries?.[structureUid];
+    const written = entryByUid(saved, structureUid);
     return declaration.structure.includes(written) && String(written.uid) === String(structureUid) && written.content === structure.content && sameEntryTexts(declaration.init, init);
   });
 }
@@ -6759,7 +6784,7 @@ async function createInitEntry({ worldbook, id, structureUid }, content) {
   if (declarationOf(book, id).init.length > 0) throw staleError2("已有初始变量条目，请重新读取");
   const [entry] = setInitTexts(book, id, structure, [], [content]);
   return writeAndConfirm(worldbook, book, (saved) => {
-    const found = saved.entries?.[entry.uid];
+    const found = entryByUid(saved, entry.uid);
     return found?.comment === entry.comment && found?.content === content;
   });
 }
@@ -6801,9 +6826,8 @@ async function saveEntriesAs(current2, target2, { structureText: structureText2,
 }
 
 // src/ui/pages/schema/init-data.js
-var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function misfitPath(raw, data, path = []) {
-  if (!isObject4(raw) || !isObject4(data)) return sameData(raw, data) ? null : path;
+  if (!isPlainObject(raw) || !isPlainObject(data)) return sameData(raw, data) ? null : path;
   for (const key of Object.keys(raw)) {
     const found = Object.hasOwn(data, key) ? misfitPath(raw[key], data[key], [...path, key]) : [...path, key];
     if (found) return found;
@@ -6820,7 +6844,7 @@ function readInitData(schema, text) {
   } catch {
     return { ok: false, error: "初始变量不是 JSON，无法可视编辑" };
   }
-  if (!isObject4(raw)) return { ok: false, error: "初始变量应为对象，无法可视编辑" };
+  if (!isPlainObject(raw)) return { ok: false, error: "初始变量应为对象，无法可视编辑" };
   const data = conformData(schema, raw);
   const misfit = misfitPath(raw, data);
   if (misfit) return { ok: false, error: `初始变量的“${misfit.join(" › ")}”与结构不符，无法可视编辑` };
@@ -8165,10 +8189,11 @@ var sameCategories = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 // src/worldbook-io.js
 var staleError3 = (message) => Object.assign(new Error(message), { stale: true });
 var sameUid2 = (a4, b) => String(a4) === String(b);
-var entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => sameUid2(entry.uid, uid)) ?? null;
-async function write(name, book, isSaved) {
+var entryByUid2 = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => sameUid2(entry.uid, uid)) ?? null;
+async function write(name, book, isSaved, unsaved) {
   let saved = null;
-  const { notice } = await writeAndConfirm(name, book, isSaved, async (worldbook) => saved = await readWorldbook(worldbook));
+  const readBack = async (worldbook) => saved = await readWorldbook(worldbook);
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsaved });
   return { book: saved, notice };
 }
 async function readWorldbook(name) {
@@ -8179,15 +8204,16 @@ async function readWorldbook(name) {
 async function setEntriesEnabled(name, targets, enabled) {
   const book = await readWorldbook(name);
   const entries2 = targets.map((target2) => {
-    const entry = entryByUid(book, target2.uid);
+    const entry = entryByUid2(book, target2.uid);
     if (!entry || (entry.comment ?? "") !== (target2.comment ?? "")) throw staleError3("条目已在别处删除或改了标题，请重新读取");
     return entry;
   });
   const changing = entries2.filter((entry) => Boolean(entry.disable) === enabled);
   if (changing.length === 0) return { book, notice: null };
+  const unsaved = await hasUnsavedEdits(name, book);
   for (const entry of changing) entry.disable = !enabled;
   const uids = changing.map((entry) => entry.uid);
-  return write(name, book, (saved) => uids.every((uid) => Boolean(entryByUid(saved, uid)?.disable) === !enabled));
+  return write(name, book, (saved) => uids.every((uid) => Boolean(entryByUid2(saved, uid)?.disable) === !enabled), unsaved);
 }
 function appendCategoryEntry(book, template, content) {
   let nextUid = 0;
@@ -8213,6 +8239,7 @@ function appendCategoryEntry(book, template, content) {
 }
 async function saveCategoryEntry(name, baseline, text) {
   const book = await readWorldbook(name);
+  const unsaved = await hasUnsavedEdits(name, book);
   const { entry: current2 } = readCategories(book);
   let target2 = current2;
   if (!baseline) {
@@ -8229,7 +8256,7 @@ async function saveCategoryEntry(name, baseline, text) {
   return write(name, book, (saved) => {
     const written = readCategories(saved).entry;
     return Boolean(written) && sameUid2(written.uid, uid) && written.content === text;
-  });
+  }, unsaved);
 }
 
 // src/ui/pages/worldbook.jsx
@@ -8238,6 +8265,15 @@ var NOTE = "开关直接改动世界书本身，使用这本书的所有聊天�
 var titleOf = (entry) => entry.comment?.trim() ? entry.comment : `未命名条目 #${entry.uid}`;
 var keysOf = (entry) => Array.isArray(entry.key) ? entry.key.filter(Boolean).join("、") : "";
 var target = (entry) => ({ uid: entry.uid, comment: entry.comment ?? "" });
+var withDisable = (book, disableByUid) => ({
+  ...book,
+  entries: Object.fromEntries(
+    Object.entries(book.entries).map(([key, entry]) => {
+      const uid = String(entry.uid);
+      return [key, disableByUid.has(uid) ? { ...entry, disable: disableByUid.get(uid) } : entry];
+    })
+  )
+});
 function listBooks() {
   try {
     return { list: mountedWorldbooks(), error: null };
@@ -8259,6 +8295,8 @@ function WorldbookPage() {
   const [draft, setDraft] = d2(null);
   const [collapsed, setCollapsed] = d2(() => /* @__PURE__ */ new Set());
   const [busy, setBusy] = d2(false);
+  const writes = T2(Promise.resolve());
+  const pendingWrites = T2(0);
   const [stale, setStale] = d2(null);
   const [saveError, setSaveError] = d2(null);
   const book = load.status === "ready" ? load.book : null;
@@ -8274,6 +8312,7 @@ function WorldbookPage() {
     const seq = ++readSeq.current;
     setLoad({ status: "loading" });
     try {
+      await writes.current;
       const loaded = await readWorldbook(name);
       if (seq !== readSeq.current) return;
       setLoad({ status: "ready", book: loaded });
@@ -8317,18 +8356,28 @@ function WorldbookPage() {
     record2?.(error.message);
     notifier?.error(error.message, "GVU");
   };
-  const toggle = async (list, enabled) => {
+  const showDisable = (disableByUid) => setLoad((current2) => current2.status === "ready" ? { ...current2, book: withDisable(current2.book, disableByUid) } : current2);
+  const toggle = (list, enabled) => {
     if (busy || list.length === 0) return;
-    setBusy(true);
-    try {
-      const result = await setEntriesEnabled(selected, list.map(target), enabled);
-      setLoad({ status: "ready", book: result.book });
-      if (result.notice) notifier?.warning(result.notice, "GVU");
-    } catch (error) {
-      fail(error, "开关世界书条目失败");
-    } finally {
-      setBusy(false);
-    }
+    const name = selected;
+    const seq = readSeq.current;
+    const targets = list.map(target);
+    const before = new Map(list.map((entry) => [String(entry.uid), Boolean(entry.disable)]));
+    showDisable(new Map(targets.map((item) => [String(item.uid), !enabled])));
+    pendingWrites.current += 1;
+    writes.current = writes.current.then(async () => {
+      const shown = () => seq === readSeq.current;
+      try {
+        const result = await setEntriesEnabled(name, targets, enabled);
+        if (pendingWrites.current === 1 && shown()) setLoad({ status: "ready", book: result.book });
+        if (result.notice) notifier?.warning(result.notice, "GVU");
+      } catch (error) {
+        if (shown()) showDisable(before);
+        fail(error, "开关世界书条目失败");
+      } finally {
+        pendingWrites.current -= 1;
+      }
+    });
   };
   const edit = (next) => {
     setDraft(next);
@@ -8369,6 +8418,7 @@ function WorldbookPage() {
     setBusy(true);
     setSaveError(null);
     try {
+      await writes.current;
       const result = await saveCategoryEntry(selected, base.entry, categoryText(entries2, draft));
       setLoad({ status: "ready", book: result.book });
       setBase(baseOf(result.book));

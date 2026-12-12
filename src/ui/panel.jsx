@@ -15,8 +15,8 @@ import { SettingsPage } from './pages/settings.jsx';
 import { WorldbookPage } from './pages/worldbook.jsx';
 import { PREF_DEBUG, PREF_PAGE, PREF_SCHEMA, PREF_THEME, readPref, resolveTheme, writePref } from './prefs.js';
 
-export const PANEL_TITLE = 'GlobalVarUpdate';
-export const PANEL_CLOSE_MS = 200;
+const PANEL_TITLE = 'GlobalVarUpdate';
+const PANEL_CLOSE_MS = 200;
 const PHONE_QUERY = '(max-width: 720px)';
 
 const PAGES = [

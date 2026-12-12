@@ -697,10 +697,11 @@ async function onMessageReceived(messageId, type) {
     state.preparedAt = 0;
     state.touched.delete(tavernContext().chat[messageId]);
     settleRound(round, messageId);
-  } else if (!round || round.chatKey !== currentChatKey()) {
+  } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
+    // 生成失败时收不到回复，本轮会一直留着；生成结束后插入的消息与没有本轮时相同处理
     ensureFloorConsistent(messageId);
   }
-  // 本轮之外但仍在同一聊天中生成的回复（如其他扩展插入的）：它不是本轮的目标，不结算
+  // 生成期间同一聊天中插入的消息（如其他扩展插入的）：它不是本轮的目标，不结算
   renderDisplay(messageId);
 }
 
@@ -732,6 +733,8 @@ async function readMentionedIds() {
     const matched = matchEntryComment(String(comment ?? ''));
     if (matched?.kind === 'structure') mentioned.add(matched.id);
   };
+  // 角色或聊天仍可能列着已删除的书：服务器读它得到空书，页面中没有它的副本，酒馆助手读它会抛错，不算读取失败
+  const known = new Set(getWorldbookNames());
   for (const name of names) {
     try {
       const response = await hostWindow.fetch('/api/worldinfo/get', {
@@ -743,7 +746,7 @@ async function readMentionedIds() {
       if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
       const book = await response.json();
       for (const entry of Object.values(book?.entries ?? {})) note(entry?.comment);
-      for (const entry of await getWorldbook(name)) note(entry.name);
+      if (known.has(name)) for (const entry of await getWorldbook(name)) note(entry.name);
     } catch (error) {
       failed.push(name);
       logWarn(`读取世界书“${name}”失败`, error);

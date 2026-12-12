@@ -361,6 +361,22 @@ test('服务器未保存：写后核对最多十二轮，页面已有的正则�
   assert.deepEqual(states(plan.regexes), ['已写入', '已写入']);
 });
 
+test('保存失败后重试：本页只多了上次写入的正则时照常重写并确认，不要求刷新页面', async t => {
+  const ctx = SillyTavern.getContext();
+  const failing = t.mock.method(SillyTavern, 'getContext', () => ({ ...ctx, saveSettingsDebounced() {} }));
+  t.mock.method(globalThis, 'setTimeout', resolve => queueMicrotask(resolve));
+  const pkg = demoPackage();
+  const location = io.defaultLocation(pkg);
+  const { plan } = await importAll(pkg, location);
+  assert.deepEqual(states(plan.regexes), ['未确认', '未确认']);
+  assert.equal(env.extensionSettings.regex.length, 2, '本页内存已是写入后的列表');
+  assert.equal(env.serverRegex.length, 0);
+  failing.mock.restore();
+  await io.writePending(pkg, plan, location);
+  assert.deepEqual(states(plan.regexes), ['已写入', '已写入']);
+  assert.deepEqual(env.serverRegex.map(script => script.scriptName), ['隐藏', '美化']);
+});
+
 test('并发导入：全局和命名预设各用自己的核对结果，互不覆盖', async () => {
   env.preset = { name: '当前预设', page: [], saved: [] };
   const locations = io.currentLocations();
@@ -670,6 +686,16 @@ test('保存条目：改写结构和初始变量并写入服务器，复核收�
   assert.equal(env.books['书'].entries[0].content, '{"a":"num"}');
   assert.equal(env.books['书'].entries[1].content, '{"a":2.5}');
   assert.equal(env.books['书'].entries[2].content, '{}');
+});
+
+test('保存条目：entries 的键与 uid 不同（导入的原生书）时按 uid 找条目', async () => {
+  const structure = gvuEntry(7, '[GSchema_demo] 结构', '{"a":"int"}');
+  const init = gvuEntry(9, '[GInitVar_demo] 初始变量', '{"a":1}');
+  env.books['书'] = { entries: { 0: structure, 1: init, 7: gvuEntry(5, '世界观', '无关') } };
+  const edits = [{ uid: 7, kind: 'structure', baseline: '{"a":"int"}', content: '{"a":"num"}' }];
+  assert.deepEqual(await entryIo.saveEntries({ ...target, structureUid: 7 }, edits, okCheck([])), { notice: null });
+  assert.equal(env.books['书'].entries[0].content, '{"a":"num"}');
+  assert.equal(env.books['书'].entries[7].content, '无关');
 });
 
 test('保存条目：打开后内容被别处改过时抛 stale，服务器内容不变', async () => {

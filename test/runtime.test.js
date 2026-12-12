@@ -67,6 +67,7 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     tavern_events: new Proxy({}, { get: (_target, key) => String(key) }),
     eventOn: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     getGlobalWorldbookNames: () => Object.keys(env.books),
+    getWorldbookNames: () => Object.keys(env.books),
     getCharWorldbookNames: () => ({ primary: null, additional: [] }),
     getChatWorldbookName: () => null,
     getWorldbook: async name => {
@@ -513,6 +514,19 @@ test('扩展插入的消息不消耗本轮；重新生成时命令占了原楼�
     return env.chat.push(ai(set('aaa', 6))) - 1;
   });
   assert.equal(valueOf(env, 3), 6);
+});
+
+test('生成失败、没有收到回复后，命令插入的消息照常结算', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(set('aaa', 7), { x: 7, 列表: [] }), user('继续')] });
+  await env.emit('GENERATION_STARTED', 'normal', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  // 非流式生成出错：解除锁定时发出结束事件，没有收到回复（script.js Generate 的 onError）
+  env.dataset.generating = 'true';
+  await env.emit('GENERATION_ENDED', env.chat.length);
+  delete env.dataset.generating;
+  env.chat.push(ai(push('aaa', '旁白')));
+  await env.emit('MESSAGE_RECEIVED', 3, 'command');
+  assert.deepEqual(listOf(env, 3), ['旁白']);
 });
 
 test('清除成功后切换候选，不会按旧声明把 ID 算回来', async () => {
@@ -1160,4 +1174,18 @@ test('开场白和命令插入的消息不整理', async () => {
   const env = await setup({ chat: [origin(), ai('旁白\\n<a1>')] });
   await env.emit('MESSAGE_RECEIVED', 1, 'command');
   assert.equal(env.chat[1].message.startsWith('旁白\\n<a1>'), true);
+});
+
+test('清除：角色仍列着已删除的世界书时照常判断，不当作读取失败', async () => {
+  const floor = settledFloor('回复', { x: 7, 列表: [] }, 'zzz');
+  const env = await setup({ chat: [user('你好'), { ...floor, variables: [floor.variables] }] });
+  const key = env.runtime.currentChatKey();
+  const original = globalThis.getCharWorldbookNames;
+  globalThis.getCharWorldbookNames = () => ({ primary: null, additional: ['已删除的书'] });
+  try {
+    assert.equal((await env.runtime.listStoredIds()).blocked, null);
+    assert.deepEqual(await env.runtime.clearStoredIds(['zzz'], key), { changed: 1, saved: true });
+  } finally {
+    globalThis.getCharWorldbookNames = original;
+  }
 });

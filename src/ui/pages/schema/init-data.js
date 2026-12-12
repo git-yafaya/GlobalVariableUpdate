@@ -1,7 +1,6 @@
 // 初始变量的可视编辑：把条目文字读成数据，再写回文字。纯函数。
-import { conformData, sameData, stripCodeFence } from '../../../core.js';
+import { conformData, isPlainObject as isObject, sameData, stripCodeFence } from '../../../core.js';
 
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * 条目数据中与结构不符的第一处：结构外的键、类型不符或越界的值，以及须经转换才合法的值（如字符串写的数字）。

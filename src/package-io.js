@@ -117,7 +117,7 @@ function settingsForRound() {
 }
 
 /** 用于核对和写入的正则列表，一律以服务器上的为准。 */
-export async function loadRegexes(location, getSettings = readSettings) {
+async function loadRegexes(location, getSettings = readSettings) {
   if (location.类型 === '角色') return fetchCharacterRegexes(location.avatar);
   const saved = await getSettings();
   if (location.类型 === '全局') return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
@@ -130,7 +130,7 @@ export async function loadRegexes(location, getSettings = readSettings) {
   return Array.isArray(scripts) ? scripts : [];
 }
 
-export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。不计字段顺序和临时正则。 */
 function pageMatchesServer(location, server) {
@@ -146,7 +146,7 @@ function describeMismatch(page, server) {
   return `第 ${index + 1} 条（${page[index]?.scriptName ?? '无名'}）的 ${fields.join('、')} 不同`;
 }
 
-export function isLocationAllowed(location) {
+function isLocationAllowed(location) {
   const settings = st().extensionSettings;
   if (location.类型 === '全局') return true;
   if (location.类型 === '预设') return Boolean(settings.preset_allowed_regex?.[location.api]?.includes(location.目标));
@@ -196,7 +196,7 @@ export async function serverWorldNames(getSettings = readSettings) {
 export const readBook = name => postJson('/api/worldinfo/get', { name });
 
 /** @param {string[]} names 目标位置现有的世界书名称 */
-export function planBooks(pkg, names) {
+function planBooks(pkg, names) {
   const existing = new Map(names.map(name => [nameKey(name), name]));
   const taken = new Set([...existing.keys(), ...pkg.世界书.map(book => nameKey(book.名称))]);
   return pkg.世界书.map(book => {
@@ -208,7 +208,7 @@ export function planBooks(pkg, names) {
 }
 
 /** @param {object[]} target 预览中目标位置的整组正则 */
-export function planRegexes(pkg, target) {
+function planRegexes(pkg, target) {
   const taken = new Set([...target.map(script => nameKey(script.scriptName ?? '')), ...pkg.正则.map(regex => nameKey(regex.scriptName))]);
   return pkg.正则.map(regex => {
     const matches = target.flatMap((script, index) =>
@@ -288,6 +288,12 @@ export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false)
     if (!selected?.value || selected.text !== name) return;
   }
   st().reloadWorldInfoEditor?.(name);
+}
+
+/** 页面缓存中的这本书与服务器上的不同：酒馆先改缓存、约 1 秒后才落盘，不同就说明可能有尚未保存的修改。 */
+export async function hasUnsavedEdits(name, server) {
+  const { worldInfoCache } = await worldInfoModule();
+  return Boolean(worldInfoCache?.has(name)) && !sameJson(worldInfoCache.get(name), server);
 }
 
 function worldInfoModule() {
@@ -432,7 +438,9 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
     items = items.filter(item => item.状态 !== '已写入');
     if (items.length === 0) return;
   }
-  if (!pageMatchesServer(location, scripts)) {
+  // 上次保存没有落盘时，本页已是那次写入后的列表：差异出自本次导入自己，照常重写，否则重试永远被拒、只能刷新页面
+  const pageHasOwnWrite = plan.regexWritten && sameData(persistentRegexes(readRegexes(location)), plan.regexWritten);
+  if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
     logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(persistentRegexes(readRegexes(location)), scripts)}`);
     for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
     return;

@@ -133,7 +133,7 @@ export function Segmented({ options, value, onChange, label, size = '', tabs = f
  * 浮层打开期间：Esc 先关它，点到浮层外面也关。
  * @param {object | object[]} insideRefs 算作浮层内部的元素；渲染到别处的底部菜单要一并传入
  */
-export function usePopover(open, insideRefs, close) {
+function usePopover(open, insideRefs, close) {
   const { pushLayer, root } = usePanel();
   useEffect(() => {
     if (!open) return undefined;

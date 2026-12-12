@@ -516,7 +516,7 @@ function checkOperation(schema, operation, data) {
     if (value === undefined) return { error: 'from 处没有数据' };
     const parentProblem = missingParent(segments, data);
     if (parentProblem) return { error: parentProblem };
-    const indexProblem = arrayIndexProblem(target, segments, data);
+    const indexProblem = arrayIndexProblem(target, segments, data, sameParent(fromSegments, segments) ? 1 : 0);
     if (indexProblem) return { error: indexProblem };
     const write = checkWrite(target, 'add', operation.path, value);
     if (write.error) return write;
@@ -554,11 +554,14 @@ function missingParent(segments, data) {
 }
 
 /** 数组下标不能越过末尾：fast-json-patch 会把超大的下标截断成负数，插到错误的位置。 */
-function arrayIndexProblem(target, segments, data) {
+function arrayIndexProblem(target, segments, data, removed = 0) {
   if (target.parentKind !== 'array' || segments.at(-1) === '-') return null;
   const array = valueAt(data, segments.slice(0, -1));
-  return Number(segments.at(-1)) > (array?.length ?? 0) ? '数组下标超出范围' : null;
+  return Number(segments.at(-1)) > (array?.length ?? 0) - removed ? '数组下标超出范围' : null;
 }
+
+/** move 的 from 与 path 在同一个数组中：先移除再插入，可用的下标少一个。 */
+const sameParent = (from, to) => from.length === to.length && from.slice(0, -1).every((segment, index) => segment === to[index]);
 
 /** 按路径取数据，只认自有属性：toString 等继承的名字不算已有数据。 */
 function valueAt(data, segments) {

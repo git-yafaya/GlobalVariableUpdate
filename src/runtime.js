@@ -673,10 +673,11 @@ async function onMessageReceived(messageId, type) {
     state.preparedAt = 0;
     state.touched.delete(tavernContext().chat[messageId]);
     settleRound(round, messageId);
-  } else if (!round || round.chatKey !== currentChatKey()) {
+  } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
+    // 生成失败时收不到回复，本轮会一直留着；生成结束后插入的消息与没有本轮时相同处理
     ensureFloorConsistent(messageId);
   }
-  // 本轮之外但仍在同一聊天中生成的回复（如其他扩展插入的）：它不是本轮的目标，不结算
+  // 生成期间同一聊天中插入的消息（如其他扩展插入的）：它不是本轮的目标，不结算
   renderDisplay(messageId);
 }
 

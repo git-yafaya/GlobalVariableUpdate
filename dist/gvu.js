@@ -2906,7 +2906,7 @@ async function onMessageReceived(messageId, type) {
     state.preparedAt = 0;
     state.touched.delete(tavernContext().chat[messageId]);
     settleRound(round, messageId);
-  } else if (!round || round.chatKey !== currentChatKey()) {
+  } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
     ensureFloorConsistent(messageId);
   }
   renderDisplay(messageId);

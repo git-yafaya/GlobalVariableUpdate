@@ -158,53 +158,23 @@ export function currentChatKey() {
   return `char:${context.characters?.[context.characterId]?.avatar ?? context.characterId}:${chatId}`;
 }
 
-/** @param {{strict?: boolean}} [option] strict 为真时，单人聊天中读取角色绑定出错即抛出（清除前的核对不能把它当成没有绑定） */
-function activeWorldbookNames({ strict = false } = {}) {
-  const names = [...getGlobalWorldbookNames()];
-  try {
-    const character = getCharWorldbookNames('current');
-    if (character.primary) names.push(character.primary);
-    names.push(...character.additional);
-  } catch (error) {
-    if (strict && !tavernContext().groupId) throw new Error(`无法读取角色绑定的世界书：${error.message}`);
-    // 群聊或未选择角色时没有角色世界书
-    console.debug('[GVU] 无法读取角色世界书', error);
-  }
-  // 未打开聊天时酒馆助手读取聊天世界书会抛错（结构页在角色列表中也会扫描）
-  const chat = currentChatKey() ? getChatWorldbookName('current') : null;
-  if (chat) names.push(chat);
-  return [...new Set(names)];
-}
+/**
+ * GVU 只读全局世界书：GVU 世界书按作者协议在全局世界书中开启，角色卡和聊天绑定的世界书与 GVU 无关，不读取。
+ * @returns {string[]}
+ */
+const activeWorldbookNames = () => [...new Set(getGlobalWorldbookNames())];
 
 /**
- * 世界书页列出的书：与扫描时相同的生效世界书，标明各自的来源（全局、角色、聊天）。
- * @returns {{name: string, sources: string[]}[]}
+ * 世界书页列出的书：与扫描时相同，只有开启的全局世界书。
+ * @returns {{name: string}[]}
  */
-export function mountedWorldbooks() {
-  const books = new Map();
-  const add = (name, source) => {
-    if (!name) return;
-    if (!books.has(name)) books.set(name, []);
-    if (!books.get(name).includes(source)) books.get(name).push(source);
-  };
-  for (const name of getGlobalWorldbookNames()) add(name, '全局');
-  try {
-    const character = getCharWorldbookNames('current');
-    add(character.primary, '角色');
-    for (const name of character.additional) add(name, '角色');
-  } catch (error) {
-    // 群聊或未选择角色时没有角色世界书
-    console.debug('[GVU] 无法读取角色世界书', error);
-  }
-  if (currentChatKey()) add(getChatWorldbookName('current'), '聊天');
-  return Array.from(books, ([name, sources]) => ({ name, sources }));
-}
+export const mountedWorldbooks = () => activeWorldbookNames().map(name => ({ name }));
 
 /** 编辑页需要的条目信息：酒馆助手的条目把标题叫 name。 */
 const entryInfo = entry => ({ uid: entry.uid, comment: entry.name, content: entry.content });
 
 /**
- * 扫描当前生效的世界书，收集 GVU 声明；同一 ID 只加载先出现的一本。
+ * 扫描开启的全局世界书，收集 GVU 声明；同一 ID 只加载先出现的一本。
  * @returns {Promise<{decls: Map<string, object>, mentioned: Set<string>, problems: string[], failed: string[], seq: number, declared: object[]}>}
  * mentioned 是生效世界书中出现过结构条目的全部 ID（含未通过校验的），failed 是读取失败的世界书；
  * declared 按读到的顺序列出每个结构条目、同书同 ID 的初始变量条目，以及未加载的原因（error 或 shadowedBy）
@@ -219,7 +189,7 @@ async function scanWorldbooks({ quiet = false } = {}) {
   const problems = [];
   const failed = [];
   const declared = [];
-  // 角色或聊天可能列着不存在的书（角色卡内嵌的书没有导入，或书已删除），里面没有 GVU 条目，不读也不提示
+  // 全局名单中可能还留着已删除的书，里面没有 GVU 条目，不读也不提示
   const known = new Set(getWorldbookNames());
   for (const name of activeWorldbookNames()) {
     if (!known.has(name)) {
@@ -713,25 +683,12 @@ async function onMessageReceived(messageId, type) {
 
 // ── 清除指定 ID（设计草稿第十一节） ──
 
-/** 清除前核对用的世界书名单：当前生效的，加上群聊各成员绑定的（群聊空闲时没有当前角色）。 */
-function clearWorldbookNames() {
-  const names = activeWorldbookNames({ strict: true });
-  const context = tavernContext();
-  const group = context.groupId ? context.groups?.find(item => item.id === context.groupId) : null;
-  for (const avatar of group?.members ?? []) {
-    const books = getCharWorldbookNames(avatar);
-    if (books.primary) names.push(books.primary);
-    names.push(...books.additional);
-  }
-  return [...new Set(names)];
-}
-
 /**
  * 读取名单中各世界书提到的 ID：服务器上的文件和页面中的副本都看，任何一处读取失败都记为失败。
  * 不只靠酒馆助手：SillyTavern 读书失败时返回空，助手会把它当成空书。
  */
 async function readMentionedIds() {
-  const names = clearWorldbookNames();
+  const names = activeWorldbookNames();
   const context = tavernContext();
   const mentioned = new Set();
   const failed = [];
@@ -739,7 +696,7 @@ async function readMentionedIds() {
     const matched = matchEntryComment(String(comment ?? ''));
     if (matched?.kind === 'structure') mentioned.add(matched.id);
   };
-  // 角色或聊天仍可能列着已删除的书：服务器读它得到空书，页面中没有它的副本，酒馆助手读它会抛错，不算读取失败
+  // 全局名单中可能还留着已删除的书：服务器读它得到空书，页面中没有它的副本，酒馆助手读它会抛错，不算读取失败
   const known = new Set(getWorldbookNames());
   for (const name of names) {
     try {
@@ -829,7 +786,7 @@ export async function clearStoredIds(ids, chatKey) {
   if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重新选择');
   if (state.worldinfoVersion !== version) throw new Error('核对期间有世界书被保存，请再试一次');
   if (check.failed.length > 0) throw new Error(`读取世界书“${check.failed.join('、')}”失败，无法确认 ID 是否已取消挂载`);
-  if (!sameList(check.names, clearWorldbookNames())) throw new Error('世界书的挂载状态在核对期间有变化，请再试一次');
+  if (!sameList(check.names, activeWorldbookNames())) throw new Error('世界书的挂载状态在核对期间有变化，请再试一次');
   if (isGenerating()) throw new Error('正在生成回复，请在生成结束后再清除');
   const active = ids.filter(id => check.mentioned.has(id));
   if (active.length > 0) throw new Error(`${active.join('、')} 仍出现在生效的世界书中，请先取消挂载`);

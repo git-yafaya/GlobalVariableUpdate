@@ -9,7 +9,6 @@ export const WORLDBOOK_PAGE_CSS = `
 .wb-book:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
 .wb-book[aria-current="true"] { background: var(--tint); color: var(--fg); }
 .wb-book-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
-.wb-book-src { color: var(--faint); font-size: var(--fs-cap); }
 .wb-note { margin: 0 2px 12px; color: var(--faint); font-size: var(--fs-sub); }
 .wb-content > .banner { margin-bottom: 12px; }
 

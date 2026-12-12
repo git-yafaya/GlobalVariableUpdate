@@ -1,4 +1,4 @@
-// 世界书页：列出当前生效的世界书，把条目归入分类，按分类一键开关或单独开关条目。
+// 世界书页：列出开启的全局世界书，把条目归入分类，按分类一键开关或单独开关条目。
 // 开关立即写入世界书（改条目自身的 disable）；分类的增删改与移动先成草稿，保存时写进 [GVU分类] 条目。
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
@@ -42,12 +42,12 @@ const withDisable = (book, disableByUid) => ({
   ),
 });
 
-/** 当前生效的世界书；读取失败时列表为空并带原因。 */
+/** 开启的全局世界书；读取失败时列表为空并带原因。 */
 function listBooks() {
   try {
     return { list: mountedWorldbooks(), error: null };
   } catch (error) {
-    logWarn('读取生效的世界书失败', error);
+    logWarn('读取开启的全局世界书失败', error);
     return { list: [], error: error.message };
   }
 }
@@ -118,7 +118,7 @@ export function WorldbookPage() {
     setDraft(null);
     setSelected(name);
   };
-  /** 重新列出生效的世界书并读取当前这本；当前这本已不再生效时换到第一本。 */
+  /** 重新列出开启的全局世界书并读取当前这本；当前这本已关闭时换到第一本。 */
   const refresh = async () => {
     if (!(await mayDiscard())) return;
     const next = listBooks();
@@ -239,7 +239,7 @@ export function WorldbookPage() {
     return (
       <Page crumb={['世界书']}>
         {books.error && <Banner kind="err">{books.error}</Banner>}
-        <Empty icon="book" title="当前没有生效的世界书">
+        <Empty icon="book" title="没有开启的全局世界书">
           <Button onClick={refresh}>重新读取</Button>
         </Empty>
       </Page>
@@ -252,7 +252,7 @@ export function WorldbookPage() {
       label="世界书"
       value={selected}
       disabled={busy}
-      options={books.list.map(item => ({ value: item.name, label: item.name, hint: item.sources.join('、') }))}
+      options={books.list.map(item => ({ value: item.name, label: item.name }))}
       onChange={select}
     />
   );
@@ -401,7 +401,6 @@ export function WorldbookPage() {
           title={item.name}
         >
           <span class="wb-book-name">{item.name}</span>
-          <span class="wb-book-src">{item.sources.join('、')}</span>
         </button>
       ))}
     </nav>

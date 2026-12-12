@@ -2,7 +2,7 @@
 // 可复制成一份纯文本报告，便于反馈问题；报告不含回复正文。
 import { useEffect, useState } from 'preact/hooks';
 import { clearDebugLog, debugEntries, logWarn, onDebugLog } from '../../debug-log.js';
-import { hostDocument, hostWindow } from '../../host.js';
+import { hostDocument, hostWindow, isTauriTavern, usesManagedChat } from '../../host.js';
 import { notifier } from '../../toast.js';
 import { readDebugInfo } from '../../runtime.js';
 import { Badge, Banner, Button, Empty, Group, Row, Section } from '../kit.jsx';
@@ -10,6 +10,7 @@ import { Page } from '../panel.jsx';
 import { usePanel } from '../context.js';
 
 const UNKNOWN = '未知';
+const tauriHost = () => usesManagedChat() ? 'TauriTavern（托管聊天）' : 'TauriTavern';
 
 /** 酒馆和酒馆助手的版本：酒馆助手的 getTavernVersion、getTavernHelperVersion；接口不存在或出错时为“未知”。 */
 async function hostVersions() {
@@ -48,6 +49,7 @@ const rejectionLine = ({ path, reason }) => (path && !reason.startsWith(path) ? 
 /** 复制用的纯文本报告：版本、ID、最新一楼的结算情况和记录。 */
 function reportText(versions, info, entries) {
   const lines = [`GVU ${__GVU_VERSION__} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ''];
+  if (isTauriTavern()) lines.splice(1, 0, `运行环境：${tauriHost()}`);
   if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : '当前没有打开的聊天');
   else {
     lines.push('已挂载的 ID：', ...(info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ['- 无']));
@@ -179,7 +181,8 @@ export function DebugPage() {
           <Row label="GVU">
             <span class="muted num">{__GVU_VERSION__}</span>
           </Row>
-          <Row label="SillyTavern">
+          {isTauriTavern() && <Row label="运行环境"><span>{tauriHost()}</span></Row>}
+          <Row label={isTauriTavern() ? 'SillyTavern 前端' : 'SillyTavern'}>
             <span class="muted num">{versions?.tavern ?? '…'}</span>
           </Row>
           <Row label="酒馆助手">

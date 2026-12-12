@@ -1,7 +1,8 @@
 // 把面板挂到酒馆页面上：在主页面 body 里放一个宿主元素，面板渲染进它的 Shadow DOM，酒馆和其他扩展的样式进不来。
 // 这里还负责键盘（Esc 分层关闭、Tab 不离开面板）、焦点归还和拖放拦截。
 import { render } from 'preact';
-import { hostDocument, hostWindow } from '../host.js';
+import { hostDocument, hostWindow, importHostModule, isTauriTavern } from '../host.js';
+import { logWarn } from '../debug-log.js';
 import { Panel } from './panel.jsx';
 import { PANEL_CSS } from './style.js';
 
@@ -50,6 +51,13 @@ export function openPanel(initial = {}) {
   /** Tab 循环的范围：有确认框或底部菜单时只在它里面 */
   const trapScope = () => [...root.querySelectorAll('.dialog, .sheet')].at(-1) ?? panelElement();
 
+  const goBack = () => {
+    const top = layers.at(-1);
+    if (top) top.onEscape();
+    // 先离开输入框，再按一次才关闭：误按 Esc 不会丢掉已填内容
+    else if (root.activeElement?.matches?.('input, textarea')) panelElement()?.focus();
+    else api.close();
+  };
   const onKeyDown = event => {
     // 酒馆自己的弹窗在面板之上，按键交给它
     if (isInHostDialog(event)) return;
@@ -57,11 +65,7 @@ export function openPanel(initial = {}) {
     if (event.key !== 'Escape' || event.isComposing) return;
     event.stopPropagation();
     event.preventDefault();
-    const top = layers.at(-1);
-    if (top) top.onEscape();
-    // 先离开输入框，再按一次才关闭：误按 Esc 不会丢掉已填内容
-    else if (root.activeElement?.matches?.('input, textarea')) panelElement()?.focus();
-    else api.close();
+    goBack();
   };
   const trapTab = event => {
     const scope = trapScope();
@@ -96,10 +100,12 @@ export function openPanel(initial = {}) {
   host.addEventListener('dragover', blockDrop);
   host.addEventListener('drop', blockDrop);
 
+  let removeBackHandler;
   const api = {
     close: () => {},
     navigate: () => {},
     teardown: () => {
+      removeBackHandler?.();
       hostDocument.removeEventListener('keydown', onKeyDown, true);
       hostDocument.removeEventListener('focusin', onFocusIn, true);
       render(null, root);
@@ -109,6 +115,17 @@ export function openPanel(initial = {}) {
     },
   };
   current = api;
+  // 原生返回键要同步告知宿主已处理。与 Esc 共用离页确认，不接管酒馆自己的对话框。
+  if (isTauriTavern() && typeof hostWindow.__TAURITAVERN_HANDLE_BACK__ === 'function') {
+    importHostModule('tauri/main/services/back-navigation/back-handler-stack.js').then(({ pushBackNavigationHandler }) => {
+      if (current !== api) return;
+      removeBackHandler = pushBackNavigationHandler(() => {
+        if (hostDocument.querySelector('dialog[open]:not([closing])')) return false;
+        goBack();
+        return true;
+      });
+    }).catch(error => logWarn('无法接入 TauriTavern 返回键，可用面板内的关闭按钮', error));
+  }
   render(
     <Panel
       initial={initial}

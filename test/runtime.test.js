@@ -88,7 +88,8 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
       if (Array.isArray(message.variables)) message.variables[message.swipe_id ?? 0] = next;
       else message.variables = next;
     },
-    getChatMessages: id => [{ role: env.chat[id].role, message: env.chat[id].message }],
+    // 酒馆助手把非用户、非旁白的工具结果也返回为 assistant。
+    getChatMessages: id => [{ role: env.chat[id].role === 'tool' ? 'assistant' : env.chat[id].role, message: env.chat[id].message }],
     // 酒馆助手改写当前回复的正文；占位符补在末尾
     setChatMessages: async updates => {
       for (const { message_id, message } of updates) env.chat[message_id].message = message;
@@ -1373,4 +1374,100 @@ test('只读全局世界书：绑在角色或聊天上的 GVU 书不加载，世
     globalThis.getChatWorldbookName = originals.chat;
     globalThis.getWorldbook = originalGet;
   }
+});
+
+// TauriTavern 仍给出完整 chat 数组，只有显示楼层和非当前候选可以按需加载。
+function tauriHost(t, managed = false) {
+  const lifecycle = new EventTarget();
+  globalThis.__TAURITAVERN__ = { api: { chatSurface: { isManagedOwnershipRequired: () => managed } } };
+  globalThis.addEventListener = lifecycle.addEventListener.bind(lifecycle);
+  t.after(() => {
+    lifecycle.dispatchEvent(new Event('pagehide'));
+    delete globalThis.__TAURITAVERN__;
+    delete globalThis.addEventListener;
+  });
+  return lifecycle;
+}
+
+test('TauriTavern：工具结果与纯调用保留原楼号，打开聊天、重演及手动保存均跳过它们', async t => {
+  tauriHost(t);
+  const call = { ...slotted(ai('...')), mes: '...', tool_calls: [{ id: 'call-1' }] };
+  const tool = { ...slotted(ai('工具返回' + set('aaa', 99))), role: 'tool', is_system: true };
+  const before = structuredClone([call, tool]);
+  const reply = slotted(ai(set('aaa', 7)));
+  const env = await setup({ chat: [user('开始'), reply, call, tool] });
+  assert.equal(valueOf(env, 1), 7);
+  assert.deepEqual(await env.runtime.replayFloors(0), { floors: 1 });
+  const page = await env.runtime.readDataPage();
+  assert.equal(page.floor, 1);
+  await env.runtime.saveManualEdit('aaa', { x: 8, 列表: [] }, page.snapshot);
+  assert.deepEqual([call, tool], before);
+  await env.generate('continue', () => env.chat.push(slotted(ai(push('aaa', '后续')))) - 1);
+  assert.equal(valueOf(env, 4), 8);
+  assert.deepEqual(listOf(env, 4), ['后续']);
+  assert.deepEqual([call, tool], before);
+});
+
+test('TauriTavern：工具收件不消耗本轮，有正文的助手调用仍可结算', async t => {
+  tauriHost(t);
+  const env = await setup({ chat: [origin()] });
+  const tool = { ...slotted(ai('工具\\n结果' + set('aaa', 99))), role: 'tool' };
+  const text = '回复' + set('aaa', 7);
+  await env.generate('normal', async () => {
+    env.chat.push(tool);
+    await env.emit('MESSAGE_RECEIVED', 1, 'normal');
+    return env.chat.push({ ...slotted(ai(text)), mes: text, tool_calls: [{ id: 'call-2' }] }) - 1;
+  });
+  assert.equal(tool.message, '工具\\n结果' + set('aaa', 99));
+  assert.equal(valueOf(env, 1), undefined);
+  assert.equal(valueOf(env, 2), 7);
+});
+
+test('TauriTavern：托管聊天重演只刷新一次，保留未加载候选和全部候选变量', async t => {
+  tauriHost(t, true);
+  const cold = swipedFloor([null, '当前' + set('aaa', 7)], [4, 1], 1);
+  cold.tt_swipe_cold = { sourceId: 'history', record: 2 };
+  const env = await setup({ chat: [origin(), cold, user('继续'), slotted(ai(push('aaa', '第二轮')))] });
+  env.chat[3].message = push('aaa', '第二轮');
+  const writes = t.mock.method(globalThis, 'setChatMessages');
+  await env.runtime.replayFloors(1);
+  assert.equal(writes.mock.callCount(), 1);
+  const [updates, options] = writes.mock.calls[0].arguments;
+  assert.deepEqual(updates.map(item => item.message_id), [1, 3]);
+  assert.equal(options.refresh, 'affected');
+  assert.equal(cold.swipes[0], null);
+  assert.equal(cold.variables[0].aaa.x, 4);
+  assert.equal(cold.tt_swipe_cold.record, 2);
+  assert.equal(valueOf(env, 3), 7);
+  assert.deepEqual(listOf(env, 3), ['第二轮']);
+});
+
+test('TauriTavern：托管聊天滚动重挂载只恢复折叠显示，关闭或卸载后停止观察', async t => {
+  const lifecycle = tauriHost(t, true);
+  const env = await setup({ chat: [origin(), slotted(ai(set('aaa', 5)))] });
+  const chat = {};
+  const observers = [];
+  document.getElementById = id => id === 'chat' ? chat : null;
+  globalThis.MutationObserver = class {
+    constructor(run) { this.run = run; observers.push(this); }
+    observe(element, options) {
+      assert.equal(element, chat);
+      assert.deepEqual(options, { childList: true });
+    }
+    disconnect() { this.disconnected = true; }
+  };
+  t.after(() => { delete globalThis.MutationObserver; });
+  env.runtime.setDataDisplay(true);
+  const lookup = t.mock.method(globalThis, 'retrieveDisplayedMessage');
+  const write = t.mock.method(globalThis, 'updateVariablesWith');
+  const node = { matches: () => true, parentNode: chat, getAttribute: () => '1' };
+  await observers[0].run([{ addedNodes: [node, node, { matches: () => false, parentNode: chat }, { ...node, parentNode: null }] }]);
+  assert.deepEqual(lookup.mock.calls.map(call => call.arguments[0]), [1]);
+  assert.equal(write.mock.callCount(), 0);
+  env.runtime.setDataDisplay(false);
+  assert.equal(observers[0].disconnected, true);
+  env.runtime.setDataDisplay(true);
+  lifecycle.dispatchEvent(new Event('pagehide'));
+  assert.equal(observers.length, 2);
+  assert.equal(observers[1].disconnected, true);
 });

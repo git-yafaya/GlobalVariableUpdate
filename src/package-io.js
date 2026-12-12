@@ -2,7 +2,7 @@
 import { sameData } from './core.js';
 import { logWarn } from './debug-log.js';
 import { MAX_PACKAGE_BYTES, buildPackage, claimFreeName, fileNameProblem, isTemporaryRegex, nameKey, validatePackage } from './package.js';
-import { hostDocument as parentDocument, hostWindow as parentWindow, markWorldbookChanged } from './host.js';
+import { hostDocument as parentDocument, hostWindow as parentWindow, importHostModule, isTauriTavern, markWorldbookChanged } from './host.js';
 
 /** 主页面的 SillyTavern：正则和设置直接在它的内存上读写，不经过酒馆助手给脚本的那一层。 */
 const st = () => parentWindow.SillyTavern.getContext();
@@ -195,6 +195,41 @@ export async function serverWorldNames(getSettings = readSettings) {
 
 export const readBook = name => postJson('/api/worldinfo/get', { name });
 
+const worldInfoModule = () => importHostModule('scripts/world-info.js');
+
+/**
+ * TauriTavern 的 API 只读磁盘。读基线前先让宿主保存这一本，不取消其他书的延时保存。
+ * 要写回时，返回绑定此次读取的保存函数。flush 发出的 WORLDINFO_UPDATED 本身也可能触发新编辑，所以提前取副本。
+ */
+export async function flushWorldbook(name, { forEdit = false } = {}) {
+  if (!isTauriTavern()) return null;
+  const host = await worldInfoModule();
+  if (typeof host.flushWorldInfoSaves !== 'function' || typeof host.saveWorldInfo !== 'function' || !host.worldInfoCache) {
+    throw new Error('当前 TauriTavern 未提供世界书保存队列，请检查宿主版本');
+  }
+  const before = forEdit && host.worldInfoCache.get(name);
+  try {
+    await host.flushWorldInfoSaves('gvu', [name]);
+  } catch (error) {
+    throw new Error(`世界书“${name}”的待保存修改未能写入：${error.message}`);
+  }
+  if (!forEdit) return null;
+  return async book => {
+    if (!sameData(before, host.worldInfoCache.get(name))) {
+      throw Object.assign(new Error(`世界书“${name}”在读取期间有新修改，请重新读取`), { stale: true });
+    }
+    try {
+      await host.saveWorldInfo(name, structuredClone(book), true);
+    } catch (error) {
+      // 宿主保留未落盘的修改，后续可能重试。不能改走直接 POST，也不能清空缓存。
+      throw new Error(`世界书“${name}”保存未确认，TauriTavern 可能重试：${error.message}`);
+    }
+    if (!sameData(book, host.worldInfoCache.get(name))) {
+      throw new Error(`世界书“${name}”在保存期间有新修改，已保留编辑器内容，请重新读取`);
+    }
+  };
+}
+
 /** @param {string[]} names 目标位置现有的世界书名称 */
 function planBooks(pkg, names) {
   const existing = new Map(names.map(name => [nameKey(name), name]));
@@ -275,15 +310,19 @@ const mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错�
 /**
  * 让页面使用服务器上的内容：更新 SillyTavern 的世界书缓存（它没有公开刷新接口，在主页面中加载同一个模块，
  * 得到的是页面正在使用的缓存实例），并重新载入正在编辑该书的编辑器，避免编辑器之后用旧内容把写入覆盖回去。
- * @param {object | null} saved 已从服务器读回的内容；读不到时清掉缓存，下次从服务器读取
+ * @param {object | null} saved 已从服务器读回的内容；原版读不到时清掉缓存，下次从服务器读取
  */
 export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
   const worldInfo = await worldInfoModule();
-  if (saved) {
+  if (isTauriTavern()) {
+    // saveWorldInfo 已同步工作副本。读回失败或编辑器已有更新时，不重载编辑器，更不能丢弃宿主待保存的内容。
+    if (!saved || !worldInfo.worldInfoCache.has(name)) return;
+    if (!sameData(worldInfo.worldInfoCache.get(name), saved)) return `世界书“${name}”的编辑器与磁盘内容不同，已保留编辑器内容，请核对`;
+  } else if (saved) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
   markWorldbookChanged();
-  if (onlyOpenEditor) {
+  if (onlyOpenEditor || isTauriTavern()) {
     // 名单更新后，酒馆 reloadEditor 会把“未选择”的空值当作第 0 本书。
     const selected = parentDocument.getElementById('world_editor_select')?.selectedOptions[0];
     if (!selected?.value || selected.text !== name) return;
@@ -295,11 +334,6 @@ export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false)
 export async function hasUnsavedEdits(name, server) {
   const { worldInfoCache } = await worldInfoModule();
   return Boolean(worldInfoCache?.has(name)) && !sameData(worldInfoCache.get(name), server);
-}
-
-function worldInfoModule() {
-  const moduleUrl = new URL('scripts/world-info.js', parentDocument.baseURI).href;
-  return new parentWindow.Function('url', 'return import(url)')(moduleUrl);
 }
 
 /** 酒馆的 updateWorldInfoList 会再下载整份设置。用刚读回的名单同步它的数组与两个选择框，并保留当前选择。 */
@@ -324,7 +358,8 @@ async function refreshWorldbookList(names) {
 /** 导入时刷新页面缓存；失败不影响已写入的内容，只在结果中提示。 */
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    await refreshWorldbookCache(name, saved, true);
+    const notice = await refreshWorldbookCache(name, saved, true);
+    if (notice) plan.notices.add(notice);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
   }
@@ -353,12 +388,14 @@ async function targetState(name, names) {
 
 /**
  * 写入一本世界书。首次写入和重试相同：先看服务器上的现状，只在目标仍是确认时的样子时写入。
- * 不用 saveWorldInfo(…, true)：它会取消 SillyTavern 所有世界书共用的延时保存，丢掉别的书尚未落盘的编辑。
+ * 原版不用 saveWorldInfo(…, true)：它会取消 SillyTavern 所有世界书共用的延时保存。TauriTavern 的立即保存只处理同名书。
  */
 async function writeBook(book, getNames) {
   let current;
   let clash;
+  let save;
   try {
+    save = await flushWorldbook(book.名称, { forEdit: true });
     ({ current, clash } = await targetState(book.名称, await getNames()));
   } catch (error) {
     // 此前未确认的项目可能已经写入，读不到现状时不能改判为未写入
@@ -375,8 +412,13 @@ async function writeBook(book, getNames) {
       return;
     }
     try {
-      await postJson('/api/worldinfo/edit', { name: book.名称, data: book.内容 });
+      if (save) await save(book.内容);
+      else await postJson('/api/worldinfo/edit', { name: book.名称, data: book.内容 });
     } catch (error) {
+      if (save) {
+        mark(book, error.stale ? '未写入' : '未确认', error.message);
+        return;
+      }
       // 回执丢失时服务器可能已经写入，交给下面的读回判断
       logWarn('写入世界书的请求失败', error);
     }
@@ -396,7 +438,7 @@ async function checkBook(pkg, plan, book, getSettings, firstCheck) {
     return;
   }
   if (saved && sameJson(saved, book.内容)) {
-    if (book.覆盖 && firstCheck) return true;
+    if (book.覆盖 && firstCheck && !isTauriTavern()) return true;
     mark(book, '已写入');
     const paired = pkg.世界书.find(item => item.名称 === book.原名).正则;
     recordSafely(plan, pkg.名称, record => ({ ...record, 世界书: { ...record.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
@@ -613,7 +655,10 @@ export const locationKeyOf = (locations, location) =>
  */
 export async function buildPreview(pkg, location, names = st().getWorldInfoNames(), savedScripts) {
   const books = planBooks(pkg, names);
-  for (const item of books.filter(book => book.existing)) item.基线 = await readBook(item.existing);
+  for (const item of books.filter(book => book.existing)) {
+    await flushWorldbook(item.existing);
+    item.基线 = await readBook(item.existing);
+  }
   let scripts = savedScripts;
   if (!scripts && location) {
     if (location.类型 === '角色') scripts = await fetchCharacterRegexes(location.avatar);

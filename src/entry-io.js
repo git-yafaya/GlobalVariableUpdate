@@ -2,7 +2,7 @@
 import { checkId, matchEntryComment, sameData, saveAsAction } from './core.js';
 import { logWarn } from './debug-log.js';
 import { entryUid } from './package.js';
-import { PENDING_SAVE_WAIT_MS, hasUnsavedEdits, postJson, readBook, refreshWorldbookCache, serverWorldNames, sleep } from './package-io.js';
+import { PENDING_SAVE_WAIT_MS, flushWorldbook, hasUnsavedEdits, postJson, readBook, refreshWorldbookCache, serverWorldNames, sleep } from './package-io.js';
 
 /** 带 stale 标记的错误：条目与打开时不同，界面据此重新读取。 */
 const staleError = message => Object.assign(new Error(message), { stale: true });
@@ -44,10 +44,12 @@ function checkEntryUids(book) {
  * 编辑器的同书修改可能还在等延时保存。先等它落盘，再用最新内容核对目标和修改，避免用旧副本覆盖其他条目。
  * 等过仍不一致时多半是本页缓存旧了（如在别的设备上改过这本书），拒绝的话只有刷新页面才能写。照常按服务器内容写入，
  * unsettled 让调用方写后再等一轮读回核对，被编辑器的延时保存覆盖时能发现。
- * @returns {Promise<{book: object, unsettled: boolean}>}
+ * @returns {Promise<{book: object, unsettled: boolean, save?: (book: object) => Promise<void>}>}
  */
 async function readSettledBook(worldbook, read = existingBook) {
+  const save = await flushWorldbook(worldbook, { forEdit: true });
   let book = await read(worldbook);
+  if (save) return { book, unsettled: false, save };
   if (!(await hasUnsavedEdits(worldbook, book))) return { book, unsettled: false };
   await sleep(PENDING_SAVE_WAIT_MS);
   book = await read(worldbook);
@@ -88,7 +90,10 @@ const declarationOf = (book, id) => declarationsOf(book).get(id) ?? { structure:
 
 /** 从服务器读取所选世界书，保留只有初始变量或结构冲突的 ID，供读入弹窗提示。 */
 export async function readSchemaBook(worldbook) {
-  const book = await queueBookOperation(worldbook, () => existingBook(worldbook));
+  const book = await queueBookOperation(worldbook, async () => {
+    await flushWorldbook(worldbook);
+    return existingBook(worldbook);
+  });
   return Array.from(declarationsOf(book), ([id, { structure, init }]) => ({
     id,
     structureText: structure[0]?.content ?? '',
@@ -98,24 +103,28 @@ export async function readSchemaBook(worldbook) {
 }
 
 /**
- * 写入整本书并读回核对。不用 SillyTavern 的 saveWorldInfo，原因见 package-io.js 的 writeBook；
- * 编辑器中尚未落盘的同书修改会在延时后保存并覆盖刚写入的内容，所以先等它过去再读回。
+ * 写入整本书并读回核对。原版等待可能覆盖本次写入的延时保存，TauriTavern 的同书保存队列完成后即可读回。
+ * @param {{book: object, save?: (book: object) => Promise<void>}} prepared 读到的书及宿主专用保存函数
  * @param {(saved: object) => boolean} isSaved 读回的内容是否就是刚写入的修改
  * @param {object} [options]
  * @param {(worldbook: string) => Promise<object | null>} [options.readBack] 读回整本书；默认先核对世界书名单，再读文件
  * @param {boolean} [options.waitPendingSave] 读回前是否等待延时保存；调用方已确认页面没有未落盘的修改时可传 false
  * @returns {Promise<{notice: string | null}>} 页面缓存未能刷新时带提示
  */
-export async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
+export async function writeAndConfirm(worldbook, { book, save }, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
   let postError = null;
-  try {
-    await postJson('/api/worldinfo/edit', { name: worldbook, data: book });
-  } catch (error) {
-    // 回执丢失时服务器可能已经写入，交给下面的读回判断
-    logWarn('写入世界书的请求失败', error);
-    postError = error;
+  if (save) {
+    await save(book);
+  } else {
+    try {
+      await postJson('/api/worldinfo/edit', { name: worldbook, data: book });
+    } catch (error) {
+      // 回执丢失时服务器可能已经写入，交给下面的读回判断
+      logWarn('写入世界书的请求失败', error);
+      postError = error;
+    }
+    if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   }
-  if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   let saved;
   try {
     saved = await readBack(worldbook);
@@ -127,7 +136,7 @@ export async function writeAndConfirm(worldbook, book, isSaved, { readBack = rea
   }
   let notice = null;
   try {
-    await refreshWorldbookCache(worldbook, saved);
+    notice = (await refreshWorldbookCache(worldbook, saved)) ?? null;
   } catch (error) {
     notice = `世界书“${worldbook}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`;
   }
@@ -183,8 +192,8 @@ export function saveEntries(target, edits, check, imported) {
 }
 
 async function writeEntries({ worldbook, id, structureUid }, edits, check, imported) {
-  // 结构页的写回总在读回前等待延时保存，不用看 unsettled
-  const { book } = await readForEdit(worldbook);
+  const prepared = await readForEdit(worldbook);
+  const { book } = prepared;
   const structure = entryOf(book, structureUid, 'structure', id);
   let { init } = declarationOf(book, id);
   if (imported && structure.content !== imported.baselineStructure) throw staleError('结构条目已在别处修改，请重新读取');
@@ -197,7 +206,7 @@ async function writeEntries({ worldbook, id, structureUid }, edits, check, impor
   }
   if (imported) init = setInitTexts(book, id, structure, init, imported.initTexts);
   checkEntries(check, structure, init);
-  return writeAndConfirm(worldbook, book, saved => {
+  return writeAndConfirm(worldbook, prepared, saved => {
     if (!imported) return changed.every(edit => entryByUid(saved, edit.uid)?.content === edit.content);
     const declaration = declarationOf(saved, id);
     const written = entryByUid(saved, structureUid);
@@ -212,12 +221,13 @@ export function createInitEntry(target, content) {
 }
 
 async function writeInitEntry({ worldbook, id, structureUid, baselineStructure }, content) {
-  const { book } = await readForEdit(worldbook);
+  const prepared = await readForEdit(worldbook);
+  const { book } = prepared;
   const structure = entryOf(book, structureUid, 'structure', id);
   if (structure.content !== baselineStructure) throw staleError('结构条目已在别处修改，请重新读取');
   if (declarationOf(book, id).init.length > 0) throw staleError('已有初始变量条目，请重新读取');
   const [entry] = setInitTexts(book, id, structure, [], [content]);
-  return writeAndConfirm(worldbook, book, saved => {
+  return writeAndConfirm(worldbook, prepared, saved => {
     const found = entryByUid(saved, entry.uid);
     return entryByUid(saved, structureUid)?.content === baselineStructure && found?.comment === entry.comment && found?.content === content;
   });
@@ -238,8 +248,8 @@ export async function saveEntriesAs(current, target, draft, check, confirmOverwr
 async function writeEntriesAs(current, target, { structureText, initTexts }, check, confirmOverwrite) {
   const { worldbook, id } = target;
   // 另存按 ID 定位目标，有重复 UID 的旧条目可能正是确认后要移除的重复结构，移除后再核对 UID。
-  let { book } = await readSettledBook(worldbook);
-  let declaration = declarationOf(book, id);
+  let prepared = await readSettledBook(worldbook);
+  let declaration = declarationOf(prepared.book, id);
   const action = saveAsAction(current, target, declaration.structure.length + declaration.init.length > 0);
   if (action === 'overwrite' && !(await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) }))) return null;
 
@@ -249,12 +259,13 @@ async function writeEntriesAs(current, target, { structureText, initTexts }, che
   }
   if (action === 'overwrite' || sourceStructure) {
     // 确认弹窗或读取源书期间，别处可能改了目标。无关条目和书的顶层字段取最新值。
-    ({ book } = await readSettledBook(worldbook));
-    const latest = declarationOf(book, id);
+    prepared = await readSettledBook(worldbook);
+    const latest = declarationOf(prepared.book, id);
     if (!sameData(latest, declaration)) throw new Error('另存目标的条目已在别处修改，请重新确认');
     declaration = latest;
   }
 
+  const { book } = prepared;
   const [existing, ...duplicates] = declaration.structure;
   if (duplicates.length) {
     // 导入的原生书中键与 uid 可能不同；只移除确认时找到的目标条目。
@@ -271,5 +282,5 @@ async function writeEntriesAs(current, target, { structureText, initTexts }, che
   }
   const inits = setInitTexts(book, id, structure, declaration.init, initTexts.length ? initTexts : ['']);
   checkEntries(check, structure, inits);
-  return writeAndConfirm(worldbook, book, saved => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
+  return writeAndConfirm(worldbook, prepared, saved => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
 }

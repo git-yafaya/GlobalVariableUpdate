@@ -46,6 +46,12 @@ function onDebugLog(listener) {
 var hostWindow = window.parent ?? window;
 var hostDocument = hostWindow.document;
 var tavern = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
+var isTauriTavern = () => Boolean(hostWindow.__TAURITAVERN__);
+var usesManagedChat = () => hostWindow.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.() === true;
+function importHostModule(path) {
+  const url = new URL(path, hostDocument.baseURI).href;
+  return new hostWindow.Function("url", "return import(url)")(url);
+}
 var worldbookRevision = 0;
 function markWorldbookChanged() {
   worldbookRevision += 1;
@@ -2652,9 +2658,7 @@ var state = {
   /** 清理时只记下受影响的楼层和 ID，不保留数据副本，也不写入聊天。 */
   clearedIds: /* @__PURE__ */ new WeakMap()
 };
-var hostWindow2 = window.parent ?? window;
-var tavernContext = () => (globalThis.SillyTavern ?? hostWindow2.SillyTavern).getContext();
-var readInitVar = (text) => (globalThis.YAML ?? hostWindow2.YAML).parse(substitudeMacros(text));
+var readInitVar = (text) => (globalThis.YAML ?? hostWindow.YAML).parse(substitudeMacros(text));
 function readJsonOrYaml(text) {
   try {
     return JSON.parse(text);
@@ -2662,7 +2666,7 @@ function readJsonOrYaml(text) {
     const escaped = readEscapedJson(text);
     if (escaped !== void 0) return escaped;
     try {
-      return (globalThis.YAML ?? hostWindow2.YAML).parse(text);
+      return (globalThis.YAML ?? hostWindow.YAML).parse(text);
     } catch {
       throw jsonError;
     }
@@ -2698,12 +2702,12 @@ function report(problems) {
     logWarn(problem);
   }
 }
-var hostIsGenerating = () => hostWindow2.document?.body?.dataset?.generating === "true";
+var hostIsGenerating = () => hostWindow.document?.body?.dataset?.generating === "true";
 function isGenerating() {
   return state.preparing || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
 }
 function currentChatKey() {
-  const context = tavernContext();
+  const context = tavern();
   const chatId = context.getCurrentChatId?.();
   if (!chatId) return null;
   if (context.groupId) return `group:${context.groupId}:${chatId}`;
@@ -2772,7 +2776,7 @@ async function scanWorldbooks({ quiet = false } = {}) {
   return { decls, mentioned, problems, failed, seq, declared };
 }
 function lastMessageId() {
-  return tavernContext().chat.length - 1;
+  return tavern().chat.length - 1;
 }
 function readFloorVariables(messageId) {
   const cache = state.floorCache;
@@ -2798,6 +2802,7 @@ function ownRecord(variables, id) {
 function findParentRecord(id, beforeFloor) {
   let userFloorRecord = null;
   for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
+    if (isToolFloor(floor)) continue;
     const record2 = ownRecord(readFloorVariables(floor), id);
     if (!record2) continue;
     if (isAssistantFloor(floor)) return { ...record2, floor };
@@ -2821,12 +2826,13 @@ function parentBase(decl, floor) {
   for (let index = parent ? parent.floor + 1 : 0; index < floor; index += 1) {
     const message = isAssistantFloor(index);
     if (!message) continue;
-    if (parent && !state.clearedIds.get(tavernContext().chat[index])?.has(decl.id) && !message.message.includes(statusPlaceholder(decl.id))) continue;
+    if (parent && !state.clearedIds.get(tavern().chat[index])?.has(decl.id) && !message.message.includes(statusPlaceholder(decl.id))) continue;
     data = settleBlocks(decl, data, blocksIn(message.message)).data;
   }
   return data;
 }
 function initializeMissing(decls, floor) {
+  while (floor >= 0 && isToolFloor(floor)) floor -= 1;
   if (floor < 0 || floor > lastMessageId() || decls.size === 0) return [];
   const missing = withFloorCache(
     () => [...decls.values()].filter((decl) => !isForeignAt(floor, decl.id) && !findParentRecord(decl.id, floor + 1))
@@ -2855,13 +2861,18 @@ function initializeMissing(decls, floor) {
   if (text !== void 0 && !isGenerating()) placeStatusPlaceholders(floor);
   return updates.map((update) => update.id);
 }
-function placeStatusPlaceholders(messageId, ids) {
+function placeStatusPlaceholders(messageId, ids, batch) {
   if (messageId === 0) return;
   const message = isAssistantFloor(messageId);
   if (!message || stripStatusPlaceholders(message.message).trim() === "") return;
   const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
-  setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" }).catch((error) => {
+  const update = { message_id: messageId, message: next };
+  if (batch) {
+    batch.push(update);
+    return;
+  }
+  setChatMessages([update], { refresh: "affected" }).catch((error) => {
     logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
     notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, "GVU");
   });
@@ -2877,8 +2888,16 @@ function stripPlaceholdersFromChat({ chat }) {
 function stripPlaceholdersFromText(data) {
   if (typeof data?.prompt === "string") data.prompt = stripStatusPlaceholders(data.prompt);
 }
+function isToolFloor(id) {
+  if (!isTauriTavern()) return false;
+  const message = tavern().chat[id];
+  if (message?.role === "tool") return true;
+  if (!message?.tool_calls?.length) return false;
+  const text = message.mes?.trim();
+  return (!text || text === "...") && !message.extra?.reasoning?.trim() && !message.extra?.media?.length;
+}
 function isAssistantFloor(messageId) {
-  if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId()) return null;
+  if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId() || isToolFloor(messageId)) return null;
   const [message] = getChatMessages(messageId);
   return message?.role === "assistant" ? message : null;
 }
@@ -2900,7 +2919,7 @@ async function onGenerationAfterCommands(type, _option, dryRun) {
 async function prepareRound(type, seq, chatKey) {
   const scan = await scanWorldbooks();
   if (seq !== state.roundSeq || currentChatKey() !== chatKey) return;
-  const chat = tavernContext().chat;
+  const chat = tavern().chat;
   const last = chat.length - 1;
   const replacesLast = type === "regenerate" ? last >= 0 && !chat[last].is_user : REPLACING_GENERATION_TYPES.has(type) && Boolean(isAssistantFloor(last));
   const foreignFloor = type === "regenerate" && replacesLast ? last - 1 : last;
@@ -2947,14 +2966,14 @@ function activeDecls(decls, foreignFloor) {
   return active;
 }
 var sameList = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
-var targetFloorOf = (round) => round.target ? tavernContext().chat.indexOf(round.target) : -1;
+var targetFloorOf = (round) => round.target ? tavern().chat.indexOf(round.target) : -1;
 function matchesRound(round, messageId, type) {
   if (!round?.ready || NON_REPLY_TYPES.has(type) || round.chatKey !== currentChatKey()) return false;
-  const message = tavernContext().chat[messageId];
+  const message = tavern().chat[messageId];
   if (round.target) return message === round.target;
   return Boolean(message) && !round.existing.has(message);
 }
-function settleFloor(messageId, decls) {
+function settleFloor(messageId, decls, batch) {
   const message = isAssistantFloor(messageId);
   if (!message || decls.size === 0) return true;
   const blocks = blocksIn(message.message);
@@ -2984,14 +3003,14 @@ function settleFloor(messageId, decls) {
     { type: "message", message_id: messageId }
   );
   state.floorCache?.delete(messageId);
-  placeStatusPlaceholders(messageId);
+  placeStatusPlaceholders(messageId, void 0, batch);
   return complete;
 }
 function ensureFloorConsistent(messageId) {
   return withFloorCache(() => {
     if (!isAssistantFloor(messageId) || state.decls.size === 0 || state.declsChat !== currentChatKey()) return false;
     const variables = readFloorVariables(messageId);
-    const message = tavernContext().chat[messageId];
+    const message = tavern().chat[messageId];
     const shifted = (message.swipe_id ?? 0) >= (state.shiftedFrom.get(message) ?? Infinity);
     const due = new Map([...state.decls].filter(([id]) => {
       if (isForeignAt(messageId, id)) return false;
@@ -3034,9 +3053,9 @@ function watchTouched() {
 }
 var isPendingSwipe = (message) => Array.isArray(message?.swipes) && (message.swipe_id ?? 0) >= message.swipes.length;
 function recheckFloor(messageId) {
-  if (isPendingSwipe(tavernContext().chat[messageId])) return;
+  if (isPendingSwipe(tavern().chat[messageId])) return;
   if (isGenerating() || state.declsChat !== currentChatKey()) {
-    const message = tavernContext().chat[messageId];
+    const message = tavern().chat[messageId];
     if (!message) return;
     state.touched.set(message, currentChatKey());
     watchTouched();
@@ -3068,7 +3087,7 @@ function processTouched() {
   for (const [message, touchedChat] of state.touched) {
     state.touched.delete(message);
     if (touchedChat !== chatKey) continue;
-    const index = tavernContext().chat.indexOf(message);
+    const index = tavern().chat.indexOf(message);
     if (index < 0) continue;
     if (ensureFloorConsistent(index)) warnIfLaterFloorsDepend(index);
     renderDisplay(index);
@@ -3076,7 +3095,7 @@ function processTouched() {
 }
 function settleRound(round, messageId) {
   if (round.target) {
-    const target2 = tavernContext().chat[messageId];
+    const target2 = tavern().chat[messageId];
     if (round.lost || target2 !== round.target || (target2.swipe_id ?? 0) !== round.swipeId) {
       if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选回复有变化，GVU 没有结算这次回复，请核对数据`]);
       ensureFloorConsistent(messageId);
@@ -3086,13 +3105,13 @@ function settleRound(round, messageId) {
   withFloorCache(() => settleFloor(messageId, round.decls));
 }
 async function onMessageReceived(messageId, type) {
-  if (SKIPPED_GENERATION_TYPES.has(type)) return;
+  if (SKIPPED_GENERATION_TYPES.has(type) || isToolFloor(messageId)) return;
   if (!NON_REPLY_TYPES.has(type)) await tidyReply(messageId);
   const round = state.round;
   if (matchesRound(round, messageId, type)) {
     state.round = null;
     state.preparedAt = 0;
-    state.touched.delete(tavernContext().chat[messageId]);
+    state.touched.delete(tavern().chat[messageId]);
     settleRound(round, messageId);
   } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
     ensureFloorConsistent(messageId);
@@ -3101,7 +3120,7 @@ async function onMessageReceived(messageId, type) {
 }
 async function readMentionedIds() {
   const names = activeWorldbookNames();
-  const context = tavernContext();
+  const context = tavern();
   const mentioned = /* @__PURE__ */ new Set();
   const failed = [];
   const note = (comment) => {
@@ -3111,7 +3130,7 @@ async function readMentionedIds() {
   const known = new Set(getWorldbookNames());
   for (const name of names) {
     try {
-      const response = await hostWindow2.fetch("/api/worldinfo/get", {
+      const response = await hostWindow.fetch("/api/worldinfo/get", {
         method: "POST",
         headers: context.getRequestHeaders(),
         body: JSON.stringify({ name }),
@@ -3140,26 +3159,26 @@ async function listStoredIds() {
     blocked = `无法读取绑定的世界书：${error.message}`;
   }
   if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新打开");
-  const ids = [...countRegisteredIds(tavernContext().chat)].map(([id, floors]) => ({ id, floors, active: check.mentioned.has(id) }));
+  const ids = [...countRegisteredIds(tavern().chat)].map(([id, floors]) => ({ id, floors, active: check.mentioned.has(id) }));
   return { ids, blocked, unsaved: [...state.pendingClear.get(chatKey)?.keys() ?? []] };
 }
 function chatLocator() {
-  const context = tavernContext();
+  const context = tavern();
   const chatId = context.getCurrentChatId();
   if (context.groupId) return ["/api/chats/group/get", { id: chatId }];
   const character = context.characters?.[context.characterId];
   return ["/api/chats/get", { ch_name: character?.name, file_name: chatId, avatar_url: character?.avatar }];
 }
 async function readSavedChat([url, body]) {
-  const context = tavernContext();
-  const response = await hostWindow2.fetch(url, { method: "POST", headers: context.getRequestHeaders(), body: JSON.stringify(body) });
+  const context = tavern();
+  const response = await hostWindow.fetch(url, { method: "POST", headers: context.getRequestHeaders(), body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`读取聊天返回 ${response.status}`);
   const lines = await response.json();
   if (!Array.isArray(lines) || lines.length < 2) throw new Error("服务器上的聊天为空");
   return lines.slice(1);
 }
 async function saveClearedChat(chatKey, locator, ids) {
-  const context = tavernContext();
+  const context = tavern();
   let lastError = null;
   for (let attempt = 0; attempt < CLEAR_SAVE_ATTEMPTS; attempt += 1) {
     if (currentChatKey() !== chatKey) break;
@@ -3185,7 +3204,7 @@ async function clearStoredIds(ids, chatKey) {
   const active = ids.filter((id) => check.mentioned.has(id));
   if (active.length > 0) throw new Error(`${active.join("、")} 仍出现在生效的世界书中，请先取消挂载`);
   const locator = chatLocator();
-  const changed = clearRegisteredIds(tavernContext().chat, ids);
+  const changed = clearRegisteredIds(tavern().chat, ids);
   if (state.round?.chatKey === chatKey) for (const id of ids) state.round.decls.delete(id);
   for (const id of ids) state.decls.delete(id);
   void refreshChat();
@@ -3220,19 +3239,25 @@ async function replayFloors(start) {
   if (last < 0) throw new Error("当前聊天没有楼层");
   if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
   let floors = 0;
+  const placeholders = usesManagedChat() ? [] : void 0;
   for (let floor = start; floor <= last; floor += 1) {
     if (!isAssistantFloor(floor)) {
       withFloorCache(() => refreshCopies(floor));
       continue;
     }
-    withFloorCache(() => settleFloor(floor, state.decls));
+    withFloorCache(() => settleFloor(floor, state.decls, placeholders));
     renderDisplay(floor);
     floors += 1;
   }
-  await tavernContext().saveChat();
+  if (placeholders?.length) {
+    await setChatMessages(placeholders, { refresh: "affected" });
+    if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重试");
+  }
+  await tavern().saveChat();
   return { floors };
 }
 function refreshCopies(floor) {
+  if (isToolFloor(floor)) return;
   const variables = readFloorVariables(floor);
   const updates = [...state.decls.values()].filter((decl) => ownRecord(variables, decl.id)).map((decl) => [decl.id, parentBase(decl, floor)]);
   if (updates.length === 0) return;
@@ -3252,11 +3277,11 @@ async function clearOldFloors() {
     if (Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
   }
   if (recent.length < 2) return { changed: 0, keptFrom: null };
-  const changed = clearRegisteredIds(tavernContext().chat, null, recent[1], (message, ids) => {
+  const changed = clearRegisteredIds(tavern().chat, null, recent[1], (message, ids) => {
     if (!state.clearedIds.has(message)) state.clearedIds.set(message, /* @__PURE__ */ new Set());
     for (const id of ids) state.clearedIds.get(message).add(id);
   });
-  if (changed > 0) await tavernContext().saveChat();
+  if (changed > 0) await tavern().saveChat();
   return { changed, keptFrom: recent[1] };
 }
 async function reloadInitialData() {
@@ -3266,7 +3291,7 @@ async function reloadInitialData() {
   const scan = await scanWorldbooks();
   if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error("聊天已切换，请重试");
   const initialized = initializeMissing(scan.decls, lastMessageId());
-  if (initialized.length > 0) await tavernContext().saveChat();
+  if (initialized.length > 0) await tavern().saveChat();
   renderAllDisplays();
   return { loaded: [...scan.decls.keys()], initialized, problems: scan.problems };
 }
@@ -3296,7 +3321,7 @@ async function readDataPage() {
   return withFloorCache(() => {
     const ready = state.declsChat === chatKey;
     const floor = latestAssistantFloor();
-    const message = tavernContext().chat[floor];
+    const message = tavern().chat[floor];
     const text = floor >= 0 ? isAssistantFloor(floor).message : "";
     const blocks = blocksIn(text);
     const storedById = new Map(stored.map((entry) => [entry.id, entry]));
@@ -3366,7 +3391,7 @@ function prepareManualWrite(id, snapshot) {
     const floor = latestAssistantFloor();
     if (floor < 0) throw new Error("收到第一条回复后可修改");
     if (isForeignAt(floor, id)) throw new Error(FOREIGN_MESSAGE);
-    const message = tavernContext().chat[floor];
+    const message = tavern().chat[floor];
     const text = isAssistantFloor(floor).message;
     const unchanged = floor === snapshot.floor && message === snapshot.message && (message.swipe_id ?? 0) === snapshot.swipeId && text === snapshot.text && JSON.stringify(latestData(decl, floor, blocksIn(text))) === snapshot.json[id];
     if (!unchanged) throw staleError();
@@ -3389,14 +3414,14 @@ async function writeEdit({ decl, floor, text, message }, edit, parent, snapshot)
   const { chatKey, swipeId } = snapshot;
   const locator = chatLocator();
   if (next !== text) await setChatMessages([{ message_id: floor, message: next }], { refresh: "affected" });
-  if (currentChatKey() !== chatKey || tavernContext().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId || latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
+  if (currentChatKey() !== chatKey || tavern().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId || latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
   withFloorCache(() => {
     if (!settleFloor(floor, /* @__PURE__ */ new Map([[id, decl]])) || !sameData(ownRecord(readFloorVariables(floor), id)?.data, edit.data)) throw staleError();
     for (let later = floor + 1; later <= lastMessageId(); later += 1) refreshCopies(later);
   });
   renderDisplay(floor);
   try {
-    await tavernContext().saveChat();
+    await tavern().saveChat();
     const saved = (await readSavedChat(locator))[floor];
     const record2 = ownRecord(saved?.variables?.[swipeId] ?? {}, id);
     if (saved?.mes !== next || (saved.swipe_id ?? 0) !== swipeId || !sameData(record2?.data, edit.data)) {
@@ -3473,7 +3498,32 @@ function setDataDisplay(on) {
   );
   renderAllDisplays();
 }
+var displayObserver;
+function stopWatchingDisplays() {
+  displayObserver?.disconnect();
+  displayObserver = null;
+}
+function watchMountedDisplays() {
+  stopWatchingDisplays();
+  if (!usesManagedChat() || !isDataDisplayOn()) return;
+  const chat = hostWindow.document.getElementById("chat");
+  if (!chat) return;
+  displayObserver = new hostWindow.MutationObserver(guarded("显示历史楼层数据", (records) => {
+    const added = /* @__PURE__ */ new Set();
+    for (const record2 of records) {
+      for (const node of record2.addedNodes) {
+        if (node.parentNode !== chat || !node.matches?.(".mes[mesid]")) continue;
+        const id = Number(node.getAttribute("mesid"));
+        if (Number.isInteger(id) && id >= 0 && id <= lastMessageId()) added.add(id);
+      }
+    }
+    for (const id of added) renderDisplay(id);
+  }));
+  displayObserver.observe(chat, { childList: true });
+}
+if (usesManagedChat()) window.addEventListener("pagehide", stopWatchingDisplays, { once: true });
 function renderAllDisplays() {
+  watchMountedDisplays();
   $("#chat > .mes").each((_index, element) => {
     const messageId = Number($(element).attr("mesid"));
     if (Number.isInteger(messageId)) renderDisplay(messageId);
@@ -3481,7 +3531,7 @@ function renderAllDisplays() {
 }
 function onMessageUpdated(id) {
   const floor = Number(id);
-  const message = tavernContext().chat[floor];
+  const message = tavern().chat[floor];
   if (!message || isPendingSwipe(message)) return;
   const round = state.round;
   const chatKey = currentChatKey();
@@ -3510,7 +3560,7 @@ function onSwipeDeleted({ messageId, swipeId }) {
     if (swipeId < round.swipeId) round.swipeId -= 1;
     else if (swipeId === round.swipeId) round.lost = true;
   }
-  const message = tavernContext().chat[messageId];
+  const message = tavern().chat[messageId];
   if (message) state.shiftedFrom.set(message, Math.min(swipeId, state.shiftedFrom.get(message) ?? Infinity));
   if (message && Array.isArray(message.swipes) && message.mes !== message.swipes[message.swipe_id ?? 0]) return;
   recheckFloor(messageId);
@@ -5265,6 +5315,7 @@ function DataPage() {
 
 // src/ui/pages/debug.jsx
 var UNKNOWN = "未知";
+var tauriHost = () => usesManagedChat() ? "TauriTavern（托管聊天）" : "TauriTavern";
 async function hostVersions() {
   const read = async (getter) => {
     try {
@@ -5292,6 +5343,7 @@ var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ig
 var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
 function reportText(versions, info, entries2) {
   const lines = [`GVU ${"0.7.3"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
+  if (isTauriTavern()) lines.splice(1, 0, `运行环境：${tauriHost()}`);
   if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
   else {
     lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
@@ -5378,7 +5430,8 @@ function DebugPage() {
   return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
     /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
       /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.7.3" }) }),
-      /* @__PURE__ */ a3(Row, { label: "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
+      isTauriTavern() && /* @__PURE__ */ a3(Row, { label: "运行环境", children: /* @__PURE__ */ a3("span", { children: tauriHost() }) }),
+      /* @__PURE__ */ a3(Row, { label: isTauriTavern() ? "SillyTavern 前端" : "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
       /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
     ] }) }),
     info.chat ? /* @__PURE__ */ a3($2, { children: [
@@ -5710,6 +5763,34 @@ async function serverWorldNames(getSettings = readSettings) {
   return Array.isArray(saved.world_names) ? saved.world_names : [];
 }
 var readBook = (name) => postJson("/api/worldinfo/get", { name });
+var worldInfoModule = () => importHostModule("scripts/world-info.js");
+async function flushWorldbook(name, { forEdit = false } = {}) {
+  if (!isTauriTavern()) return null;
+  const host = await worldInfoModule();
+  if (typeof host.flushWorldInfoSaves !== "function" || typeof host.saveWorldInfo !== "function" || !host.worldInfoCache) {
+    throw new Error("当前 TauriTavern 未提供世界书保存队列，请检查宿主版本");
+  }
+  const before = forEdit && host.worldInfoCache.get(name);
+  try {
+    await host.flushWorldInfoSaves("gvu", [name]);
+  } catch (error) {
+    throw new Error(`世界书“${name}”的待保存修改未能写入：${error.message}`);
+  }
+  if (!forEdit) return null;
+  return async (book) => {
+    if (!sameData(before, host.worldInfoCache.get(name))) {
+      throw Object.assign(new Error(`世界书“${name}”在读取期间有新修改，请重新读取`), { stale: true });
+    }
+    try {
+      await host.saveWorldInfo(name, structuredClone(book), true);
+    } catch (error) {
+      throw new Error(`世界书“${name}”保存未确认，TauriTavern 可能重试：${error.message}`);
+    }
+    if (!sameData(book, host.worldInfoCache.get(name))) {
+      throw new Error(`世界书“${name}”在保存期间有新修改，已保留编辑器内容，请重新读取`);
+    }
+  };
+}
 function planBooks(pkg, names) {
   const existing = new Map(names.map((name) => [nameKey(name), name]));
   const taken = /* @__PURE__ */ new Set([...existing.keys(), ...pkg.世界书.map((book) => nameKey(book.名称))]);
@@ -5772,11 +5853,14 @@ function toPlan(bookItems, regexItems, regexBaseline) {
 var mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错误 });
 async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
   const worldInfo = await worldInfoModule();
-  if (saved) {
+  if (isTauriTavern()) {
+    if (!saved || !worldInfo.worldInfoCache.has(name)) return;
+    if (!sameData(worldInfo.worldInfoCache.get(name), saved)) return `世界书“${name}”的编辑器与磁盘内容不同，已保留编辑器内容，请核对`;
+  } else if (saved) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
   markWorldbookChanged();
-  if (onlyOpenEditor) {
+  if (onlyOpenEditor || isTauriTavern()) {
     const selected = hostDocument.getElementById("world_editor_select")?.selectedOptions[0];
     if (!selected?.value || selected.text !== name) return;
   }
@@ -5785,10 +5869,6 @@ async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
 async function hasUnsavedEdits(name, server) {
   const { worldInfoCache } = await worldInfoModule();
   return Boolean(worldInfoCache?.has(name)) && !sameData(worldInfoCache.get(name), server);
-}
-function worldInfoModule() {
-  const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
-  return new hostWindow.Function("url", "return import(url)")(moduleUrl);
 }
 async function refreshWorldbookList(names) {
   const { world_names, selected_world_info } = await worldInfoModule();
@@ -5809,7 +5889,8 @@ async function refreshWorldbookList(names) {
 }
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    await refreshWorldbookCache(name, saved, true);
+    const notice = await refreshWorldbookCache(name, saved, true);
+    if (notice) plan.notices.add(notice);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
   }
@@ -5830,7 +5911,9 @@ async function targetState(name, names) {
 async function writeBook(book, getNames) {
   let current2;
   let clash;
+  let save;
   try {
+    save = await flushWorldbook(book.名称, { forEdit: true });
     ({ current: current2, clash } = await targetState(book.名称, await getNames()));
   } catch (error) {
     mark(book, book.状态 === "未确认" ? "未确认" : "未写入", `读取目标失败：${error.message}`);
@@ -5846,8 +5929,13 @@ async function writeBook(book, getNames) {
       return;
     }
     try {
-      await postJson("/api/worldinfo/edit", { name: book.名称, data: book.内容 });
+      if (save) await save(book.内容);
+      else await postJson("/api/worldinfo/edit", { name: book.名称, data: book.内容 });
     } catch (error) {
+      if (save) {
+        mark(book, error.stale ? "未写入" : "未确认", error.message);
+        return;
+      }
       logWarn("写入世界书的请求失败", error);
     }
   }
@@ -5863,7 +5951,7 @@ async function checkBook(pkg, plan, book, getSettings, firstCheck) {
     return;
   }
   if (saved && sameJson(saved, book.内容)) {
-    if (book.覆盖 && firstCheck) return true;
+    if (book.覆盖 && firstCheck && !isTauriTavern()) return true;
     mark(book, "已写入");
     const paired = pkg.世界书.find((item) => item.名称 === book.原名).正则;
     recordSafely(plan, pkg.名称, (record2) => ({ ...record2, 世界书: { ...record2.世界书, [book.原名]: { 名称: book.名称, 正则: paired } } }));
@@ -6036,7 +6124,10 @@ var defaultLocation = (pkg) => pkg.正则.length > 0 ? currentLocations().全局
 var locationKeyOf = (locations, location) => Object.keys(locations).find((key) => locations[key] && sameJson(locations[key], location)) ?? null;
 async function buildPreview(pkg, location, names = st().getWorldInfoNames(), savedScripts) {
   const books = planBooks(pkg, names);
-  for (const item of books.filter((book) => book.existing)) item.基线 = await readBook(item.existing);
+  for (const item of books.filter((book) => book.existing)) {
+    await flushWorldbook(item.existing);
+    item.基线 = await readBook(item.existing);
+  }
   let scripts = savedScripts;
   if (!scripts && location) {
     if (location.类型 === "角色") scripts = await fetchCharacterRegexes(location.avatar);
@@ -6705,7 +6796,7 @@ function PackFlow({ onExit }) {
       }
       downloadBlob(result.fileName, result.blob);
       writePref(PREF_AUTHOR, author);
-      notifier?.success(`已导出 ${result.fileName}`, "GVU");
+      if (!isTauriTavern()) notifier?.success(`已导出 ${result.fileName}`, "GVU");
     } finally {
       setExporting(false);
     }
@@ -6865,7 +6956,9 @@ function checkEntryUids(book) {
   }
 }
 async function readSettledBook(worldbook, read = existingBook) {
+  const save = await flushWorldbook(worldbook, { forEdit: true });
   let book = await read(worldbook);
+  if (save) return { book, unsettled: false, save };
   if (!await hasUnsavedEdits(worldbook, book)) return { book, unsettled: false };
   await sleep(PENDING_SAVE_WAIT_MS);
   book = await read(worldbook);
@@ -6896,7 +6989,10 @@ function declarationsOf(book) {
 }
 var declarationOf = (book, id) => declarationsOf(book).get(id) ?? { structure: [], init: [] };
 async function readSchemaBook(worldbook) {
-  const book = await queueBookOperation(worldbook, () => existingBook(worldbook));
+  const book = await queueBookOperation(worldbook, async () => {
+    await flushWorldbook(worldbook);
+    return existingBook(worldbook);
+  });
   return Array.from(declarationsOf(book), ([id, { structure, init }]) => ({
     id,
     structureText: structure[0]?.content ?? "",
@@ -6904,15 +7000,19 @@ async function readSchemaBook(worldbook) {
     error: structure.length === 0 ? `ID ${id} 缺少结构条目` : structure.length > 1 ? `ID ${id} 有多条结构条目` : null
   }));
 }
-async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
+async function writeAndConfirm(worldbook, { book, save }, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
   let postError = null;
-  try {
-    await postJson("/api/worldinfo/edit", { name: worldbook, data: book });
-  } catch (error) {
-    logWarn("写入世界书的请求失败", error);
-    postError = error;
+  if (save) {
+    await save(book);
+  } else {
+    try {
+      await postJson("/api/worldinfo/edit", { name: worldbook, data: book });
+    } catch (error) {
+      logWarn("写入世界书的请求失败", error);
+      postError = error;
+    }
+    if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   }
-  if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   let saved;
   try {
     saved = await readBack(worldbook);
@@ -6924,7 +7024,7 @@ async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisti
   }
   let notice = null;
   try {
-    await refreshWorldbookCache(worldbook, saved);
+    notice = await refreshWorldbookCache(worldbook, saved) ?? null;
   } catch (error) {
     notice = `世界书“${worldbook}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`;
   }
@@ -6965,7 +7065,8 @@ function saveEntries(target2, edits, check, imported) {
   return queueBookOperation(target2.worldbook, () => writeEntries(target2, edits, check, imported));
 }
 async function writeEntries({ worldbook, id, structureUid }, edits, check, imported) {
-  const { book } = await readForEdit(worldbook);
+  const prepared = await readForEdit(worldbook);
+  const { book } = prepared;
   const structure = entryOf(book, structureUid, "structure", id);
   let { init } = declarationOf(book, id);
   if (imported && structure.content !== imported.baselineStructure) throw staleError2("结构条目已在别处修改，请重新读取");
@@ -6978,7 +7079,7 @@ async function writeEntries({ worldbook, id, structureUid }, edits, check, impor
   }
   if (imported) init = setInitTexts(book, id, structure, init, imported.initTexts);
   checkEntries(check, structure, init);
-  return writeAndConfirm(worldbook, book, (saved) => {
+  return writeAndConfirm(worldbook, prepared, (saved) => {
     if (!imported) return changed.every((edit) => entryByUid(saved, edit.uid)?.content === edit.content);
     const declaration = declarationOf(saved, id);
     const written = entryByUid(saved, structureUid);
@@ -6989,12 +7090,13 @@ function createInitEntry(target2, content) {
   return queueBookOperation(target2.worldbook, () => writeInitEntry(target2, content));
 }
 async function writeInitEntry({ worldbook, id, structureUid, baselineStructure }, content) {
-  const { book } = await readForEdit(worldbook);
+  const prepared = await readForEdit(worldbook);
+  const { book } = prepared;
   const structure = entryOf(book, structureUid, "structure", id);
   if (structure.content !== baselineStructure) throw staleError2("结构条目已在别处修改，请重新读取");
   if (declarationOf(book, id).init.length > 0) throw staleError2("已有初始变量条目，请重新读取");
   const [entry] = setInitTexts(book, id, structure, [], [content]);
-  return writeAndConfirm(worldbook, book, (saved) => {
+  return writeAndConfirm(worldbook, prepared, (saved) => {
     const found = entryByUid(saved, entry.uid);
     return entryByUid(saved, structureUid)?.content === baselineStructure && found?.comment === entry.comment && found?.content === content;
   });
@@ -7011,8 +7113,8 @@ async function saveEntriesAs(current2, target2, draft, check, confirmOverwrite) 
 }
 async function writeEntriesAs(current2, target2, { structureText: structureText2, initTexts }, check, confirmOverwrite) {
   const { worldbook, id } = target2;
-  let { book } = await readSettledBook(worldbook);
-  let declaration = declarationOf(book, id);
+  let prepared = await readSettledBook(worldbook);
+  let declaration = declarationOf(prepared.book, id);
   const action = saveAsAction(current2, target2, declaration.structure.length + declaration.init.length > 0);
   if (action === "overwrite" && !await confirmOverwrite({ duplicateStructures: Math.max(0, declaration.structure.length - 1) })) return null;
   let sourceStructure;
@@ -7020,11 +7122,12 @@ async function writeEntriesAs(current2, target2, { structureText: structureText2
     sourceStructure = entryOf((await readForEdit(current2.worldbook)).book, current2.structureUid, "structure", current2.id);
   }
   if (action === "overwrite" || sourceStructure) {
-    ({ book } = await readSettledBook(worldbook));
-    const latest = declarationOf(book, id);
+    prepared = await readSettledBook(worldbook);
+    const latest = declarationOf(prepared.book, id);
     if (!sameData(latest, declaration)) throw new Error("另存目标的条目已在别处修改，请重新确认");
     declaration = latest;
   }
+  const { book } = prepared;
   const [existing, ...duplicates] = declaration.structure;
   if (duplicates.length) {
     const removed = new Set(duplicates);
@@ -7040,7 +7143,7 @@ async function writeEntriesAs(current2, target2, { structureText: structureText2
   }
   const inits = setInitTexts(book, id, structure, declaration.init, initTexts.length ? initTexts : [""]);
   checkEntries(check, structure, inits);
-  return writeAndConfirm(worldbook, book, (saved) => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
+  return writeAndConfirm(worldbook, prepared, (saved) => sameData(declarationOf(saved, id), { structure: [structure], init: inits }));
 }
 
 // src/ui/pages/schema/init-data.js
@@ -8407,14 +8510,17 @@ var sameCategories = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var staleError3 = (message) => Object.assign(new Error(message), { stale: true });
 var sameUid2 = (a4, b) => String(a4) === String(b);
 var entriesByUid = (book) => new Map(Object.values(book.entries).map((entry) => [String(entry.uid), entry]));
-async function write(name, book, isSaved, unsettled) {
+async function write(name, prepared, isSaved) {
   let saved = null;
   const readBack = async (worldbook) => saved = await fetchBook(worldbook);
-  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsettled });
+  const { notice } = await writeAndConfirm(name, prepared, isSaved, { readBack, waitPendingSave: prepared.unsettled });
   return { book: saved, notice };
 }
 function readWorldbook(name) {
-  return queueBookOperation(name, () => fetchBook(name));
+  return queueBookOperation(name, async () => {
+    await flushWorldbook(name);
+    return fetchBook(name);
+  });
 }
 async function fetchBook(name) {
   const book = await readBook(name);
@@ -8423,7 +8529,8 @@ async function fetchBook(name) {
 }
 function setEntriesEnabled(name, targets, enabled) {
   return queueBookOperation(name, async () => {
-    const { book, unsettled } = await readForEdit(name, fetchBook);
+    const prepared = await readForEdit(name, fetchBook);
+    const { book } = prepared;
     const entries2 = entriesByUid(book);
     const matches = (entry, target2) => entry && (entry.comment ?? "") === (target2.comment ?? "");
     let changed = false;
@@ -8436,13 +8543,13 @@ function setEntriesEnabled(name, targets, enabled) {
       }
     }
     if (!changed) return { book, notice: null };
-    return write(name, book, (saved) => {
+    return write(name, prepared, (saved) => {
       const written = entriesByUid(saved);
       return targets.every((target2) => {
         const entry = written.get(String(target2.uid));
         return matches(entry, target2) && Boolean(entry.disable) === !enabled;
       });
-    }, unsettled);
+    });
   });
 }
 function appendCategoryEntry(book, template, content) {
@@ -8471,7 +8578,8 @@ function saveCategoryEntry(name, baseline, text) {
   return queueBookOperation(name, () => writeCategoryEntry(name, baseline, text));
 }
 async function writeCategoryEntry(name, baseline, text) {
-  const { book, unsettled } = await readForEdit(name, fetchBook);
+  const prepared = await readForEdit(name, fetchBook);
+  const { book } = prepared;
   const { entry: current2 } = readCategories(book);
   let target2 = current2;
   if (!baseline) {
@@ -8485,10 +8593,10 @@ async function writeCategoryEntry(name, baseline, text) {
     current2.disable = true;
   }
   const uid = target2.uid;
-  return write(name, book, (saved) => {
+  return write(name, prepared, (saved) => {
     const written = readCategories(saved).entry;
     return Boolean(written) && sameUid2(written.uid, uid) && written.content === text && written.disable === true;
-  }, unsettled);
+  });
 }
 
 // src/ui/pages/worldbook.jsx
@@ -9141,16 +9249,19 @@ function openPanel(initial = {}) {
   };
   const panelElement = () => root.querySelector(".panel");
   const trapScope = () => [...root.querySelectorAll(".dialog, .sheet")].at(-1) ?? panelElement();
+  const goBack = () => {
+    const top = layers.at(-1);
+    if (top) top.onEscape();
+    else if (root.activeElement?.matches?.("input, textarea")) panelElement()?.focus();
+    else api.close();
+  };
   const onKeyDown = (event) => {
     if (isInHostDialog(event)) return;
     if (event.key === "Tab") trapTab(event);
     if (event.key !== "Escape" || event.isComposing) return;
     event.stopPropagation();
     event.preventDefault();
-    const top = layers.at(-1);
-    if (top) top.onEscape();
-    else if (root.activeElement?.matches?.("input, textarea")) panelElement()?.focus();
-    else api.close();
+    goBack();
   };
   const trapTab = (event) => {
     const scope = trapScope();
@@ -9182,12 +9293,14 @@ function openPanel(initial = {}) {
   hostDocument.addEventListener("focusin", onFocusIn, true);
   host.addEventListener("dragover", blockDrop);
   host.addEventListener("drop", blockDrop);
+  let removeBackHandler;
   const api = {
     close: () => {
     },
     navigate: () => {
     },
     teardown: () => {
+      removeBackHandler?.();
       hostDocument.removeEventListener("keydown", onKeyDown, true);
       hostDocument.removeEventListener("focusin", onFocusIn, true);
       Q(null, root);
@@ -9197,6 +9310,16 @@ function openPanel(initial = {}) {
     }
   };
   current = api;
+  if (isTauriTavern() && typeof hostWindow.__TAURITAVERN_HANDLE_BACK__ === "function") {
+    importHostModule("tauri/main/services/back-navigation/back-handler-stack.js").then(({ pushBackNavigationHandler }) => {
+      if (current !== api) return;
+      removeBackHandler = pushBackNavigationHandler(() => {
+        if (hostDocument.querySelector("dialog[open]:not([closing])")) return false;
+        goBack();
+        return true;
+      });
+    }).catch((error) => logWarn("无法接入 TauriTavern 返回键，可用面板内的关闭按钮", error));
+  }
   Q(
     /* @__PURE__ */ a3(
       Panel,

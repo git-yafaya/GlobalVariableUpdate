@@ -1,6 +1,6 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
 import { logError, logWarn } from './debug-log.js';
-import { markWorldbookChanged, worldbookRevision } from './host.js';
+import { hostWindow, isTauriTavern, markWorldbookChanged, tavern as tavernContext, usesManagedChat, worldbookRevision } from './host.js';
 import { notifier } from './toast.js';
 import { tidyText } from './tidy.js';
 import {
@@ -79,9 +79,6 @@ const state = {
   /** 清理时只记下受影响的楼层和 ID，不保留数据副本，也不写入聊天。 */
   clearedIds: new WeakMap(),
 };
-
-const hostWindow = window.parent ?? window;
-const tavernContext = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
 
 /**
  * 与 MVU 读取 [InitVar] 相同：先用酒馆助手的 substitudeMacros 展开宏，再用酒馆助手自带的 YAML 解析（JSON 也是合法的 YAML）。
@@ -291,6 +288,7 @@ function ownRecord(variables, id) {
 function findParentRecord(id, beforeFloor) {
   let userFloorRecord = null;
   for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
+    if (isToolFloor(floor)) continue;
     const record = ownRecord(readFloorVariables(floor), id);
     if (!record) continue;
     if (isAssistantFloor(floor)) return { ...record, floor };
@@ -335,6 +333,8 @@ function parentBase(decl, floor) {
  * @returns {string[]} 写入了数据的 ID
  */
 function initializeMissing(decls, floor) {
+  // TauriTavern 允许工具结果位于末楼。酒馆助手的最新消息宏会跳过这类系统楼层。
+  while (floor >= 0 && isToolFloor(floor)) floor -= 1;
   if (floor < 0 || floor > lastMessageId() || decls.size === 0) return [];
   const missing = withFloorCache(() =>
     [...decls.values()].filter(decl => !isForeignAt(floor, decl.id) && !findParentRecord(decl.id, floor + 1)),
@@ -367,7 +367,7 @@ function initializeMissing(decls, floor) {
 }
 
 /** 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>），开场白除外。 */
-function placeStatusPlaceholders(messageId, ids) {
+function placeStatusPlaceholders(messageId, ids, batch) {
   // 开场白是角色卡写好的正文，有的卡按开场白原文挂载自己的开场页，补了占位符就认不出；与 MVU 相同，开场白不补（第六节）
   if (messageId === 0) return;
   const message = isAssistantFloor(messageId);
@@ -375,7 +375,12 @@ function placeStatusPlaceholders(messageId, ids) {
   if (!message || stripStatusPlaceholders(message.message).trim() === '') return;
   const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
   if (next === message.message) return;
-  setChatMessages([{ message_id: messageId, message: next }], { refresh: 'affected' }).catch(error => {
+  const update = { message_id: messageId, message: next };
+  if (batch) {
+    batch.push(update);
+    return;
+  }
+  setChatMessages([update], { refresh: 'affected' }).catch(error => {
     logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
     notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, 'GVU');
   });
@@ -395,9 +400,20 @@ function stripPlaceholdersFromText(data) {
   if (typeof data?.prompt === 'string') data.prompt = stripStatusPlaceholders(data.prompt);
 }
 
+// 酒馆助手按 is_user 和旁白标志判断角色，会把 TauriTavern 的独立工具结果当成 AI 回复。
+// 纯调用楼不产生普通收件事件，不能为它补正文。带可见内容的调用楼仍照常处理。
+function isToolFloor(id) {
+  if (!isTauriTavern()) return false;
+  const message = tavernContext().chat[id];
+  if (message?.role === 'tool') return true;
+  if (!message?.tool_calls?.length) return false;
+  const text = message.mes?.trim();
+  return (!text || text === '...') && !message.extra?.reasoning?.trim() && !message.extra?.media?.length;
+}
+
 function isAssistantFloor(messageId) {
   // 负数在 getChatMessages 中表示倒数楼层，这里只接受实际楼层号
-  if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId()) return null;
+  if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId() || isToolFloor(messageId)) return null;
   const [message] = getChatMessages(messageId);
   return message?.role === 'assistant' ? message : null;
 }
@@ -509,9 +525,10 @@ function matchesRound(round, messageId, type) {
  * 与 MVU 相同：某个 AI 楼层当前 swipe 的数据 = 上一版数据 + 本楼正文中的全部更新块，按正文从头算，写入该楼层的变量。
  * 结果只取决于正文和之前的楼层，重复结算不会重复生效。续写也从头算：SillyTavern 写回的续写前缀若被提示词正则去掉了旧块，旧块的效果随之消失（MVU 同样如此）。
  * @param {Map<string, object>} decls 要结算的声明；未列出的 ID 保持原样
+ * @param {object[]} [batch] 托管聊天重演时收集占位符，最后一次刷新
  * @returns {boolean} 是否所有 ID 都已处理（有 ID 因同名外部键跳过时为假）
  */
-function settleFloor(messageId, decls) {
+function settleFloor(messageId, decls, batch) {
   const message = isAssistantFloor(messageId);
   if (!message || decls.size === 0) return true;
   const blocks = blocksIn(message.message);
@@ -542,7 +559,7 @@ function settleFloor(messageId, decls) {
     { type: 'message', message_id: messageId },
   );
   state.floorCache?.delete(messageId);
-  placeStatusPlaceholders(messageId);
+  placeStatusPlaceholders(messageId, undefined, batch);
   return complete;
 }
 
@@ -680,7 +697,7 @@ function settleRound(round, messageId) {
 
 /** 收到回复：先按设置整理排版。属于本轮的目标楼层时按本轮生效的 ID 结算，其余情况（开场白、命令插入的消息等）只重算已生效的 ID。 */
 async function onMessageReceived(messageId, type) {
-  if (SKIPPED_GENERATION_TYPES.has(type)) return;
+  if (SKIPPED_GENERATION_TYPES.has(type) || isToolFloor(messageId)) return;
   // 开场白和命令插入的消息不是模型写的，不整理
   if (!NON_REPLY_TYPES.has(type)) await tidyReply(messageId);
   const round = state.round;
@@ -857,14 +874,20 @@ export async function replayFloors(start) {
   if (last < 0) throw new Error('当前聊天没有楼层');
   if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
   let floors = 0;
+  // 酒馆助手在托管模式下每次 affected 都重新投影整个聊天，逐楼刷新会让同一批操作互相干扰。
+  const placeholders = usesManagedChat() ? [] : undefined;
   for (let floor = start; floor <= last; floor += 1) {
     if (!isAssistantFloor(floor)) {
       withFloorCache(() => refreshCopies(floor));
       continue;
     }
-    withFloorCache(() => settleFloor(floor, state.decls));
+    withFloorCache(() => settleFloor(floor, state.decls, placeholders));
     renderDisplay(floor);
     floors += 1;
+  }
+  if (placeholders?.length) {
+    await setChatMessages(placeholders, { refresh: 'affected' });
+    if (currentChatKey() !== chatKey) throw new Error('聊天已切换，请重试');
   }
   await tavernContext().saveChat();
   return { floors };
@@ -875,6 +898,7 @@ export async function replayFloors(start) {
  * 作者用宏或 EJS 读数据时，读的是最近一个有变量的楼层，过时的副本会被发给模型。只改已有副本的已登记 ID。
  */
 function refreshCopies(floor) {
+  if (isToolFloor(floor)) return;
   const variables = readFloorVariables(floor);
   const updates = [...state.decls.values()].filter(decl => ownRecord(variables, decl.id)).map(decl => [decl.id, parentBase(decl, floor)]);
   if (updates.length === 0) return;
@@ -1205,7 +1229,37 @@ export function setDataDisplay(on) {
   renderAllDisplays();
 }
 
+// 托管聊天滚动时会重新挂载历史楼层，不会再发 CHARACTER_MESSAGE_RENDERED。
+// 只为已开启的静态数据显示观察 #chat 的直接子节点，不重算、不触发消息事件，也不挂载消息运行时。
+let displayObserver;
+function stopWatchingDisplays() {
+  displayObserver?.disconnect();
+  displayObserver = null;
+}
+
+function watchMountedDisplays() {
+  stopWatchingDisplays();
+  if (!usesManagedChat() || !isDataDisplayOn()) return;
+  const chat = hostWindow.document.getElementById('chat');
+  if (!chat) return;
+  displayObserver = new hostWindow.MutationObserver(guarded('显示历史楼层数据', records => {
+    const added = new Set();
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.parentNode !== chat || !node.matches?.('.mes[mesid]')) continue;
+        const id = Number(node.getAttribute('mesid'));
+        if (Number.isInteger(id) && id >= 0 && id <= lastMessageId()) added.add(id);
+      }
+    }
+    for (const id of added) renderDisplay(id);
+  }));
+  displayObserver.observe(chat, { childList: true });
+}
+
+if (usesManagedChat()) window.addEventListener('pagehide', stopWatchingDisplays, { once: true });
+
 function renderAllDisplays() {
+  watchMountedDisplays();
   $('#chat > .mes').each((_index, element) => {
     const messageId = Number($(element).attr('mesid'));
     if (Number.isInteger(messageId)) renderDisplay(messageId);

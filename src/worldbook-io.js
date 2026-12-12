@@ -2,7 +2,7 @@
 // 只读写单本书的文件，不下载整份酒馆设置：页面列出的书来自本页已挂载的名单，开关时每次都要快。
 import { CATEGORY_COMMENT, readCategories } from './categories.js';
 import { queueBookOperation, readForEdit, writeAndConfirm } from './entry-io.js';
-import { readBook } from './package-io.js';
+import { flushWorldbook, readBook } from './package-io.js';
 
 const staleError = message => Object.assign(new Error(message), { stale: true });
 
@@ -10,16 +10,19 @@ const sameUid = (a, b) => String(a) === String(b);
 const entriesByUid = book => new Map(Object.values(book.entries).map(entry => [String(entry.uid), entry]));
 
 /** 写入前已等过同书的延时保存，一般写完即可读回；等过仍不一致（unsettled）时写后再等一轮。 */
-async function write(name, book, isSaved, unsettled) {
+async function write(name, prepared, isSaved) {
   let saved = null;
   const readBack = async worldbook => (saved = await fetchBook(worldbook));
-  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsettled });
+  const { notice } = await writeAndConfirm(name, prepared, isSaved, { readBack, waitPendingSave: prepared.unsettled });
   return { book: saved, notice };
 }
 
 /** 读取整本书。SillyTavern 读取不存在的书时返回空书，交给后面的核对发现。 */
 export function readWorldbook(name) {
-  return queueBookOperation(name, () => fetchBook(name));
+  return queueBookOperation(name, async () => {
+    await flushWorldbook(name);
+    return fetchBook(name);
+  });
 }
 
 async function fetchBook(name) {
@@ -36,7 +39,8 @@ async function fetchBook(name) {
  */
 export function setEntriesEnabled(name, targets, enabled) {
   return queueBookOperation(name, async () => {
-    const { book, unsettled } = await readForEdit(name, fetchBook);
+    const prepared = await readForEdit(name, fetchBook);
+    const { book } = prepared;
     const entries = entriesByUid(book);
     const matches = (entry, target) => entry && (entry.comment ?? '') === (target.comment ?? '');
     let changed = false;
@@ -49,13 +53,13 @@ export function setEntriesEnabled(name, targets, enabled) {
       }
     }
     if (!changed) return { book, notice: null };
-    return write(name, book, saved => {
+    return write(name, prepared, saved => {
       const written = entriesByUid(saved);
       return targets.every(target => {
         const entry = written.get(String(target.uid));
         return matches(entry, target) && Boolean(entry.disable) === !enabled;
       });
-    }, unsettled);
+    });
   });
 }
 
@@ -96,7 +100,8 @@ export function saveCategoryEntry(name, baseline, text) {
 }
 
 async function writeCategoryEntry(name, baseline, text) {
-  const { book, unsettled } = await readForEdit(name, fetchBook);
+  const prepared = await readForEdit(name, fetchBook);
+  const { book } = prepared;
   const { entry: current } = readCategories(book);
   let target = current;
   if (!baseline) {
@@ -110,8 +115,8 @@ async function writeCategoryEntry(name, baseline, text) {
     current.disable = true;
   }
   const uid = target.uid;
-  return write(name, book, saved => {
+  return write(name, prepared, saved => {
     const written = readCategories(saved).entry;
     return Boolean(written) && sameUid(written.uid, uid) && written.content === text && written.disable === true;
-  }, unsettled);
+  });
 }

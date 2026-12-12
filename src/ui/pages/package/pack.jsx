@@ -1,5 +1,6 @@
 // 新建包子流程：选择世界书和正则 → 填写信息与配对 → 导出 GVU 包文件。组装与校验在 package-io.js。
 import { useEffect, useState } from 'preact/hooks';
+import { isTauriTavern } from '../../../host.js';
 import { notifier } from '../../../toast.js';
 import { defaultPackageName, downloadBlob, locationLabel, makePackage, packingSources } from '../../../package-io.js';
 import { guarded } from '../../../runtime.js';
@@ -137,7 +138,8 @@ export function PackFlow({ onExit }) {
       }
       downloadBlob(result.fileName, result.blob);
       writePref(PREF_AUTHOR, author);
-      notifier?.success(`已导出 ${result.fileName}`, 'GVU');
+      // TauriTavern 接管下载后还有系统保存对话框，最终结果由宿主提示。
+      if (!isTauriTavern()) notifier?.success(`已导出 ${result.fileName}`, 'GVU');
     } finally {
       setExporting(false);
     }

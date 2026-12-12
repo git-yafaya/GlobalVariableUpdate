@@ -554,3 +554,17 @@ test('structureChanges 列出修改结构后已有数据会受影响的叶：删
   assert.deepEqual(structureChanges(schemaOf({ a: 'int' }), schemaOf({ '*': { a: 'int' } })), ['/a']);
   assert.deepEqual(structureChanges(schemaOf({ a: 'str<=8', b: 'enum 甲 | 乙' }), schemaOf({ a: 'str ≤8', b: 'enum 甲|乙' })), [], '只是写法不同不算改动');
 });
+
+test('分析段中嵌套分析段时按层数配对：块照常结算，外层分析段中的示例补丁不被改写', () => {
+  const example = '<GVUJSONPatch>[{"op":"replace","path":"/x","value":9}]</GVUJSONPatch>';
+  const real = '<GVUJSONPatch>[{"op":"replace","path":"/x","value":1}]</GVUJSONPatch>';
+  const text = `<GlobalUpdateVariable_aaa><analysis>甲 <analysis>乙</analysis> 丙 ${example}</analysis>${real}</GlobalUpdateVariable_aaa>`;
+  const [block] = extractBlocks(text);
+  assert.equal(block.error, null);
+  assert.equal(block.operations[0].value, 1);
+  const edited = withEditedPatch(text, 'aaa', [{ op: 'replace', path: '/x', value: 5 }]);
+  assert.ok(edited.includes(example), '分析段中的示例原样保留');
+  assert.equal(extractBlocks(edited)[0].operations[0].value, 5);
+  const open = extractBlocks('<GlobalUpdateVariable_aaa><analysis>甲 <analysis>乙</analysis>' + real + '</GlobalUpdateVariable_aaa>');
+  assert.match(open[0].error, /未闭合/, '外层分析段未闭合时仍拒绝');
+});

@@ -28,7 +28,6 @@ const ENTRY_KINDS = { gschema: 'structure', ginitvar: 'init' };
 // 标签与 MVU 一样不区分大小写；ID 一律按小写处理
 const TOKEN_PATTERN = /<(\/?)(?:GlobalUpdateVariable_([a-z][a-z0-9_]{0,31})|analysis)>/gi;
 const PATCH_PATTERN = /<GVUJSONPatch>([\s\S]*?)<\/GVUJSONPatch>/gi;
-const ANALYSIS_PATTERN = /<analysis>[\s\S]*?<\/analysis>/gi;
 const ANALYSIS_TAG = /<\/?analysis>/i;
 // insert 和 delta 是 MVU 在 JSON Patch 之外支持的操作
 const SUPPORTED_OPS = new Set(['add', 'replace', 'remove', 'move', 'insert', 'delta']);
@@ -665,6 +664,34 @@ function analysisCloseAfter(source, from) {
   return -1;
 }
 
+/** 配对完整的最外层分析段（按层数配对，可嵌套）的位置；未闭合的分析段和落单的结束标签不算在内。 */
+function analysisRanges(text) {
+  const ranges = [];
+  let depth = 0;
+  let open = 0;
+  for (const match of text.matchAll(ANALYSIS_TAGS)) {
+    if (match[1] !== '/') {
+      if (depth === 0) open = match.index;
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0) ranges.push([open, match.index + match[0].length]);
+    }
+  }
+  return ranges;
+}
+
+/** 去掉配对完整的分析段；留下的分析标签交给调用方报错。 */
+function stripAnalysis(text) {
+  let kept = '';
+  let last = 0;
+  for (const [from, to] of analysisRanges(text)) {
+    kept += text.slice(last, from);
+    last = to;
+  }
+  return kept + text.slice(last);
+}
+
 /** 块及其内部的全部块，按出现顺序。 */
 const withNested = blocks => blocks.flatMap(block => [block, ...withNested(block.nested)]);
 
@@ -679,7 +706,7 @@ function readBlock(source, block, readPatch) {
   };
   if (result.error) return result;
   // 分析段中可能举例提到补丁，只认分析段之外的补丁，且必须唯一
-  const body = source.slice(block.bodyStart, block.bodyEnd).replace(ANALYSIS_PATTERN, '');
+  const body = stripAnalysis(source.slice(block.bodyStart, block.bodyEnd));
   if (ANALYSIS_TAG.test(body)) return { ...result, error: OPEN_ANALYSIS_ERROR };
   // 分析段之外还有别的块标签（如交叉留下的落单结束标签），无法判断补丁属于哪个根
   if (BLOCK_TAG.test(body)) return { ...result, error: NESTED_ERROR };
@@ -902,7 +929,7 @@ function patchText(ops) {
 
 /** 把块中分析段之外的 <GVUJSONPatch> 换成 replacement；能结算的块恰有一个这样的补丁。 */
 function replaceBlockPatch(blockText, replacement) {
-  const analyses = [...blockText.matchAll(ANALYSIS_PATTERN)].map(match => [match.index, match.index + match[0].length]);
+  const analyses = analysisRanges(blockText);
   const patches = [...blockText.matchAll(PATCH_PATTERN)].filter(match => !analyses.some(([from, to]) => match.index >= from && match.index < to));
   if (patches.length !== 1) throw new Error('无法定位更新块中的 GVUJSONPatch');
   const [patch] = patches;

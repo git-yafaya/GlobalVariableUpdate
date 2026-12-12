@@ -146,7 +146,6 @@ var THEMES = {
     err: "#ff6f8f"
   }
 };
-var THEME_IDS = Object.keys(THEMES);
 var AUTO_THEME = { light: "fir", dark: "fig" };
 function luminance(hex) {
   const channels = hex.match(/[0-9a-f]{2}/gi).slice(0, 3).map((part) => parseInt(part, 16) / 255);
@@ -4233,11 +4232,8 @@ function Skeleton({ rows = 4 }) {
 }
 
 // src/ui/pages/data/draft.js
-var escapeSegment2 = (segment) => segment.replace(/~/g, "~0").replace(/\//g, "~1");
-var FORBIDDEN_NAMES2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-var pointer = (segments) => segments.map((segment) => `/${escapeSegment2(segment)}`).join("");
-var isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var valueAt2 = (data, segments) => segments.reduce((current2, key) => isObject(current2) && Object.hasOwn(current2, key) ? current2[key] : void 0, data);
+var pointer = (segments) => segments.map((segment) => `/${escapeSegment(segment)}`).join("");
+var valueAt2 = (data, segments) => segments.reduce((current2, key) => isPlainObject(current2) && Object.hasOwn(current2, key) ? current2[key] : void 0, data);
 function setAt(data, segments, value) {
   if (segments.length === 0) return value;
   const [head, ...rest] = segments;
@@ -4266,7 +4262,7 @@ function withName(origins, parent, name, origin) {
 function renameMember(draft, parentSegments, from, to) {
   const parent = pointer(parentSegments);
   const origin = originOf(draft.origins, parent, from);
-  const moved = moveOrigins(draft.origins, `${parent}/${escapeSegment2(from)}`, `${parent}/${escapeSegment2(to)}`);
+  const moved = moveOrigins(draft.origins, `${parent}/${escapeSegment(from)}`, `${parent}/${escapeSegment(to)}`);
   const members = Object.fromEntries(Object.entries(valueAt2(draft.data, parentSegments)).map(([key, value]) => [key === from ? to : key, value]));
   return { data: setAt(draft.data, parentSegments, members), origins: withName(withName(moved, parent, from), parent, to, origin) };
 }
@@ -4278,7 +4274,7 @@ function removeMember(draft, parentSegments, name) {
   const parent = pointer(parentSegments);
   const members = { ...valueAt2(draft.data, parentSegments) };
   delete members[name];
-  const origins = withName(moveOrigins(draft.origins, `${parent}/${escapeSegment2(name)}`, null), parent, name);
+  const origins = withName(moveOrigins(draft.origins, `${parent}/${escapeSegment(name)}`, null), parent, name);
   return { data: setAt(draft.data, parentSegments, members), origins };
 }
 function originSegments(schema, origins, segments) {
@@ -4321,12 +4317,12 @@ function collectErrors(node, value, segments = [], out = {}) {
 function memberNameError(name, siblings, noun = "成员") {
   if (name === "") return "名称不能为空";
   if (/[.[\]]/.test(name)) return "名称不能包含 . [ ]";
-  if (FORBIDDEN_NAMES2.has(name)) return "名称不能使用保留字";
+  if (FORBIDDEN_NAMES.has(name)) return "名称不能使用保留字";
   if (siblings.includes(name)) return `已有同名${noun}`;
   return null;
 }
 function newMember(itemNode, presets, name) {
-  return isObject(presets) && Object.hasOwn(presets, name) ? structuredClone(presets[name]) : defaultValue(itemNode);
+  return isPlainObject(presets) && Object.hasOwn(presets, name) ? structuredClone(presets[name]) : defaultValue(itemNode);
 }
 function parseNumber(text) {
   const trimmed = String(text).trim();
@@ -4407,7 +4403,6 @@ function Runs({ items }) {
   flush();
   return out;
 }
-var isObject2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function LeafValue({ value }) {
   if (Array.isArray(value)) {
     if (value.length === 0) return /* @__PURE__ */ a3("span", { class: "faint", children: "—" });
@@ -4422,7 +4417,7 @@ function Entries({ value, node, segments, fold }) {
   const items = Object.entries(value).map(([key, child]) => {
     const childNode = node?.kind === "branch" ? node.children[key] : node?.kind === "dynamic" ? node.item : void 0;
     const path = [...segments, key];
-    if (isObject2(child)) {
+    if (isPlainObject(child)) {
       const count = childNode?.kind === "dynamic" ? Object.keys(child).length : null;
       return [
         false,
@@ -4441,7 +4436,7 @@ function Entries({ value, node, segments, fold }) {
 }
 function ViewTree({ id, value, schema }) {
   const fold = useCollapsed(id);
-  return /* @__PURE__ */ a3("div", { class: "dv", children: isObject2(value) ? /* @__PURE__ */ a3(Entries, { value, node: schema, segments: [], fold }) : /* @__PURE__ */ a3("div", { class: "dv-rows", children: /* @__PURE__ */ a3("div", { class: "dv-row", children: /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafValue, { value }) }) }) }) });
+  return /* @__PURE__ */ a3("div", { class: "dv", children: isPlainObject(value) ? /* @__PURE__ */ a3(Entries, { value, node: schema, segments: [], fold }) : /* @__PURE__ */ a3("div", { class: "dv-rows", children: /* @__PURE__ */ a3("div", { class: "dv-row", children: /* @__PURE__ */ a3("span", { class: "dv-val", children: /* @__PURE__ */ a3(LeafValue, { value }) }) }) }) });
 }
 
 // src/ui/pages/data/editor.jsx
@@ -5185,7 +5180,6 @@ var RENAME_SUFFIX_BYTES = 4;
 var VALID_PLACEMENTS = /* @__PURE__ */ new Set([1, 2, 3, 5, 6]);
 var REGEX_BOOLEAN_FIELDS = ["disabled", "markdownOnly", "promptOnly", "runOnEdit"];
 var RESERVED_PACKAGE_NAMES = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-var isObject3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isNonEmptyString = (value) => typeof value === "string" && value.trim() !== "";
 var nameKey = (name) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 var utf8Bytes = (text) => new TextEncoder().encode(text).length;
@@ -5212,7 +5206,7 @@ function buildPackage(meta, worldbooks, regexes) {
   };
 }
 function validateRegex(regex, label) {
-  if (!isObject3(regex)) return [`${label}不是对象`];
+  if (!isPlainObject(regex)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(regex.scriptName)) errors.push(`${label}缺少名称 scriptName`);
   if (typeof regex.findRegex !== "string" || regex.findRegex === "") errors.push(`${label}缺少查找正则 findRegex`);
@@ -5234,7 +5228,7 @@ function validateRegex(regex, label) {
   return errors;
 }
 function entryProblem(entry) {
-  if (!isObject3(entry)) return "不是对象";
+  if (!isPlainObject(entry)) return "不是对象";
   if (entry.content !== void 0 && typeof entry.content !== "string") return "的 content 不是字符串";
   if (entry.comment !== void 0 && typeof entry.comment !== "string") return "的 comment 不是字符串";
   for (const field of ["key", "keysecondary"]) {
@@ -5245,11 +5239,11 @@ function entryProblem(entry) {
   return null;
 }
 function validateWorldbook(book, label, regexNames, schemaIds) {
-  if (!isObject3(book)) return [`${label}不是对象`];
+  if (!isPlainObject(book)) return [`${label}不是对象`];
   const errors = [];
   if (!isNonEmptyString(book.名称)) errors.push(`${label}缺少名称`);
   else if (fileNameProblem(book.名称)) errors.push(`${label}的名称“${book.名称}”${fileNameProblem(book.名称)}`);
-  if (!isObject3(book.内容) || !isObject3(book.内容.entries)) {
+  if (!isPlainObject(book.内容) || !isPlainObject(book.内容.entries)) {
     errors.push(`${label}的内容不是世界书（缺少 entries）`);
   } else {
     const entries2 = Object.values(book.内容.entries);
@@ -5278,7 +5272,7 @@ function validateWorldbook(book, label, regexNames, schemaIds) {
   return errors;
 }
 function validatePackage(raw) {
-  if (!isObject3(raw)) return { ok: false, errors: ["文件内容不是 GVU 包"] };
+  if (!isPlainObject(raw)) return { ok: false, errors: ["文件内容不是 GVU 包"] };
   if (tooDeep(raw)) return { ok: false, errors: [`包内数据嵌套超过 ${MAX_JSON_DEPTH} 层`] };
   if (!Object.hasOwn(raw, "gvu包")) return { ok: false, errors: ["这不是 GVU 包（缺少 gvu包 字段）"] };
   if (raw.gvu包 !== PACKAGE_VERSION) return { ok: false, errors: [`包格式版本应为 ${PACKAGE_VERSION}，实际为 ${JSON.stringify(raw.gvu包)}`] };
@@ -6736,9 +6730,8 @@ async function saveEntriesAs(current2, target, { structureText: structureText2, 
 }
 
 // src/ui/pages/schema/init-data.js
-var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function misfitPath(raw, data, path = []) {
-  if (!isObject4(raw) || !isObject4(data)) return sameData(raw, data) ? null : path;
+  if (!isPlainObject(raw) || !isPlainObject(data)) return sameData(raw, data) ? null : path;
   for (const key of Object.keys(raw)) {
     const found = Object.hasOwn(data, key) ? misfitPath(raw[key], data[key], [...path, key]) : [...path, key];
     if (found) return found;
@@ -6755,7 +6748,7 @@ function readInitData(schema, text) {
   } catch {
     return { ok: false, error: "初始变量不是 JSON，无法可视编辑" };
   }
-  if (!isObject4(raw)) return { ok: false, error: "初始变量应为对象，无法可视编辑" };
+  if (!isPlainObject(raw)) return { ok: false, error: "初始变量应为对象，无法可视编辑" };
   const data = conformData(schema, raw);
   const misfit = misfitPath(raw, data);
   if (misfit) return { ok: false, error: `初始变量的“${misfit.join(" › ")}”与结构不符，无法可视编辑` };

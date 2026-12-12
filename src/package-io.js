@@ -117,7 +117,7 @@ function settingsForRound() {
 }
 
 /** 用于核对和写入的正则列表，一律以服务器上的为准。 */
-export async function loadRegexes(location, getSettings = readSettings) {
+async function loadRegexes(location, getSettings = readSettings) {
   if (location.类型 === '角色') return fetchCharacterRegexes(location.avatar);
   const saved = await getSettings();
   if (location.类型 === '全局') return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
@@ -130,7 +130,7 @@ export async function loadRegexes(location, getSettings = readSettings) {
   return Array.isArray(scripts) ? scripts : [];
 }
 
-export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** 全局与预设的写入要从本页内存保存整份设置或预设；本页与服务器不一致时（尚未保存的修改，或其他窗口改过）不能写。不计字段顺序和临时正则。 */
 function pageMatchesServer(location, server) {
@@ -146,7 +146,7 @@ function describeMismatch(page, server) {
   return `第 ${index + 1} 条（${page[index]?.scriptName ?? '无名'}）的 ${fields.join('、')} 不同`;
 }
 
-export function isLocationAllowed(location) {
+function isLocationAllowed(location) {
   const settings = st().extensionSettings;
   if (location.类型 === '全局') return true;
   if (location.类型 === '预设') return Boolean(settings.preset_allowed_regex?.[location.api]?.includes(location.目标));
@@ -196,7 +196,7 @@ export async function serverWorldNames(getSettings = readSettings) {
 export const readBook = name => postJson('/api/worldinfo/get', { name });
 
 /** @param {string[]} names 目标位置现有的世界书名称 */
-export function planBooks(pkg, names) {
+function planBooks(pkg, names) {
   const existing = new Map(names.map(name => [nameKey(name), name]));
   const taken = new Set([...existing.keys(), ...pkg.世界书.map(book => nameKey(book.名称))]);
   return pkg.世界书.map(book => {
@@ -208,7 +208,7 @@ export function planBooks(pkg, names) {
 }
 
 /** @param {object[]} target 预览中目标位置的整组正则 */
-export function planRegexes(pkg, target) {
+function planRegexes(pkg, target) {
   const taken = new Set([...target.map(script => nameKey(script.scriptName ?? '')), ...pkg.正则.map(regex => nameKey(regex.scriptName))]);
   return pkg.正则.map(regex => {
     const matches = target.flatMap((script, index) =>

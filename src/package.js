@@ -1,7 +1,7 @@
 // GVU 包：包格式校验、打包、重名改名与正则作用阶段。不依赖酒馆，可在 node 中测试。
-import { matchEntryComment, parseStructureEntry } from './core.js';
+import { isPlainObject as isObject, matchEntryComment, parseStructureEntry } from './core.js';
 
-export const PACKAGE_VERSION = 1;
+const PACKAGE_VERSION = 1;
 /** 包文件大小上限，超过时不读取 */
 export const MAX_PACKAGE_BYTES = 20 * 1024 * 1024;
 const MAX_ENTRIES_PER_BOOK = 20_000;
@@ -17,7 +17,6 @@ const VALID_PLACEMENTS = new Set([1, 2, 3, 5, 6]);
 const REGEX_BOOLEAN_FIELDS = ['disabled', 'markdownOnly', 'promptOnly', 'runOnEdit'];
 const RESERVED_PACKAGE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
-const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isNonEmptyString = value => typeof value === 'string' && value.trim() !== '';
 
 /**

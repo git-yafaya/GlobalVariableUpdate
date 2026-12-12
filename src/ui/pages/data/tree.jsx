@@ -2,6 +2,7 @@
 import { useState } from 'preact/hooks';
 import { Icon } from '../../icons.jsx';
 import { cx } from '../../kit.jsx';
+import { isPlainObject as isObject } from '../../../core.js';
 import { pointer } from './draft.js';
 
 /** 每个 ID 折叠了哪些枝；面板关闭后仍记得，脚本重载时清空。 */
@@ -64,7 +65,6 @@ export function Runs({ items }) {
   return out;
 }
 
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** 只读的叶值：数值等宽右对齐，布尔为是/否，数组为标签。 */
 function LeafValue({ value }) {

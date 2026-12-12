@@ -5610,6 +5610,10 @@ async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
   }
   st().reloadWorldInfoEditor?.(name);
 }
+async function hasUnsavedEdits(name, server) {
+  const { worldInfoCache } = await worldInfoModule();
+  return Boolean(worldInfoCache?.has(name)) && !sameJson(worldInfoCache.get(name), server);
+}
 function worldInfoModule() {
   const moduleUrl = new URL("scripts/world-info.js", hostDocument.baseURI).href;
   return new hostWindow.Function("url", "return import(url)")(moduleUrl);
@@ -6673,7 +6677,7 @@ async function readSchemaBook(worldbook) {
     error: structure.length === 0 ? `ID ${id} 缺少结构条目` : structure.length > 1 ? `ID ${id} 有多条结构条目` : null
   }));
 }
-async function writeAndConfirm(worldbook, book, isSaved, readBack = readExisting) {
+async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
   let postError = null;
   try {
     await postJson("/api/worldinfo/edit", { name: worldbook, data: book });
@@ -6681,7 +6685,7 @@ async function writeAndConfirm(worldbook, book, isSaved, readBack = readExisting
     logWarn("写入世界书的请求失败", error);
     postError = error;
   }
-  await sleep(PENDING_SAVE_WAIT_MS);
+  if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   let saved;
   try {
     saved = await readBack(worldbook);
@@ -8097,9 +8101,10 @@ var sameCategories = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var staleError3 = (message) => Object.assign(new Error(message), { stale: true });
 var sameUid2 = (a4, b) => String(a4) === String(b);
 var entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find((entry) => sameUid2(entry.uid, uid)) ?? null;
-async function write(name, book, isSaved) {
+async function write(name, book, isSaved, unsaved) {
   let saved = null;
-  const { notice } = await writeAndConfirm(name, book, isSaved, async (worldbook) => saved = await readWorldbook(worldbook));
+  const readBack = async (worldbook) => saved = await readWorldbook(worldbook);
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsaved });
   return { book: saved, notice };
 }
 async function readWorldbook(name) {
@@ -8116,9 +8121,10 @@ async function setEntriesEnabled(name, targets, enabled) {
   });
   const changing = entries2.filter((entry) => Boolean(entry.disable) === enabled);
   if (changing.length === 0) return { book, notice: null };
+  const unsaved = await hasUnsavedEdits(name, book);
   for (const entry of changing) entry.disable = !enabled;
   const uids = changing.map((entry) => entry.uid);
-  return write(name, book, (saved) => uids.every((uid) => Boolean(entryByUid(saved, uid)?.disable) === !enabled));
+  return write(name, book, (saved) => uids.every((uid) => Boolean(entryByUid(saved, uid)?.disable) === !enabled), unsaved);
 }
 function appendCategoryEntry(book, template, content) {
   let nextUid = 0;
@@ -8144,6 +8150,7 @@ function appendCategoryEntry(book, template, content) {
 }
 async function saveCategoryEntry(name, baseline, text) {
   const book = await readWorldbook(name);
+  const unsaved = await hasUnsavedEdits(name, book);
   const { entry: current2 } = readCategories(book);
   let target2 = current2;
   if (!baseline) {
@@ -8160,7 +8167,7 @@ async function saveCategoryEntry(name, baseline, text) {
   return write(name, book, (saved) => {
     const written = readCategories(saved).entry;
     return Boolean(written) && sameUid2(written.uid, uid) && written.content === text;
-  });
+  }, unsaved);
 }
 
 // src/ui/pages/worldbook.jsx
@@ -8169,6 +8176,15 @@ var NOTE = "开关直接改动世界书本身，使用这本书的所有聊天�
 var titleOf = (entry) => entry.comment?.trim() ? entry.comment : `未命名条目 #${entry.uid}`;
 var keysOf = (entry) => Array.isArray(entry.key) ? entry.key.filter(Boolean).join("、") : "";
 var target = (entry) => ({ uid: entry.uid, comment: entry.comment ?? "" });
+var withDisable = (book, disableByUid) => ({
+  ...book,
+  entries: Object.fromEntries(
+    Object.entries(book.entries).map(([key, entry]) => {
+      const uid = String(entry.uid);
+      return [key, disableByUid.has(uid) ? { ...entry, disable: disableByUid.get(uid) } : entry];
+    })
+  )
+});
 function listBooks() {
   try {
     return { list: mountedWorldbooks(), error: null };
@@ -8190,6 +8206,8 @@ function WorldbookPage() {
   const [draft, setDraft] = d2(null);
   const [collapsed, setCollapsed] = d2(() => /* @__PURE__ */ new Set());
   const [busy, setBusy] = d2(false);
+  const writes = T2(Promise.resolve());
+  const pendingWrites = T2(0);
   const [stale, setStale] = d2(null);
   const [saveError, setSaveError] = d2(null);
   const book = load.status === "ready" ? load.book : null;
@@ -8205,6 +8223,7 @@ function WorldbookPage() {
     const seq = ++readSeq.current;
     setLoad({ status: "loading" });
     try {
+      await writes.current;
       const loaded = await readWorldbook(name);
       if (seq !== readSeq.current) return;
       setLoad({ status: "ready", book: loaded });
@@ -8248,18 +8267,28 @@ function WorldbookPage() {
     record2?.(error.message);
     notifier?.error(error.message, "GVU");
   };
-  const toggle = async (list, enabled) => {
+  const showDisable = (disableByUid) => setLoad((current2) => current2.status === "ready" ? { ...current2, book: withDisable(current2.book, disableByUid) } : current2);
+  const toggle = (list, enabled) => {
     if (busy || list.length === 0) return;
-    setBusy(true);
-    try {
-      const result = await setEntriesEnabled(selected, list.map(target), enabled);
-      setLoad({ status: "ready", book: result.book });
-      if (result.notice) notifier?.warning(result.notice, "GVU");
-    } catch (error) {
-      fail(error, "开关世界书条目失败");
-    } finally {
-      setBusy(false);
-    }
+    const name = selected;
+    const seq = readSeq.current;
+    const targets = list.map(target);
+    const before = new Map(list.map((entry) => [String(entry.uid), Boolean(entry.disable)]));
+    showDisable(new Map(targets.map((item) => [String(item.uid), !enabled])));
+    pendingWrites.current += 1;
+    writes.current = writes.current.then(async () => {
+      const shown = () => seq === readSeq.current;
+      try {
+        const result = await setEntriesEnabled(name, targets, enabled);
+        if (pendingWrites.current === 1 && shown()) setLoad({ status: "ready", book: result.book });
+        if (result.notice) notifier?.warning(result.notice, "GVU");
+      } catch (error) {
+        if (shown()) showDisable(before);
+        fail(error, "开关世界书条目失败");
+      } finally {
+        pendingWrites.current -= 1;
+      }
+    });
   };
   const edit = (next) => {
     setDraft(next);
@@ -8300,6 +8329,7 @@ function WorldbookPage() {
     setBusy(true);
     setSaveError(null);
     try {
+      await writes.current;
       const result = await saveCategoryEntry(selected, base.entry, categoryText(entries2, draft));
       setLoad({ status: "ready", book: result.book });
       setBase(baseOf(result.book));

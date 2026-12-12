@@ -2,17 +2,21 @@
 // 只读写单本书的文件，不下载整份酒馆设置：页面列出的书来自本页已挂载的名单，开关时每次都要快。
 import { CATEGORY_COMMENT, readCategories } from './categories.js';
 import { writeAndConfirm } from './entry-io.js';
-import { readBook } from './package-io.js';
+import { hasUnsavedEdits, readBook } from './package-io.js';
 
 const staleError = message => Object.assign(new Error(message), { stale: true });
 
 const sameUid = (a, b) => String(a) === String(b);
 const entryByUid = (book, uid) => Object.values(book?.entries ?? {}).find(entry => sameUid(entry.uid, uid)) ?? null;
 
-/** 写入并读回核对，返回读回的整本书。 */
-async function write(name, book, isSaved) {
+/**
+ * 写入并读回核对，返回读回的整本书。
+ * @param {boolean} unsaved 写入前页面中有这本书尚未落盘的修改：只有这时才要等延时保存过去再读回，否则开关每次都要多等 1.5 秒
+ */
+async function write(name, book, isSaved, unsaved) {
   let saved = null;
-  const { notice } = await writeAndConfirm(name, book, isSaved, async worldbook => (saved = await readWorldbook(worldbook)));
+  const readBack = async worldbook => (saved = await readWorldbook(worldbook));
+  const { notice } = await writeAndConfirm(name, book, isSaved, { readBack, waitPendingSave: unsaved });
   return { book: saved, notice };
 }
 
@@ -38,9 +42,10 @@ export async function setEntriesEnabled(name, targets, enabled) {
   });
   const changing = entries.filter(entry => Boolean(entry.disable) === enabled);
   if (changing.length === 0) return { book, notice: null };
+  const unsaved = await hasUnsavedEdits(name, book);
   for (const entry of changing) entry.disable = !enabled;
   const uids = changing.map(entry => entry.uid);
-  return write(name, book, saved => uids.every(uid => Boolean(entryByUid(saved, uid)?.disable) === !enabled));
+  return write(name, book, saved => uids.every(uid => Boolean(entryByUid(saved, uid)?.disable) === !enabled), unsaved);
 }
 
 /** 新的分类条目：复制书中一个条目的原生字段，免用酒馆的条目模板；始终停用，排在最后。 */
@@ -77,6 +82,7 @@ function appendCategoryEntry(book, template, content) {
  */
 export async function saveCategoryEntry(name, baseline, text) {
   const book = await readWorldbook(name);
+  const unsaved = await hasUnsavedEdits(name, book);
   const { entry: current } = readCategories(book);
   let target = current;
   if (!baseline) {
@@ -93,5 +99,5 @@ export async function saveCategoryEntry(name, baseline, text) {
   return write(name, book, saved => {
     const written = readCategories(saved).entry;
     return Boolean(written) && sameUid(written.uid, uid) && written.content === text;
-  });
+  }, unsaved);
 }

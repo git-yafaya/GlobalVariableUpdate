@@ -42,6 +42,7 @@ Object.assign(globalThis, {
 });
 
 const io = await import('../src/worldbook-io.js');
+const { PENDING_SAVE_WAIT_MS } = await import('../src/package-io.js');
 
 beforeEach(reset);
 
@@ -60,6 +61,22 @@ test('批量开关条目：只改各条目的 disable，写后读回并刷新缓
   assert.deepEqual(worldInfo.worldInfoCache.get('书'), env.books.书);
   assert.deepEqual(env.editorReloads, ['书']);
   assert.equal(env.requests.includes('/api/settings/get'), false);
+});
+
+test('页面中没有这本书未落盘的修改时不等延时保存，有时先等它过去再读回', async t => {
+  const waits = [];
+  t.mock.method(globalThis, 'setTimeout', (resolve, ms) => {
+    waits.push(ms);
+    queueMicrotask(resolve);
+  });
+  env.books.书 = { entries: { 0: entry(0, '世界观') } };
+  worldInfo.worldInfoCache.set('书', structuredClone(env.books.书));
+  await io.setEntriesEnabled('书', [{ uid: 0, comment: '世界观' }], false);
+  assert.deepEqual(waits, []);
+  worldInfo.worldInfoCache.set('书', { entries: { 0: entry(0, '世界观（编辑器中未保存）') } });
+  await io.setEntriesEnabled('书', [{ uid: 0, comment: '世界观' }], true);
+  assert.deepEqual(waits, [PENDING_SAVE_WAIT_MS]);
+  assert.equal(env.books.书.entries[0].disable, false);
 });
 
 test('条目已是目标状态时不写入', async () => {

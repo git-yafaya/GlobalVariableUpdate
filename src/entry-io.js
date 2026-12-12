@@ -55,10 +55,12 @@ export async function readSchemaBook(worldbook) {
  * 写入整本书并读回核对。不用 SillyTavern 的 saveWorldInfo，原因见 package-io.js 的 writeBook；
  * 编辑器中尚未落盘的同书修改会在延时后保存并覆盖刚写入的内容，所以先等它过去再读回。
  * @param {(saved: object) => boolean} isSaved 读回的内容是否就是刚写入的修改
- * @param {(worldbook: string) => Promise<object | null>} [readBack] 读回整本书；默认先核对世界书名单，再读文件
+ * @param {object} [options]
+ * @param {(worldbook: string) => Promise<object | null>} [options.readBack] 读回整本书；默认先核对世界书名单，再读文件
+ * @param {boolean} [options.waitPendingSave] 读回前是否等待延时保存；调用方已确认页面没有未落盘的修改时可传 false
  * @returns {Promise<{notice: string | null}>} 页面缓存未能刷新时带提示
  */
-export async function writeAndConfirm(worldbook, book, isSaved, readBack = readExisting) {
+export async function writeAndConfirm(worldbook, book, isSaved, { readBack = readExisting, waitPendingSave = true } = {}) {
   let postError = null;
   try {
     await postJson('/api/worldinfo/edit', { name: worldbook, data: book });
@@ -67,7 +69,7 @@ export async function writeAndConfirm(worldbook, book, isSaved, readBack = readE
     logWarn('写入世界书的请求失败', error);
     postError = error;
   }
-  await sleep(PENDING_SAVE_WAIT_MS);
+  if (waitPendingSave) await sleep(PENDING_SAVE_WAIT_MS);
   let saved;
   try {
     saved = await readBack(worldbook);

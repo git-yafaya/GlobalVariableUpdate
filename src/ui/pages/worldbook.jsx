@@ -31,6 +31,17 @@ const titleOf = entry => (entry.comment?.trim() ? entry.comment : `未命名条�
 const keysOf = entry => (Array.isArray(entry.key) ? entry.key.filter(Boolean).join('、') : '');
 const target = entry => ({ uid: entry.uid, comment: entry.comment ?? '' });
 
+/** 按 uid 改页面上各条目的 disable：开关先行翻转和写入失败时翻回都用它。 */
+const withDisable = (book, disableByUid) => ({
+  ...book,
+  entries: Object.fromEntries(
+    Object.entries(book.entries).map(([key, entry]) => {
+      const uid = String(entry.uid);
+      return [key, disableByUid.has(uid) ? { ...entry, disable: disableByUid.get(uid) } : entry];
+    }),
+  ),
+});
+
 /** 当前生效的世界书；读取失败时列表为空并带原因。 */
 function listBooks() {
   try {
@@ -56,6 +67,9 @@ export function WorldbookPage() {
   const [draft, setDraft] = useState(null);
   const [collapsed, setCollapsed] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
+  // 开关排队写入：每次都读最新的书再写，前一次写完才写下一次，不会互相覆盖；读取和保存分类也等队列写完
+  const writes = useRef(Promise.resolve());
+  const pendingWrites = useRef(0);
   const [stale, setStale] = useState(null);
   const [saveError, setSaveError] = useState(null);
 
@@ -74,6 +88,7 @@ export function WorldbookPage() {
     const seq = ++readSeq.current;
     setLoad({ status: 'loading' });
     try {
+      await writes.current;
       const loaded = await readWorldbook(name);
       if (seq !== readSeq.current) return;
       setLoad({ status: 'ready', book: loaded });
@@ -123,19 +138,32 @@ export function WorldbookPage() {
     notifier?.error(error.message, 'GVU');
   };
 
-  const toggle = async (list, enabled) => {
+  const showDisable = disableByUid => setLoad(current => (current.status === 'ready' ? { ...current, book: withDisable(current.book, disableByUid) } : current));
+
+  /** 开关先在页面上翻转，再排队写入；写入失败时翻回去。 */
+  const toggle = (list, enabled) => {
     if (busy || list.length === 0) return;
-    setBusy(true);
-    try {
-      const result = await setEntriesEnabled(selected, list.map(target), enabled);
-      // 只换条目，分类仍以打开时为准
-      setLoad({ status: 'ready', book: result.book });
-      if (result.notice) notifier?.warning(result.notice, 'GVU');
-    } catch (error) {
-      fail(error, '开关世界书条目失败');
-    } finally {
-      setBusy(false);
-    }
+    const name = selected;
+    const seq = readSeq.current;
+    const targets = list.map(target);
+    const before = new Map(list.map(entry => [String(entry.uid), Boolean(entry.disable)]));
+    showDisable(new Map(targets.map(item => [String(item.uid), !enabled])));
+    pendingWrites.current += 1;
+    writes.current = writes.current.then(async () => {
+      // 期间换了书或重新读取过：页面上已不是这本书的这份内容，不再改动显示
+      const shown = () => seq === readSeq.current;
+      try {
+        const result = await setEntriesEnabled(name, targets, enabled);
+        // 只换条目，分类仍以打开时为准；后面还有排队的开关时先不换，免得把它们已翻转的显示翻回去
+        if (pendingWrites.current === 1 && shown()) setLoad({ status: 'ready', book: result.book });
+        if (result.notice) notifier?.warning(result.notice, 'GVU');
+      } catch (error) {
+        if (shown()) showDisable(before);
+        fail(error, '开关世界书条目失败');
+      } finally {
+        pendingWrites.current -= 1;
+      }
+    });
   };
 
   const edit = next => {
@@ -180,6 +208,7 @@ export function WorldbookPage() {
     setBusy(true);
     setSaveError(null);
     try {
+      await writes.current;
       const result = await saveCategoryEntry(selected, base.entry, categoryText(entries, draft));
       setLoad({ status: 'ready', book: result.book });
       setBase(baseOf(result.book));

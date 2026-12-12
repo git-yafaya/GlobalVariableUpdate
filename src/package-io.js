@@ -290,6 +290,12 @@ export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false)
   st().reloadWorldInfoEditor?.(name);
 }
 
+/** 页面缓存中的这本书与服务器上的不同：酒馆先改缓存、约 1 秒后才落盘，不同就说明可能有尚未保存的修改。 */
+export async function hasUnsavedEdits(name, server) {
+  const { worldInfoCache } = await worldInfoModule();
+  return Boolean(worldInfoCache?.has(name)) && !sameJson(worldInfoCache.get(name), server);
+}
+
 function worldInfoModule() {
   const moduleUrl = new URL('scripts/world-info.js', parentDocument.baseURI).href;
   return new parentWindow.Function('url', 'return import(url)')(moduleUrl);

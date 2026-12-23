@@ -1,10 +1,12 @@
-// 配乐合成：读时间表的和弦、段落和画面动作，用代码合成多种乐器与界面音效，输出 public/promo.wav 与 public/tutorial.wav。
+// 配乐合成：读时间表的和弦、段落和画面动作，用代码合成多种乐器与界面音效，输出 public/promo.wav、public/tutorial.wav 和 public/features.wav。
 // 120 BPM，一拍 0.5 秒 = 15 帧；所有音符和音效都从拍算起，镜头切换和点击都落在拍点上。
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { BEAT, BPM, FPS, PROMO, TUTORIAL, frameOf } from '../src/timeline.js';
-import capture from '../src/capture.json' with { type: 'json' };
+import tutorialCapture from '../src/capture/tutorial.json' with { type: 'json' };
+import featuresCapture from '../src/capture/features.json' with { type: 'json' };
 import { playCount } from '../src/lib/screen.js';
+import { FEATURES } from '../src/timeline-features.js';
 
 const SR = 44100;
 const SPB = 60 / BPM;
@@ -344,6 +346,14 @@ const CHORDS = {
   F6: { root: 41, tones: [53, 57, 60, 62] },
   Dm: { root: 38, tones: [50, 53, 57, 60] },
   Bb9: { root: 34, tones: [58, 62, 65, 69, 72] },
+  // 全功能讲解用的 G 大调
+  Am9: { root: 45, tones: [57, 60, 64, 67, 71] },
+  D9: { root: 38, tones: [54, 60, 64, 66] },
+  Gmaj7: { root: 43, tones: [55, 59, 62, 66] },
+  Em9: { root: 40, tones: [55, 59, 62, 66] },
+  Cmaj7: { root: 36, tones: [55, 59, 60, 64] },
+  Bm7: { root: 47, tones: [54, 57, 59, 62] },
+  Gmaj9: { root: 31, tones: [59, 62, 66, 69, 74] },
 };
 // 教程的主旋律：四小节一轮，降 B 五声音阶；“短短长、短长”取自 Glo-bal-Var-Up-date 的音节，[拍, 音高]
 const HOOK = [
@@ -351,6 +361,13 @@ const HOOK = [
   [4, 79], [4.5, 77], [5, 74], [6.5, 72], [7, 70],
   [8, 74], [8.5, 77], [9, 79], [10.5, 82], [11, 84],
   [12, 82], [12.5, 79], [13, 77], [14.5, 74], [15, 72],
+];
+// 全功能讲解的主旋律：四小节一轮，G 大调；三个音一组对应 G-V-U，每组从后半拍切进来，[拍, 音高]
+const FEATURES_HOOK = [
+  [0.5, 79], [1, 83], [1.5, 86], [3, 83],
+  [4.5, 78], [5, 81], [5.5, 84], [7, 81],
+  [8.5, 79], [9, 83], [9.5, 86], [10.5, 88], [11.5, 86],
+  [12.5, 83], [13, 81], [13.5, 79], [15, 76],
 ];
 const PENTA = [72, 74, 76, 79, 81, 84, 86, 88];
 
@@ -363,7 +380,7 @@ const chordOf = (chords, beat) => CHORDS[chords[Math.min(chords.length - 1, Math
 const inWindows = (windows, beat) => windows.some(([from, to]) => beat >= from && beat < to);
 
 /** 按段落风格铺鼓、贝斯、和声和主旋律；每拍判断一次。 */
-function arrangeBed(mix, video, styles) {
+function arrangeBed(mix, video, styles, hook = HOOK) {
   const { chords, sections, streams } = video.music;
   for (let beat = 0; beat < video.beats; beat++) {
     const style = styles[styleOf(sections, beat)];
@@ -379,7 +396,7 @@ function arrangeBed(mix, video, styles) {
     if (style.bass) style.bass(mix, beat, inBar, chord);
     if (inBar === 0 && style.pad) mix.play('pad', beat, [chord.tones, sec(4)], { bus: 'duck', gain: style.pad, send: 0.35 });
     if (style.ep) for (const [off, len] of style.ep(inBar)) chord.tones.forEach((m, i) => mix.play('ep', beat + off + i * 0.012, [m, sec(len)], { bus: 'keys', gain: 0.16, pan: (i - 1.5) * 0.2, send: 0.25 }));
-    if (style.hook) for (const [b, m] of HOOK) if (Math.floor(b) === beat % 16) mix.play(style.hook, beat + (b - Math.floor(b)), [m], { bus: 'keys', gain: style.hookGain, send: 0.35 });
+    if (style.hook) for (const [b, m] of hook) if (Math.floor(b) === beat % 16) mix.play(style.hook, beat + (b - Math.floor(b)), [m], { bus: 'keys', gain: style.hookGain, send: 0.35 });
     if (style.strum) chord.tones.forEach((m, i) => mix.play('pluck', beat + 0.5 + i * 0.02, [m + 12], { bus: 'keys', gain: style.strum, pan: (i - 1.5) * 0.25, send: 0.2 }));
     if (style.sparkle) for (const off of [0, 0.25, 0.5, 0.75]) mix.play('bell', beat + off, [chord.tones[(beat * 4 + off * 4) % chord.tones.length] + 24], { bus: 'keys', gain: 0.07, pan: off < 0.5 ? -0.5 : 0.5, send: 0.3 });
     // 回复逐字出现时的琶音，停了就收
@@ -396,6 +413,11 @@ const bassRoot = gain => (mix, beat, inBar, chord) => {
 };
 const bassEighths = gain => (mix, beat, inBar, chord) => {
   for (const off of [0, 0.5]) mix.play('bass', beat + off, [chord.root + (off ? 12 : 0), sec(0.42)], { bus: 'duck', gain });
+};
+/** 切分的跳跃贝斯：根音、八度和经过音，每小节一轮。 */
+const bassFunk = gain => (mix, beat, inBar, chord) => {
+  const steps = [[[0, 0, 0.4], [0.75, 12, 0.2]], [[0.5, 0, 0.35]], [[0, 7, 0.4], [0.75, 12, 0.2]], [[0.5, 10, 0.2], [0.75, 11, 0.2]]][inBar];
+  for (const [off, up, len] of steps) mix.play('bass', beat + off, [chord.root + up, sec(len)], { bus: 'duck', gain });
 };
 const fourOnFloor = () => [0];
 const halfTime = inBar => (inBar === 0 || inBar === 2 ? [0] : []);
@@ -418,6 +440,23 @@ const TUTORIAL_STYLES = {
   walk2: { kick: halfTime, softKick: true, kickGain: 0.75, clap: 'rim', clapGain: 0.34, shaker: true, strum: 0.11, bass: bassRoot(0.44), pad: 0.12, hook: 'marimba', hookGain: 0.17 },
   breeze: { kick: inBar => (inBar === 0 ? [0] : []), softKick: true, kickGain: 0.6, shaker: true, strum: 0.1, bass: bassRoot(0.38), pad: 0.18, hook: 'kalimba', hookGain: 0.2 },
   finale: { kick: fourOnFloor, softKick: true, clap: 'clap', clapGain: 0.36, shaker: true, strum: 0.13, bass: bassEighths(0.42), pad: 0.24, hook: 'bell', hookGain: 0.2 },
+  end: {},
+};
+
+// 全功能讲解：city pop——电钢切分和弦、跳跃贝斯、拍手；每章换主奏乐器，章节卡处抽掉鼓
+const epStabs = inBar => [[[0, 0.7]], [[0.5, 0.35]], [[0.5, 0.7]], [[0.75, 0.3]]][inBar];
+const popKick = inBar => [[0], [], [0, 0.75], []][inBar];
+const pop = { kick: popKick, kickGain: 0.8, clap: 'clap', clapGain: 0.3, hats: busyHats, hatGain: 0.8, bass: bassFunk(0.42), ep: epStabs, pad: 0.1 };
+const FEATURES_STYLES = {
+  intro: { ep: epHalf, pad: 0.2, hats: offbeatHats, hatGain: 0.7 },
+  // 章节卡：只留和弦长音，下一小节鼓再进
+  card: { ep: inBar => (inBar === 0 ? [[0, 3.6]] : []), pad: 0.24 },
+  groove: { ...pop },
+  vibes: { ...pop, hook: 'bell', hookGain: 0.13 },
+  kalimba: { ...pop, clap: 'rim', hook: 'kalimba', hookGain: 0.18 },
+  pluck: { ...pop, hats: [[0.5, true], [0.25, false], [0.75, false]], hatGain: 0.6, hook: 'pluck', hookGain: 0.16 },
+  easy: { kick: halfTime, softKick: true, kickGain: 0.7, clap: 'rim', clapGain: 0.28, shaker: true, bass: bassRoot(0.38), ep: epStabs, pad: 0.14 },
+  finale: { ...pop, kick: fourOnFloor, clapGain: 0.36, pad: 0.2, hook: 'bell', hookGain: 0.17, sparkle: true },
   end: {},
 };
 
@@ -490,7 +529,7 @@ function tutorialMusic() {
   // 打字：每个字一声
   for (const [from, to, id, kind] of plays) {
     if (kind !== 'typing') continue;
-    const count = playCount(capture.frames, id);
+    const count = playCount(tutorialCapture.frames, id);
     for (let k = 0; k < count; k++) mix.play('tick', from + ((to - from) * k) / count, [], { bus: 'fx', gain: 0.4, pan: (random() - 0.5) * 0.4 });
   }
   mix.play('pop', at.paste, [], { bus: 'fx', gain: 0.4 });
@@ -511,8 +550,49 @@ function tutorialMusic() {
   return master(mix, { drums: 0.75, duck: 0.7, keys: 0.66, fx: 1, verb: 0.9 });
 }
 
+function featuresMusic() {
+  const { at, taps, plays, shows, beats } = FEATURES;
+  const mix = createMix(beats);
+  arrangeBed(mix, FEATURES, FEATURES_STYLES, FEATURES_HOOK);
+  chime(mix, at.titleIn, [67, 71, 74, 78], 0.22);
+  // 章节卡：风声带出，G-V-U 三个音
+  for (const b of at.cards) {
+    mix.play('whoosh', b - 0.5, [sec(0.8), true], { bus: 'fx', gain: 0.22 });
+    chime(mix, b + 0.5, [79, 83, 86], 0.2, 0.25);
+  }
+  for (const [beat, id] of taps) {
+    mix.play('click', beat, [], { bus: 'fx', gain: 0.5 });
+    if (/^(panelOpen|importPick)/.test(id)) mix.play('whoosh', beat, [sec(0.35), true], { bus: 'fx', gain: 0.16 });
+    if (/^panelClose/.test(id)) mix.play('whoosh', beat, [sec(0.3), false], { bus: 'fx', gain: 0.12 });
+    if (/^swipe/.test(id)) mix.play('whoosh', beat, [sec(0.4), id === 'swipeTo2'], { bus: 'fx', gain: 0.22 });
+    if (/^(menuOpen|move\d|addOpen|moreOpen|modelOpen|newCategory)/.test(id)) mix.play('pop', beat, [], { bus: 'fx', gain: 0.22 });
+    if (/^(save|categorySave|schemaSave|replayOk|clearOk|packExport|update|report)$/.test(id)) chime(mix, beat + 0.5, [74, 79, 83], 0.22, 0.1);
+  }
+  // 换主题：每换一套，音阶往上走一级
+  taps.filter(([, id]) => id.startsWith('theme.')).forEach(([beat], i) => mix.play('kalimba', beat, [[79, 81, 83, 86, 88, 91][i]], { bus: 'fx', gain: 0.3, send: 0.35 }));
+  // 打字：每个字一声
+  for (const [from, to, id, kind] of plays) {
+    if (kind !== 'typing') continue;
+    const count = playCount(featuresCapture.frames, id);
+    for (let k = 0; k < count; k++) mix.play('tick', from + ((to - from) * k) / count, [], { bus: 'fx', gain: 0.4, pan: (random() - 0.5) * 0.4 });
+  }
+  for (const [beat, id] of shows) {
+    if (/^(status|parsedAgain)/.test(id)) chime(mix, beat, [71, 74, 79, 83], 0.22, 0.1);
+    if (id === 'parsing') mix.play('pop', beat, [], { bus: 'fx', gain: 0.22 });
+  }
+  at.phones.forEach((b, i) => mix.play('marimba', b, [[74, 79, 83][i]], { bus: 'fx', gain: 0.32, pan: (i - 1) * 0.5, send: 0.3 }));
+  at.checklist.forEach((b, i) => mix.play('bell', b, [[74, 76, 79, 81, 83, 86, 88, 91, 95][i]], { bus: 'fx', gain: 0.26, send: 0.35 }));
+  chime(mix, at.finale, [67, 71, 74, 79, 83], 0.22, 0.08);
+  finalChord(mix, beats - 4, CHORDS.Gmaj9);
+  return master(mix, { drums: 0.75, duck: 0.72, keys: 0.66, fx: 1, verb: 0.9 });
+}
+
 mkdirSync(new URL('../public/', import.meta.url), { recursive: true });
-for (const [name, make] of [['promo', promoMusic], ['tutorial', tutorialMusic]]) {
+// 可以只生成一支：npm run music -- features
+const MUSIC = { promo: promoMusic, tutorial: tutorialMusic, features: featuresMusic };
+const only = process.argv[2];
+assert.ok(!only || MUSIC[only], `没有名为 ${only} 的配乐`);
+for (const [name, make] of Object.entries(MUSIC).filter(([name]) => !only || name === only)) {
   const started = Date.now();
   const audio = make();
   writeWav(new URL(`../public/${name}.wav`, import.meta.url), audio);

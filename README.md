@@ -113,13 +113,13 @@ await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
 
 改完代码后先构建，再关闭并重新启用该脚本，即可加载新版本。安装地址读取的是仓库中的 `dist/gvu.js`，修改源码后须重新构建并一并提交。
 
-[`video/`](video/) 是宣传片和新手教程视频的 Remotion 工程，在该目录下运行：
+[`video/`](video/) 是宣传片、新手教程和全功能讲解视频的 Remotion 工程，在该目录下运行：
 
 ```bash
 npm install
-npm run capture -- <SillyTavern 目录>  # 在临时酒馆里走一遍教程流程并截屏，不动原有数据
+npm run capture -- <SillyTavern 目录>  # 在临时酒馆里按两支教学视频的流程操作并截屏，不动原有数据
 npm run music            # 生成配乐
-npm run render:tutorial  # 渲染新手教程到 video/out/，宣传片用 render:promo
+npm run render:tutorial  # 渲染新手教程到 video/out/，全功能讲解用 render:features，宣传片用 render:promo
 ```
 
 ## 致谢

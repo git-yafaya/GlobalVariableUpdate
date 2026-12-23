@@ -1,4 +1,4 @@
-// 两支视频的时间表：镜头切换、关键动作、机位和配乐段落都按拍写在这里，画面和配乐都从这里取帧号。
+// 宣传片和新手教程的时间表（全功能讲解的在 timeline-features.js）：镜头切换、关键动作、机位和配乐段落都按拍写在这里，画面和配乐都从这里取帧号。
 // 120 BPM、30 fps 下一拍 15 帧；镜头切换和点击等动作都落在整拍上（test/timeline.test.js 断言）。
 export const FPS = 30;
 export const BPM = 120;
@@ -10,7 +10,7 @@ export const H = 1080;
 export const frameOf = beats => Math.round(beats * BEAT);
 
 /** 按顺序排镜头：给出每个镜头的拍数，算出起止拍。 */
-function lay(shots) {
+export function lay(shots) {
   let start = 0;
   return shots.map(shot => {
     const laid = { ...shot, from: start, to: start + shot.beats };
@@ -18,7 +18,7 @@ function lay(shots) {
     return laid;
   });
 }
-const startOf = shots => Object.fromEntries(shots.map(shot => [shot.id, shot.from]));
+export const startOf = shots => Object.fromEntries(shots.map(shot => [shot.id, shot.from]));
 
 // ───────────────────────── 宣传片 ─────────────────────────
 

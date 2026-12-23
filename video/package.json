@@ -8,6 +8,7 @@
     "music": "node scripts/music.js",
     "render:promo": "remotion render src/index.js Promo out/GVU-宣传.mp4",
     "render:tutorial": "remotion render src/index.js Tutorial out/GVU-新手教程.mp4",
+    "render:features": "remotion render src/index.js Features out/GVU-全功能讲解.mp4",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {

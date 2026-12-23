@@ -115,13 +115,13 @@ await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
 
 After changing the code, build again, then disable and re-enable the script to load the new version. The install addresses read `dist/gvu.js` from the repository, so rebuild and commit it together with source changes.
 
-[`video/`](video/) is the Remotion project for the promo video and the beginner tutorial video (both in Chinese). Run in that folder:
+[`video/`](video/) is the Remotion project for the promo, the beginner tutorial and the full feature tour (all in Chinese). Run in that folder:
 
 ```bash
 npm install
-npm run capture -- <SillyTavern folder>  # walk through the tutorial in a temporary SillyTavern and take the screenshots; your data is untouched
+npm run capture -- <SillyTavern folder>  # walk through both how-to videos in a temporary SillyTavern and take the screenshots; your data is untouched
 npm run music            # generate the soundtrack
-npm run render:tutorial  # render the tutorial to video/out/; use render:promo for the promo
+npm run render:tutorial  # render the tutorial to video/out/; use render:features for the feature tour, render:promo for the promo
 ```
 
 ## Acknowledgements

@@ -10,6 +10,8 @@ const HELPER = 'JS-Slash-Runner';
 const START_TIMEOUT_MS = 60_000;
 
 export async function startTavern(tavernDir, port) {
+  // 端口被别的酒馆占着时，后面的就绪检查会连到它身上，所以先查
+  if (await fetch(`http://127.0.0.1:${port}`).then(() => true, () => false)) throw new Error(`端口 ${port} 已被占用`);
   const root = await mkdtemp(join(tmpdir(), 'gvu-capture-'));
   const data = join(root, 'data');
   const extensions = join(data, 'default-user', 'extensions');

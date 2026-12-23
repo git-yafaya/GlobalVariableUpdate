@@ -32,7 +32,7 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/index.js`：打包入口。
 - `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和五套主题；`pages/` 下是变量、GVU 包、世界书、模型解析、结构、调试、设置七页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。
 - `test/`：`node --test`，覆盖 core、package、package-io、categories、worldbook-io、runtime、tidy、数据页草稿和主题对比度。
-- `video/`：宣传片（放在 README 开头）与新手教程视频的 Remotion 工程，有自己的 `package.json` 和测试。宣传片的界面按 `src/ui/` 的真实样式重画；教程的界面是真实截屏：`capture/` 用临时数据目录启动一个酒馆，装上酒馆助手和本仓库的 `dist/gvu.js`，按教程操作一遍并截屏，位置记在 `src/capture.json`，面板界面改动后重跑 `npm run capture` 再渲染。镜头和动作的拍号集中在 `src/timeline.js`，配乐由 `scripts/music.js` 合成；截图、渲染结果和配乐不提交。
+- `video/`：宣传片（放在 README 开头）、新手教程和全功能讲解三支视频的 Remotion 工程，有自己的 `package.json` 和测试。宣传片的界面按 `src/ui/` 的真实样式重画；后两支的界面是真实截屏：`capture/` 用临时数据目录启动一个酒馆，装上酒馆助手和本仓库已提交的 `dist/gvu.js`，按流程（`tutorial.js`、`features.js`）操作一遍并截屏，位置记在 `src/capture/`，面板界面改动并提交后重跑 `npm run capture` 再渲染（可只截一支，如 `npm run capture -- <SillyTavern 目录> features`）。镜头和动作的拍号集中在 `src/timeline.js` 和 `src/timeline-features.js`，配乐由 `scripts/music.js` 合成；截图、渲染结果和配乐不提交。
 - `build.mjs`：用 esbuild 从 `src/index.js` 按 import 打包（含 Preact 和 `fast-json-patch`），生成 `dist/gvu.js`，同时生成供玩家导入的两份酒馆助手脚本 `dist/GlobalVarUpdate-latest.json`（默认安装，地址为 `@latest`）和 `dist/GlobalVarUpdate-v<次版本>.json`（地址为次版本范围，如 `@0.1`），均不提交，由用户自行发布。`dist/` 下只提交 `gvu.js`：安装地址经 jsDelivr 读取最新标签中的它，改了 `src/` 须重新构建并一并提交。
 
 ## 常用命令

@@ -50,15 +50,10 @@ test('PROMO：Clawd 的每次移动落地在整拍上', () => {
   });
 });
 
-test('TUTORIAL：点击在整拍上、按时间排好，相邻两次至少隔一拍', () => {
-  const events = TUTORIAL.cursor;
-  events.forEach((event, i) => {
-    assert.ok(isBeat(event.at), `${event.click ?? event.drag} @ ${event.at}`);
-    if (event.drag) assert.ok(isBeat(event.until) && event.until > event.at);
-    if (i > 0) {
-      const prev = events[i - 1];
-      assert.ok(event.at - (prev.until ?? prev.at) >= 1, `${event.click ?? event.drag} 离上一次太近`);
-    }
+test('TUTORIAL：点击、播放和高亮都在整拍上，相邻两次点击至少隔一拍', () => {
+  TUTORIAL.taps.forEach(([beat, id], i) => {
+    assert.ok(isBeat(beat), id);
+    if (i > 0) assert.ok(beat - TUTORIAL.taps[i - 1][0] >= 1, `${id} 离上一次太近`);
   });
-  for (const [from, to, target] of TUTORIAL.rings) assert.ok(isBeat(from) && isBeat(to) && from < to, target);
+  for (const [from, to, id] of [...TUTORIAL.plays, ...TUTORIAL.rings]) assert.ok(isBeat(from) && isBeat(to) && from < to, id);
 });

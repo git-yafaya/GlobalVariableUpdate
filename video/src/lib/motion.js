@@ -12,11 +12,6 @@ export const easeOutBack = t => 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
 export const progress = (f, from, dur) => clamp01((f - from) / dur);
 /** 帧 f 相对某拍开始、持续 dur 帧的进度。 */
 export const sinceBeat = (f, beats, dur) => progress(f, frameOf(beats), dur);
-/** 帧 f 是否已到某拍。 */
-export const reached = (f, beats) => f >= frameOf(beats);
-/** 帧 f 是否在 [from, to) 两拍之间。 */
-export const within = (f, from, to) => f >= frameOf(from) && f < frameOf(to);
-
 /** 出现与消失：在 [from, to) 两拍间显示，进出各淡 dur 帧，返回 0–1。 */
 export function presence(f, from, to, dur = 6) {
   const start = frameOf(from);

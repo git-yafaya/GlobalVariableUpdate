@@ -19,7 +19,6 @@ test('补丁不改原数据，数组 add 追加到末尾', () => {
   assert.deepEqual(sim.TRIP_INIT, before);
   assert.deepEqual(after.背包, ['干粮', '水壶', '旧地图']);
   assert.equal(after.行程.地点, '灰石镇');
-  assert.equal(sim.FLOOR2_EDITED.金币, sim.EDITED_GOLD);
   assert.throws(() => sim.applyPatch({}, [{ op: 'move', path: '/a' }]));
 });
 

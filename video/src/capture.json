@@ -1,0 +1,472 @@
+{
+ "frames": [
+  "home",
+  "extOpen-hover",
+  "extOpen",
+  "thOpen-hover",
+  "thOpen",
+  "scriptTab-hover",
+  "scriptTab",
+  "addScript-hover",
+  "addScript",
+  "targetOk-hover",
+  "targetOk",
+  "nameFocus-hover",
+  "nameFocus",
+  "nameType-0",
+  "nameType-1",
+  "nameType-2",
+  "codeFocus-hover",
+  "codeFocus",
+  "paste",
+  "editorOk-hover",
+  "editorOk",
+  "enable-hover",
+  "enable",
+  "extClose-hover",
+  "extClose",
+  "wandOpen-hover",
+  "wandOpen",
+  "wandClose-hover",
+  "wandClose",
+  "panelOpen-hover",
+  "panelOpen",
+  "toPackage-hover",
+  "toPackage",
+  "dragOver",
+  "review",
+  "importClick-hover",
+  "importClick",
+  "installed-hover",
+  "installed",
+  "panelClose-hover",
+  "panelClose",
+  "wiOpen-hover",
+  "wiOpen",
+  "wiDropdown-hover",
+  "wiDropdown",
+  "wiPick-hover",
+  "wiPick",
+  "wiClose-hover",
+  "wiClose",
+  "inputFocus-hover",
+  "inputFocus",
+  "inputType-0",
+  "inputType-1",
+  "inputType-2",
+  "inputType-3",
+  "inputType-4",
+  "inputType-5",
+  "inputType-6",
+  "inputType-7",
+  "inputType-8",
+  "send-hover",
+  "send",
+  "reply-0",
+  "reply-1",
+  "reply-2",
+  "reply-3",
+  "reply-4",
+  "reply-5",
+  "reply-6",
+  "reply-7",
+  "reply-8",
+  "reply-9",
+  "reply-10",
+  "reply-11",
+  "reply-12",
+  "reply-13",
+  "reply-14",
+  "reply-15",
+  "reply-16",
+  "reply-17",
+  "reply-18",
+  "reply-19",
+  "reply-20",
+  "reply-21",
+  "reply-22",
+  "status",
+  "rawOpen-hover",
+  "rawOpen",
+  "rawClose-hover",
+  "rawClose",
+  "swipeTo2-hover",
+  "swipeTo2",
+  "reply2-0",
+  "reply2-1",
+  "reply2-2",
+  "reply2-3",
+  "reply2-4",
+  "reply2-5",
+  "reply2-6",
+  "reply2-7",
+  "reply2-8",
+  "reply2-9",
+  "reply2-10",
+  "reply2-11",
+  "reply2-12",
+  "reply2-13",
+  "reply2-14",
+  "reply2-15",
+  "reply2-16",
+  "reply2-17",
+  "reply2-18",
+  "reply2-19",
+  "status2",
+  "swipeTo1-hover",
+  "swipeTo1",
+  "panelOpen2-hover",
+  "panelOpen2",
+  "toTrip-hover",
+  "toTrip",
+  "editMode-hover",
+  "editMode",
+  "goldFocus-hover",
+  "goldFocus",
+  "goldSelect",
+  "goldType-0",
+  "goldType-1",
+  "goldType-2",
+  "diff-hover",
+  "diff",
+  "save-hover",
+  "save",
+  "panelClose2-hover",
+  "panelClose2",
+  "statusEdited"
+ ],
+ "taps": {
+  "extOpen": {
+   "x": 959,
+   "y": 0.9,
+   "w": 37.5,
+   "h": 33.2
+  },
+  "thOpen": {
+   "x": 406,
+   "y": 257.6,
+   "w": 391.5,
+   "h": 29.9
+  },
+  "scriptTab": {
+   "x": 518.7,
+   "y": 325.4,
+   "w": 30,
+   "h": 22.5
+  },
+  "addScript": {
+   "x": 449.9,
+   "y": 383.9,
+   "w": 35.4,
+   "h": 17
+  },
+  "targetOk": {
+   "x": 748,
+   "y": 516.5,
+   "w": 42,
+   "h": 29
+  },
+  "nameFocus": {
+   "x": 573.5,
+   "y": 168.5,
+   "w": 453,
+   "h": 28
+  },
+  "codeFocus": {
+   "x": 573.5,
+   "y": 246.9,
+   "w": 453,
+   "h": 68
+  },
+  "editorOk": {
+   "x": 748,
+   "y": 758.7,
+   "w": 42,
+   "h": 29
+  },
+  "enable": {
+   "x": 634.4,
+   "y": 537.5,
+   "w": 16.9,
+   "h": 15.6
+  },
+  "extClose": {
+   "x": 959,
+   "y": 0.9,
+   "w": 37.5,
+   "h": 33.2
+  },
+  "wandOpen": {
+   "x": 437.5,
+   "y": 858.5,
+   "w": 34.5,
+   "h": 34.5
+  },
+  "wandClose": {
+   "x": 437.5,
+   "y": 858.5,
+   "w": 34.5,
+   "h": 34.5
+  },
+  "panelOpen": {
+   "x": 761.6,
+   "y": 825.5,
+   "w": 76.8,
+   "h": 29
+  },
+  "toPackage": {
+   "x": 853.3,
+   "y": 294,
+   "w": 105.3,
+   "h": 30
+  },
+  "importClick": {
+   "x": 1210,
+   "y": 766.5,
+   "w": 75,
+   "h": 30
+  },
+  "installed": {
+   "x": 1231,
+   "y": 766.5,
+   "w": 54,
+   "h": 30
+  },
+  "panelClose": {
+   "x": 1257,
+   "y": 102.5,
+   "w": 30,
+   "h": 30
+  },
+  "wiOpen": {
+   "x": 692.3,
+   "y": 0.9,
+   "w": 37.5,
+   "h": 33.2
+  },
+  "wiDropdown": {
+   "x": 411,
+   "y": 91,
+   "w": 386.5,
+   "h": 32
+  },
+  "wiPick": {
+   "x": 412,
+   "y": 156,
+   "w": 384.5,
+   "h": 33
+  },
+  "wiClose": {
+   "x": 692.3,
+   "y": 0.9,
+   "w": 37.5,
+   "h": 33.2
+  },
+  "inputFocus": {
+   "x": 477,
+   "y": 857.5,
+   "w": 680.5,
+   "h": 36.5
+  },
+  "send": {
+   "x": 1162.5,
+   "y": 858.5,
+   "w": 34.5,
+   "h": 34.5
+  },
+  "rawOpen": {
+   "x": 1168,
+   "y": 202,
+   "w": 21,
+   "h": 17.6
+  },
+  "rawClose": {
+   "x": 1158,
+   "y": 201,
+   "w": 32,
+   "h": 32
+  },
+  "swipeTo2": {
+   "x": 1167.5,
+   "y": 316,
+   "w": 25,
+   "h": 25
+  },
+  "swipeTo1": {
+   "x": 420,
+   "y": 316,
+   "w": 25,
+   "h": 25
+  },
+  "panelOpen2": {
+   "x": 761.6,
+   "y": 825.5,
+   "w": 76.8,
+   "h": 29
+  },
+  "toTrip": {
+   "x": 345,
+   "y": 186.1,
+   "w": 20.7,
+   "h": 19.7
+  },
+  "editMode": {
+   "x": 1098,
+   "y": 104.5,
+   "w": 52,
+   "h": 26
+  },
+  "goldFocus": {
+   "x": 836.4,
+   "y": 314,
+   "w": 88,
+   "h": 30
+  },
+  "diff": {
+   "x": 1079,
+   "y": 766.5,
+   "w": 82,
+   "h": 30
+  },
+  "save": {
+   "x": 1231,
+   "y": 769,
+   "w": 54,
+   "h": 30
+  },
+  "panelClose2": {
+   "x": 1257,
+   "y": 102.5,
+   "w": 30,
+   "h": 30
+  }
+ },
+ "marks": {
+  "target.global": {
+   "x": 775.5,
+   "y": 396,
+   "w": 75,
+   "h": 21
+  },
+  "script": {
+   "x": 422,
+   "y": 525.4,
+   "w": 359.5,
+   "h": 39.6
+  },
+  "button": {
+   "x": 761.6,
+   "y": 825.5,
+   "w": 76.8,
+   "h": 29
+  },
+  "wand": {
+   "x": 475.5,
+   "y": 826.5,
+   "w": 71.3,
+   "h": 24
+  },
+  "drop": {
+   "x": 513,
+   "y": 145,
+   "w": 786,
+   "h": 664
+  },
+  "locs": {
+   "x": 537,
+   "y": 243.6,
+   "w": 738,
+   "h": 63.1
+  },
+  "items": {
+   "x": 537,
+   "y": 349.7,
+   "w": 738,
+   "h": 177.1
+  },
+  "hint": {
+   "x": 537,
+   "y": 419.6,
+   "w": 738,
+   "h": 43
+  },
+  "mounted": {
+   "x": 411,
+   "y": 91,
+   "w": 386.5,
+   "h": 34
+  },
+  "status.place": {
+   "x": 658.625,
+   "y": 291,
+   "w": 125.09375,
+   "h": 55.5
+  },
+  "status.gold": {
+   "x": 783.71875,
+   "y": 291,
+   "w": 100.078125,
+   "h": 55.5
+  },
+  "status.bag": {
+   "x": 883.796875,
+   "y": 291,
+   "w": 275.203125,
+   "h": 55.5
+  },
+  "status": {
+   "x": 470,
+   "y": 290,
+   "w": 690,
+   "h": 57.5
+  },
+  "raw": {
+   "x": 476,
+   "y": 305,
+   "w": 389.828125,
+   "h": 172
+  },
+  "status2.place": {
+   "x": 658.625,
+   "y": 291,
+   "w": 125.09375,
+   "h": 55.5
+  },
+  "status2.gold": {
+   "x": 783.71875,
+   "y": 291,
+   "w": 100.078125,
+   "h": 55.5
+  },
+  "status2.bag": {
+   "x": 883.796875,
+   "y": 291,
+   "w": 275.203125,
+   "h": 55.5
+  },
+  "status2": {
+   "x": 470,
+   "y": 290,
+   "w": 690,
+   "h": 57.5
+  },
+  "floor": {
+   "x": 616.6,
+   "y": 107.5,
+   "w": 49.6,
+   "h": 20
+  },
+  "tree": {
+   "x": 537,
+   "y": 167,
+   "w": 738,
+   "h": 216
+  },
+  "toast": {
+   "x": 590,
+   "y": 750,
+   "w": 420,
+   "h": 46
+  }
+ }
+}

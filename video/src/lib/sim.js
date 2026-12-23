@@ -42,10 +42,9 @@ export const REPLY4_PATCH = [
 ];
 export const EDITED_GOLD = 200;
 
-/** 各楼结算后的 trip：第 2 楼（两个候选）、面板修改后的第 2 楼、宣传片里的第 4 楼。 */
+/** 各楼结算后的 trip：第 2 楼（两个候选）、宣传片里的第 4 楼。 */
 export const FLOOR2 = applyPatch(TRIP_INIT, REPLY1_PATCH);
 export const FLOOR2_SWIPE2 = applyPatch(TRIP_INIT, REPLY2_PATCH);
-export const FLOOR2_EDITED = applyPatch(FLOOR2, [{ op: 'replace', path: '/金币', value: EDITED_GOLD }]);
 export const FLOOR4 = applyPatch(FLOOR2, REPLY4_PATCH);
 
 /** 角色卡自己的 MVU 数据（宣传片里与 trip 并列展示）。 */

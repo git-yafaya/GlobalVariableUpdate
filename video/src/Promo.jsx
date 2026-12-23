@@ -114,7 +114,7 @@ function Chat({ f }) {
   return (
     <div style={{ position: 'absolute', left: x, top: y, transformOrigin: '0 0', transform: `scale(${scale})` }}>
       <BrowserWindow>
-        <TavernApp messages={messages} chatAlign="bottom" scriptButtons={[{ label: 'GVU 面板', p: 1 }]} />
+        <TavernApp messages={messages} scriptButtons={[{ label: 'GVU 面板', p: 1 }]} />
       </BrowserWindow>
     </div>
   );

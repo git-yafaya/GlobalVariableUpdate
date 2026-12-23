@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { BEAT, BPM, FPS, PROMO, TUTORIAL, frameOf } from '../src/timeline.js';
-import { USER1 } from '../src/lib/sim.js';
+import capture from '../src/capture.json' with { type: 'json' };
+import { playCount } from '../src/lib/screen.js';
 
 const SR = 44100;
 const SPB = 60 / BPM;
@@ -336,13 +337,20 @@ const CHORDS = {
   Em: { root: 40, tones: [52, 55, 59, 62] },
   Am: { root: 45, tones: [57, 60, 64, 67] },
   C: { root: 36, tones: [60, 64, 67, 71, 74] },
+  // 教程用的降 B 大调
+  Bb: { root: 46, tones: [58, 62, 65, 69] },
+  Gm: { root: 43, tones: [55, 58, 62, 65] },
+  Eb: { root: 39, tones: [51, 55, 58, 62] },
+  F6: { root: 41, tones: [53, 57, 60, 62] },
+  Dm: { root: 38, tones: [50, 53, 57, 60] },
+  Bb9: { root: 34, tones: [58, 62, 65, 69, 72] },
 };
-// 主旋律：四小节一轮（F G Em Am），[拍, 音高, 拍长]
+// 教程的主旋律：四小节一轮，降 B 五声音阶；“短短长、短长”取自 Glo-bal-Var-Up-date 的音节，[拍, 音高]
 const HOOK = [
-  [0, 76, 0.5], [0.5, 77, 0.5], [1, 81, 1], [2, 79, 0.5], [2.5, 76, 0.5], [3, 72, 1],
-  [4, 74, 0.5], [4.5, 76, 0.5], [5, 79, 1], [6, 83, 1], [7, 81, 0.5], [7.5, 79, 0.5],
-  [8, 76, 1], [9, 79, 0.5], [9.5, 83, 1.5], [11, 81, 0.5], [11.5, 79, 0.5],
-  [12, 81, 1.5], [13.5, 79, 0.5], [14, 76, 1], [15, 72, 1],
+  [0, 74], [0.5, 77], [1, 79], [2.5, 77], [3, 82],
+  [4, 79], [4.5, 77], [5, 74], [6.5, 72], [7, 70],
+  [8, 74], [8.5, 77], [9, 79], [10.5, 82], [11, 84],
+  [12, 82], [12.5, 79], [13, 77], [14.5, 74], [15, 72],
 ];
 const PENTA = [72, 74, 76, 79, 81, 84, 86, 88];
 
@@ -371,7 +379,8 @@ function arrangeBed(mix, video, styles) {
     if (style.bass) style.bass(mix, beat, inBar, chord);
     if (inBar === 0 && style.pad) mix.play('pad', beat, [chord.tones, sec(4)], { bus: 'duck', gain: style.pad, send: 0.35 });
     if (style.ep) for (const [off, len] of style.ep(inBar)) chord.tones.forEach((m, i) => mix.play('ep', beat + off + i * 0.012, [m, sec(len)], { bus: 'keys', gain: 0.16, pan: (i - 1.5) * 0.2, send: 0.25 }));
-    if (style.hook) for (const [b, m, len] of HOOK) if (Math.floor(b) === beat % 16) mix.play(style.hook, beat + (b - Math.floor(b)), style.hook === 'bell' ? [m] : [m - 12], { bus: 'keys', gain: style.hookGain ?? 0.32, send: 0.35 });
+    if (style.hook) for (const [b, m] of HOOK) if (Math.floor(b) === beat % 16) mix.play(style.hook, beat + (b - Math.floor(b)), [m], { bus: 'keys', gain: style.hookGain, send: 0.35 });
+    if (style.strum) chord.tones.forEach((m, i) => mix.play('pluck', beat + 0.5 + i * 0.02, [m + 12], { bus: 'keys', gain: style.strum, pan: (i - 1.5) * 0.25, send: 0.2 }));
     if (style.sparkle) for (const off of [0, 0.25, 0.5, 0.75]) mix.play('bell', beat + off, [chord.tones[(beat * 4 + off * 4) % chord.tones.length] + 24], { bus: 'keys', gain: 0.07, pan: off < 0.5 ? -0.5 : 0.5, send: 0.3 });
     // 回复逐字出现时的琶音，停了就收
     if (inWindows(streams, beat)) for (const off of [0, 0.25, 0.5, 0.75]) {
@@ -390,12 +399,9 @@ const bassEighths = gain => (mix, beat, inBar, chord) => {
 };
 const fourOnFloor = () => [0];
 const halfTime = inBar => (inBar === 0 || inBar === 2 ? [0] : []);
-const lofiKick = inBar => (inBar === 0 ? [0] : inBar === 1 ? [0.5] : inBar === 2 ? [0.5] : []);
 const offbeatHats = [[0.5, false]];
 const busyHats = [[0.5, false], [0.25, false], [0.75, false]];
-const swingHats = [[0, false], [0.58, false]];
 const epHalf = inBar => (inBar === 0 || inBar === 2 ? [[0, 1.8]] : []);
-const epLofi = inBar => (inBar === 0 ? [[0, 1.2]] : inBar === 1 ? [[0.5, 0.9]] : inBar === 2 ? [[0.5, 1.3]] : []);
 
 const PROMO_STYLES = {
   intro: { ep: epHalf, pad: 0.22, shaker: true },
@@ -405,22 +411,23 @@ const PROMO_STYLES = {
   end: {},
 };
 
+// 教程：木质原声编制——沙锤、反拍拨弦、马林巴和卡林巴轮流奏主旋律
 const TUTORIAL_STYLES = {
-  intro: { ep: epHalf, pad: 0.2, shaker: true },
-  chill: { kick: lofiKick, softKick: true, kickGain: 0.75, clap: 'rim', clapGain: 0.4, hats: swingHats, hatGain: 0.7, ep: epLofi, pad: 0.14 },
-  chill2: { kick: lofiKick, softKick: true, kickGain: 0.8, clap: 'rim', clapGain: 0.42, hats: swingHats, hatGain: 0.75, ep: epLofi, pad: 0.14, bass: bassRoot(0.42) },
-  chill3: { kick: lofiKick, softKick: true, kickGain: 0.8, clap: 'snare', clapGain: 0.3, hats: swingHats, hatGain: 0.8, ep: epLofi, pad: 0.16, bass: bassRoot(0.45), shaker: true },
-  finale: { kick: fourOnFloor, clap: 'clap', clapGain: 0.45, hats: busyHats, bass: bassEighths(0.5), pad: 0.26, hook: 'bell', hookGain: 0.26 },
+  intro: { pad: 0.22, strum: 0.09, shaker: true },
+  walk: { kick: halfTime, softKick: true, kickGain: 0.7, clap: 'rim', clapGain: 0.32, shaker: true, strum: 0.11, bass: bassRoot(0.42), pad: 0.12 },
+  walk2: { kick: halfTime, softKick: true, kickGain: 0.75, clap: 'rim', clapGain: 0.34, shaker: true, strum: 0.11, bass: bassRoot(0.44), pad: 0.12, hook: 'marimba', hookGain: 0.17 },
+  breeze: { kick: inBar => (inBar === 0 ? [0] : []), softKick: true, kickGain: 0.6, shaker: true, strum: 0.1, bass: bassRoot(0.38), pad: 0.18, hook: 'kalimba', hookGain: 0.2 },
+  finale: { kick: fourOnFloor, softKick: true, clap: 'clap', clapGain: 0.36, shaker: true, strum: 0.13, bass: bassEighths(0.42), pad: 0.24, hook: 'bell', hookGain: 0.2 },
   end: {},
 };
 
-/** 结尾的和弦：一记底鼓加冲击，C 大九和弦长音。 */
-function finalChord(mix, beat) {
+/** 结尾的和弦：一记底鼓加冲击，主和弦长音。 */
+function finalChord(mix, beat, { root, tones }) {
   mix.play('impact', beat, [], { bus: 'fx', gain: 0.6, send: 0.4 });
   mix.play('kick', beat, [], { bus: 'drums' });
-  mix.play('pad', beat, [CHORDS.C.tones, sec(3.5)], { bus: 'keys', gain: 0.3, send: 0.5 });
-  CHORDS.C.tones.forEach((m, i) => mix.play('ep', beat + i * 0.03, [m, sec(3)], { bus: 'keys', gain: 0.2, send: 0.4 }));
-  mix.play('bass', beat, [CHORDS.C.root + 12, sec(3)], { bus: 'keys', gain: 0.4 });
+  mix.play('pad', beat, [tones, sec(3.5)], { bus: 'keys', gain: 0.3, send: 0.5 });
+  tones.forEach((m, i) => mix.play('ep', beat + i * 0.03, [m, sec(3)], { bus: 'keys', gain: 0.2, send: 0.4 }));
+  mix.play('bass', beat, [root + 12, sec(3)], { bus: 'keys', gain: 0.4 });
 }
 
 const chime = (mix, beat, notes, gain = 0.26, step = 0.12) => notes.forEach((m, i) => mix.play('bell', beat + i * step, [m], { bus: 'fx', gain, pan: (i - (notes.length - 1) / 2) * 0.3, send: 0.4 }));
@@ -461,52 +468,47 @@ function promoMusic() {
     mix.play('hat', b, [true], { bus: 'drums', gain: 0.4, send: 0.3 });
     mix.play('whoosh', b - 0.25, [sec(0.4), true], { bus: 'fx', gain: 0.25 });
   }
-  finalChord(mix, at.finalChord);
+  finalChord(mix, at.finalChord, CHORDS.C);
   at.waves.forEach((b, i) => mix.play('kalimba', b, [[84, 79, 84][i]], { bus: 'fx', gain: 0.3, send: 0.3 }));
   return master(mix, { drums: 0.95, duck: 0.8, keys: 0.8, fx: 0.85, verb: 1 });
 }
 
 function tutorialMusic() {
-  const { at, cursor, shots, music } = TUTORIAL;
+  const { at, taps, plays, shots } = TUTORIAL;
+  const when = Object.fromEntries(taps.map(([beat, id]) => [id, beat]));
   const mix = createMix(TUTORIAL.beats);
   arrangeBed(mix, TUTORIAL, TUTORIAL_STYLES);
-  for (let b = 0; b < 4; b += 0.5) mix.play('marimba', b, [b % 1 ? 67 : 72], { bus: 'fx', gain: 0.14, pan: -0.7 + b * 0.2 });
-  chime(mix, at.titleIn, [72, 76, 79, 84], 0.22);
+  chime(mix, at.titleIn, [70, 74, 77, 82], 0.22);
   // 每进入新的一步：两声上行
-  shots.filter((shot, i) => shot.step && shot.step !== shots[i - 1]?.step).forEach(shot => chime(mix, shot.from, [79, 84], 0.2, 0.15));
-  // 光标：点击、拖起、放下
-  for (const event of cursor) {
-    if (event.drag) {
-      mix.play('pop', event.at, [], { bus: 'fx', gain: 0.25 });
-      mix.play('whoosh', event.at, [sec(event.until - event.at), true], { bus: 'fx', gain: 0.18 });
-      mix.play('thud', event.until, [], { bus: 'fx', gain: 0.4 });
-    } else mix.play('click', event.at, [], { bus: 'fx', gain: 0.55 });
-  }
+  shots.filter((shot, i) => shot.step && shot.step !== shots[i - 1]?.step).forEach(shot => chime(mix, shot.from, [77, 82], 0.2, 0.15));
+  for (const [beat] of taps) mix.play('click', beat, [], { bus: 'fx', gain: 0.55 });
+  // 包文件：出现、拖起、放下
+  const [grab, release] = at.drag;
+  for (const b of [at.fileShow, grab]) mix.play('pop', b, [], { bus: 'fx', gain: 0.27 });
+  mix.play('whoosh', grab, [sec(release - grab), true], { bus: 'fx', gain: 0.18 });
+  mix.play('thud', release, [], { bus: 'fx', gain: 0.4 });
   // 打字：每个字一声
-  const typed = [[at.nameType, 3], [at.inputType, [...USER1].length], [at.goldType, 3]];
-  for (const [[from, to], count] of typed) for (let k = 0; k < count; k++) mix.play('tick', from + ((to - from) * (k + 0.5)) / count, [], { bus: 'fx', gain: 0.4, pan: (random() - 0.5) * 0.4 });
-  assert.deepEqual(typed.map(([w]) => w), music.typing);
+  for (const [from, to, id, kind] of plays) {
+    if (kind !== 'typing') continue;
+    const count = playCount(capture.frames, id);
+    for (let k = 0; k < count; k++) mix.play('tick', from + ((to - from) * k) / count, [], { bus: 'fx', gain: 0.4, pan: (random() - 0.5) * 0.4 });
+  }
   mix.play('pop', at.paste, [], { bus: 'fx', gain: 0.4 });
   // 抽屉、弹窗、面板的开合
-  for (const b of [at.extOpen, at.editorOpen, at.wiOpen, at.panelOpen, at.panelOpen2]) mix.play('whoosh', b, [sec(0.35), true], { bus: 'fx', gain: 0.16 });
-  for (const b of [at.extClose, at.editorClose, at.wiClose, at.panelClose, at.panelClose2]) mix.play('whoosh', b, [sec(0.3), false], { bus: 'fx', gain: 0.12 });
-  chime(mix, at.enable, [84, 88], 0.2, 0.1);
-  mix.play('pop', at.wandOpen, [], { bus: 'fx', gain: 0.25 });
-  mix.play('pop', at.fileShow, [], { bus: 'fx', gain: 0.3 });
-  for (let i = 0; i < 3; i++) mix.play('blip', at.importClick + i, [79 + i * 5], { bus: 'fx', gain: 0.5 });
-  chime(mix, at.importDone, [72, 76, 79, 84], 0.24);
-  mix.play('pop', at.wiPick, [], { bus: 'fx', gain: 0.3 });
-  chime(mix, at.status, [76, 79, 84, 88], 0.24, 0.1);
-  mix.play('whoosh', at.peek[0], [sec(0.4), true], { bus: 'fx', gain: 0.2 });
-  at.peekLines.forEach((b, i) => mix.play('bell', b, [[84, 86, 88][i]], { bus: 'fx', gain: 0.18, send: 0.3 }));
-  for (const b of [at.swipeTo2, at.swipeTo1]) mix.play('whoosh', b, [sec(0.4), b === at.swipeTo2], { bus: 'fx', gain: 0.22 });
-  chime(mix, at.status2, [76, 79, 84], 0.2, 0.1);
-  chime(mix, at.saved, [79, 84, 88], 0.24, 0.1);
-  at.checklist.forEach((b, i) => mix.play('bell', b, [[72, 74, 76, 79, 84][i] + 12], { bus: 'fx', gain: 0.3, send: 0.35 }));
-  for (const b of at.finaleHops) mix.play('boing', b - 0.5, [76], { bus: 'fx', gain: 0.3 });
-  chime(mix, at.finale, [72, 76, 79, 84, 88], 0.22, 0.08);
-  finalChord(mix, TUTORIAL.beats - 4);
-  return master(mix, { drums: 0.75, duck: 0.7, keys: 0.62, fx: 1, verb: 0.9 });
+  for (const id of ['extOpen', 'addScript', 'wiOpen', 'panelOpen', 'panelOpen2', 'rawOpen']) mix.play('whoosh', when[id], [sec(0.35), true], { bus: 'fx', gain: 0.16 });
+  for (const id of ['extClose', 'editorOk', 'wiClose', 'panelClose', 'panelClose2', 'rawClose']) mix.play('whoosh', when[id], [sec(0.3), false], { bus: 'fx', gain: 0.12 });
+  for (const id of ['swipeTo2', 'swipeTo1']) mix.play('whoosh', when[id], [sec(0.4), id === 'swipeTo2'], { bus: 'fx', gain: 0.22 });
+  for (const id of ['wandOpen', 'wiPick']) mix.play('pop', when[id], [], { bus: 'fx', gain: 0.27 });
+  // 每次有结果：启用、导入完成、状态栏刷新、保存
+  chime(mix, when.enable, [82, 86], 0.2, 0.1);
+  chime(mix, when.importClick + 0.5, [70, 74, 77, 82], 0.24);
+  chime(mix, at.status, [74, 77, 82, 86], 0.24, 0.1);
+  chime(mix, at.status2, [74, 77, 82], 0.2, 0.1);
+  chime(mix, when.save + 0.5, [77, 82, 86], 0.24, 0.1);
+  at.checklist.forEach((b, i) => mix.play('bell', b, [[82, 84, 86, 89, 94][i]], { bus: 'fx', gain: 0.3, send: 0.35 }));
+  chime(mix, at.finale, [70, 74, 77, 82, 86], 0.22, 0.08);
+  finalChord(mix, TUTORIAL.beats - 4, CHORDS.Bb9);
+  return master(mix, { drums: 0.75, duck: 0.7, keys: 0.66, fx: 1, verb: 0.9 });
 }
 
 mkdirSync(new URL('../public/', import.meta.url), { recursive: true });

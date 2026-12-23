@@ -115,6 +115,7 @@ await import(`http://127.0.0.1:8765/gvu.js?t=${Date.now()}`);
 
 ```bash
 npm install
+npm run capture -- <SillyTavern 目录>  # 在临时酒馆里走一遍教程流程并截屏，不动原有数据
 npm run music            # 生成配乐
 npm run render:tutorial  # 渲染新手教程到 video/out/，宣传片用 render:promo
 ```

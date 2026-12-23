@@ -1,10 +1,12 @@
-// 视频自己的元素：纸面背景、字幕、Clawd 的对话气泡、光标、点击波纹、高亮框和按键提示。
-// 配色只定三个种子色（纸、墨、Clawd 橙），其余都用 color-mix 推导。
+// 视频自己的元素：纸面背景、两种字幕、光标、点击波纹、高亮框和按键提示。
+// 配色只定种子色（纸、墨、宣传片的 Clawd 橙、教程的青绿），其余都用 color-mix 推导。
 import { CLAWD_COLOR } from './clawd.jsx';
 
 export const PAPER = '#F3EEE4';
 export const INK = '#2B2621';
 export const ACCENT = CLAWD_COLOR;
+// 教程的强调色：避开酒馆默认的橙色，高亮框压在界面上才看得清
+export const GUIDE = '#3C9483';
 export const mix = (a, b, pct) => `color-mix(in oklab, ${a} ${pct}%, ${b})`;
 const ACCENT_TEXT = mix(ACCENT, INK, 78);
 const FONT = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif';
@@ -54,34 +56,32 @@ export function Caption({ name, text, visible }) {
   );
 }
 
-/** 教程里 Clawd 的对话气泡：上行功能名，下行一句说明；尾巴指向左下的 Clawd。 */
-export function Bubble({ name, text, visible, x = 250, bottom = 34 }) {
+/** 教程字幕：底部居中一条，步骤号 + 功能名 + 一句说明。visible 为 0–1。 */
+export function StepCaption({ step, name, text, visible }) {
   if (visible <= 0) return null;
   return (
-    <div
-      style={{
-        position: 'absolute',
-        left: x,
-        bottom,
-        maxWidth: 1260,
-        padding: '16px 30px 18px',
-        borderRadius: 22,
-        background: mix(PAPER, '#ffffff', 55),
-        border: `1.5px solid ${mix(INK, PAPER, 14)}`,
-        boxShadow: `0 12px 34px ${mix(INK, 'transparent', 16)}`,
-        fontFamily: FONT,
-        color: INK,
-        opacity: visible,
-        transformOrigin: '0% 100%',
-        transform: `scale(${0.94 + 0.06 * visible})`,
-      }}
-    >
-      <div style={{ fontSize: 26, fontWeight: 750, color: ACCENT_TEXT, letterSpacing: '0.02em' }}>{name}</div>
-      <div style={{ marginTop: 4, fontSize: 31, lineHeight: 1.35 }}>{text}</div>
-      <svg width="30" height="22" viewBox="0 0 30 22" style={{ position: 'absolute', left: -22, bottom: 18 }} aria-hidden="true">
-        <path d="M30 0 L0 16 L30 14 Z" fill={mix(PAPER, '#ffffff', 55)} />
-        <path d="M30 0.8 L1.5 15.6 L30 13.4" fill="none" stroke={mix(INK, PAPER, 14)} strokeWidth="1.5" />
-      </svg>
+    <div style={{ position: 'absolute', left: 0, right: 0, bottom: 40, display: 'flex', justifyContent: 'center', opacity: visible, transform: `translateY(${(1 - visible) * 14}px)` }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 20,
+          height: 84,
+          padding: '0 38px 0 16px',
+          borderRadius: 42,
+          background: mix(PAPER, '#ffffff', 60),
+          border: `1.5px solid ${mix(INK, PAPER, 14)}`,
+          boxShadow: `0 12px 34px ${mix(INK, 'transparent', 22)}`,
+          fontFamily: FONT,
+          fontSize: 32,
+          color: INK,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <span style={{ width: 54, height: 54, borderRadius: 27, display: 'grid', placeItems: 'center', background: GUIDE, color: PAPER, fontSize: 30, fontWeight: 750 }}>{step}</span>
+        <strong style={{ fontWeight: 750 }}>{name}</strong>
+        <span style={{ color: mix(INK, PAPER, 78) }}>{text}</span>
+      </div>
     </div>
   );
 }
@@ -114,8 +114,8 @@ export function Ripple({ x, y, p }) {
         width: r * 2,
         height: r * 2,
         borderRadius: '50%',
-        border: `3px solid ${ACCENT}`,
-        background: mix(ACCENT, 'transparent', 18),
+        border: `3px solid ${GUIDE}`,
+        background: mix(GUIDE, 'transparent', 18),
         opacity: 1 - p,
       }}
     />
@@ -135,8 +135,8 @@ export function Ring({ rect, visible, pulse = 0 }) {
         width: rect.w + pad * 2,
         height: rect.h + pad * 2,
         borderRadius: 12,
-        border: `3px solid ${ACCENT}`,
-        boxShadow: `0 0 0 6px ${mix(ACCENT, 'transparent', 22)}, 0 0 24px ${mix(ACCENT, 'transparent', 45)}`,
+        border: `3px solid ${GUIDE}`,
+        boxShadow: `0 0 0 6px ${mix(GUIDE, 'transparent', 22)}, 0 0 24px ${mix(GUIDE, 'transparent', 45)}`,
         opacity: visible,
         transform: `scale(${1.08 - 0.08 * visible})`,
         pointerEvents: 'none',

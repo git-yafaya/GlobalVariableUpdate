@@ -117,6 +117,7 @@ After changing the code, build again, then disable and re-enable the script to l
 
 ```bash
 npm install
+npm run capture -- <SillyTavern folder>  # walk through the tutorial in a temporary SillyTavern and take the screenshots; your data is untouched
 npm run music            # generate the soundtrack
 npm run render:tutorial  # render the tutorial to video/out/; use render:promo for the promo
 ```

@@ -10,6 +10,7 @@ import { IconButton, Segmented, cx, useReadyAfterFirstPaint, useSlidingPill } fr
 import { DataPage, idNavItems } from './pages/data.jsx';
 import { DebugPage } from './pages/debug.jsx';
 import { PackagePage } from './pages/package.jsx';
+import { ParsePage } from './pages/parse.jsx';
 import { SchemaPage } from './pages/schema.jsx';
 import { SettingsPage } from './pages/settings.jsx';
 import { WorldbookPage } from './pages/worldbook.jsx';
@@ -58,6 +59,7 @@ const PAGES = [
   { id: 'data', label: '变量', icon: 'db', Component: DataPage },
   { id: 'package', label: 'GVU 包', icon: 'box', Component: PackagePage },
   { id: 'worldbook', label: '世界书', icon: 'book', Component: WorldbookPage },
+  { id: 'parse', label: '模型解析', icon: 'chip', Component: ParsePage },
   // 设置里打开后才显示
   // meta 标在侧栏项右侧：结构页供世界书作者使用，玩家不必打开
   { id: 'schema', label: '结构', icon: 'braces', meta: '作者用', Component: SchemaPage },

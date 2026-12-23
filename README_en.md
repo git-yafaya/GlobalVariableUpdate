@@ -51,6 +51,7 @@ Following the worldbook's rules, the model writes one update block for each worl
 - **One-file distribution**: Worldbooks and their paired regexes can be packed into one GVU package that players import from the panel in one step.
 - **Toggle entries by category**: Sort worldbook entries into categories in the panel and turn a whole category on or off in one tap; the categories are stored in the worldbook and travel with GVU packages.
 - **Maintenance tools**: Reprocess variables, replay floors, reload initial variables, and clear old floors' variables, matching MVU's repair buttons.
+- **Separate model for updates**: Use a different API URL, key, and model to update variables while the main model only writes the story, like MVU's extra model parsing. Off by default; turn it on in the panel's 模型解析 (Model parsing) page. The worldbook's update-rule entry must have `[gvu_update]` in its title.
 - **Reply tidying**: Before settling variables, GVU turns literal `\n` into line breaks and puts HTML comments and custom tags on their own lines. All three are on by default and can be turned off one by one in the panel's Settings page.
 - **Status-bar placeholders**: Each AI reply ends with a placeholder for every GVU worldbook that has data, which authors can turn into their own status bar with a regex.
 
@@ -77,6 +78,7 @@ Click "GVU 面板" in the magic wand menu to open the panel (the interface is in
 | 变量 (Variables) | View the GVU data in the current chat, edit the data of the latest reply, run maintenance, and clear data left by unmounted worldbooks |
 | GVU 包 (GVU packages) | Review imported GVU packages; import a GVU package, with regexes placed globally, in the current preset, or in the current character; create a package: pick worldbooks and regexes, set their pairing, and generate a GVU package (a JSON file) |
 | 世界书 (Worldbooks) | Lists the enabled global worldbooks; sort entries into categories and turn them on or off by category or one by one. Toggles change the worldbook itself, so they apply to every chat that uses it |
+| 模型解析 (Model parsing) | Turn on the separate model for updates and set its API URL, key, and model; left blank, it uses SillyTavern's main model |
 | 结构 (Structure) | For worldbook authors, shown after turning it on in 设置 (Settings): edit each ID's structure and initial variables visually or as source, and save them back to the worldbook; you can also save them to another worldbook, or import, copy, and export them as JSON |
 | 调试 (Debug) | Shown after turning it on in 设置 (Settings): versions, mounted IDs, how each update block in the latest reply was applied, and warnings and errors; can be copied as a report |
 | 设置 (Settings) | Choose a theme, reduce motion, configure the data display under replies and the script buttons above the input box, turn on the structure and debug pages, and check for updates next to the version number |

@@ -24,12 +24,13 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/categories.js`：纯逻辑，世界书页的 `[GVU分类]` 条目：解析与校验、按 uid 再按标题对上条目、分类的增删改与移动、生成保存用的正文。
 - `src/update-check.js`：检查更新：读 jsDelivr `@latest` 的 `package.json`，主地址失败换 testingcf，与 `__GVU_VERSION__` 按数字比较；设置页点按钮才调用。
 - `src/worldbook-io.js`：世界书页的读写：读单本世界书，批量改条目的 `disable`，新建或改写分类条目；复用 `entry-io.js` 的写后读回核对，不下载整份设置。
+- `src/extra-model.js`：独立模型解析的配置（存酒馆的扩展设置）与请求；条目分流、发起时机和结算在 `runtime.js`。
 - `src/host.js`：酒馆主页面的窗口和文档。
 - `src/tidy.js`：整理 AI 回复的排版（字面 `\n` 转为换行、HTML 注释单独成行、标签各占一行），收到回复后、结算前由 `runtime.js` 按设置页的开关调用。
 - `src/toast.js`：GVU 自己的提示框（页面底部正中，带“GVU”标记，配色跟随面板主题），各处提示都用它的 `notifier`，不用酒馆的 toastr。
 - `src/debug-log.js`：本次载入以来的警告和错误，供调试页查看；各处的警告和错误都经它输出到控制台。
 - `src/index.js`：打包入口。
-- `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和五套主题；`pages/` 下是变量、GVU 包、世界书、结构、调试、设置六页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。
+- `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和五套主题；`pages/` 下是变量、GVU 包、世界书、模型解析、结构、调试、设置七页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。
 - `test/`：`node --test`，覆盖 core、package、package-io、categories、worldbook-io、runtime、tidy、数据页草稿和主题对比度。
 - `video/`：宣传片（放在 README 开头）与新手教程视频的 Remotion 工程，有自己的 `package.json` 和测试。宣传片的界面按 `src/ui/` 的真实样式重画；教程的界面是真实截屏：`capture/` 用临时数据目录启动一个酒馆，装上酒馆助手和本仓库的 `dist/gvu.js`，按教程操作一遍并截屏，位置记在 `src/capture.json`，面板界面改动后重跑 `npm run capture` 再渲染。镜头和动作的拍号集中在 `src/timeline.js`，配乐由 `scripts/music.js` 合成；截图、渲染结果和配乐不提交。
 - `build.mjs`：用 esbuild 从 `src/index.js` 按 import 打包（含 Preact 和 `fast-json-patch`），生成 `dist/gvu.js`，同时生成供玩家导入的两份酒馆助手脚本 `dist/GlobalVarUpdate-latest.json`（默认安装，地址为 `@latest`）和 `dist/GlobalVarUpdate-v<次版本>.json`（地址为次版本范围，如 `@0.1`），均不提交，由用户自行发布。`dist/` 下只提交 `gvu.js`：安装地址经 jsDelivr 读取最新标签中的它，改了 `src/` 须重新构建并一并提交。
@@ -47,7 +48,7 @@ node dev-server.mjs   # 在 127.0.0.1:8765 提供 dist/，供酒馆开发脚本�
 ## 当前格式（对标 MVU，用户 2026-12-03 确定）
 
 - 更新块：`<GlobalUpdateVariable_ID>`，内含 `<analysis>` 和 `<GVUJSONPatch>`，结束标签同样带 ID。MVU 不会读到这些标签。
-- 条目：`[GSchema_ID] 结构`（类型、范围、枚举，不含默认值）、`[GInitVar_ID] 初始变量`（与 MVU 的 InitVar 相同，支持 JSON、YAML 和宏）。条例条目命名为 `[gvu_update]` 只是约定，基座不读取。没有补全条目：中途挂载与新开局相同处理。
+- 条目：`[GSchema_ID] 结构`（类型、范围、枚举，不含默认值）、`[GInitVar_ID] 初始变量`（与 MVU 的 InitVar 相同，支持 JSON、YAML 和宏）。条例条目的标题注明 `[gvu_update]`：内容基座不读取，标记只在玩家开启独立模型解析时用于分流（`[gvu_plot]` 只发给正文模型，设计草稿第十五节）。没有补全条目：中途挂载与新开局相同处理。
 - 提示词：基座不向提示词添加任何内容（与 MVU 相同）。更新块格式和当前数据由作者写在条例里，当前数据用酒馆助手的宏 `{{format_message_variable::ID}}` 读取。
 - 初始化：只要挂载了世界书，就在发送前把初始变量写入，出错能在发送前提示。已有数据的 ID 不再改动。不处理多开场白。
 - 容错：对标 MVU（用户 2026-12-04 确定）。条目标记可写在标题任意位置、不区分大小写，同一 ID 的多条初始变量按顺序合并；更新块标签不区分大小写，补丁 JSON 解析失败时改用 YAML，整段被按字符串转义（字面的 `\n`、`\"`）时先还原再读（MVU 不处理，2026-12-05 起）；另接受 `insert`、`delta`；数字字符串转数值，越界数值取边界。
@@ -64,6 +65,7 @@ node dev-server.mjs   # 在 127.0.0.1:8765 提供 dist/，供酒馆开发脚本�
 - 0.7.2（2026-12-12 发布）：导入 GVU 包后，写入的世界书未在全局开启时，结果页提示在全局世界书中开启（去掉原页脚的“世界书尚未挂载”）。250 个测试通过，已在本地酒馆用假包实测。
 - 0.7.3（2026-12-12 发布，PR #8，Codex）：世界书页与结构页按书排队读写，编辑器有未落盘的修改时先等它保存，等过仍不一致时照写并写后核对；清理旧楼层后切换候选再重演时补算缺失的楼层；变量页保存前用完整正文核对、保存后读回聊天；跨布局保留草稿；导出按文件大小检查 20 MB 上限；导入校验条目 uid 和临时正则前缀。272 个测试通过；本地酒馆实测了世界书开关和跨布局草稿，变量页手动保存、清理与候选相关的重算、群聊未实测。
 - 0.7.4（2026-12-13 发布，Codex，用户决定直接合并并发布）：适配 TauriTavern（核对 v2.5.1 `9e19cdf` 与酒馆助手 4.13.0）：检测到 `__TAURITAVERN__` 时世界书读写走宿主保存队列（`flushWorldInfoSaves`、`saveWorldInfo(…, true)`），结算与初始化跳过工具楼层，托管聊天重演时只刷新一次、滚动重挂载时补显示，返回键可关面板；原版路径不变。284 个测试通过，未在 TauriTavern 客户端实测；旧版 TauriTavern 没有保存队列时世界书页和导入会报错；常见问题新增的 TauriTavern 一节尚未实测。
+- 独立模型解析（2026-12-23，未发布，对标 MVU 的额外模型解析）：“模型解析”页（`pages/parse.jsx`）配置 API 地址、KEY 和模型，收到回复后另发请求更新变量，默认关闭（设计草稿第十五节）。已在临时数据目录的本地酒馆用假接口实测电脑端和手机端；真实模型、群聊、TauriTavern、与 MVU 额外模型解析同时开启未实测。
 - 设计草稿第十三节已在本地酒馆逐项实测（2026-12-03）。未能实测：一次生成多个候选（所用接口只支持 n=1）、文本补全的提示词（所用接口为对话补全）。仍有一次未复现的异常（编辑楼层后没有重新结算）：2026-12-04 审查认为最可能的原因是脚本载入时不核对最后一楼，已改为载入时与打开聊天相同处理，待在酒馆中实测。
 - 远程仓库为 GitHub 上的 `git-yafaya/GlobalVariableUpdate`（公开；仓库名与项目名不同，属有意为之）。2026-12-03 首次推送 main，推送前已从全部历史中清除 `examples/`。
 

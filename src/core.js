@@ -38,6 +38,14 @@ export function matchEntryComment(comment) {
   return matched ? { kind: ENTRY_KINDS[matched[1].toLowerCase()], id: matched[2] } : null;
 }
 
+const UPDATE_TAG = /\[gvu_update\]/i;
+const PLOT_TAG = /\[gvu_plot\]/i;
+
+/** 独立模型解析的条目标记，与 MVU 的 [mvu_update]、[mvu_plot] 对应：只标前者的只发给解析模型，只标后者的只发给正文模型，其余两边都发。 */
+export const hasUpdateTag = comment => UPDATE_TAG.test(comment ?? '');
+export const isUpdateOnly = comment => hasUpdateTag(comment) && !PLOT_TAG.test(comment);
+export const isPlotOnly = comment => PLOT_TAG.test(comment ?? '') && !hasUpdateTag(comment);
+
 /** 检查 ID 是否合法；合法时返回 null，否则返回原因。 */
 export function checkId(id) {
   if (typeof id !== 'string' || !ID_PATTERN.test(id)) {
@@ -954,6 +962,26 @@ export function withEditedPatch(text, id, ops, readPatch = JSON.parse) {
   const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map(match => match[1]);
   const body = `${stripStatusPlaceholders(source).trimEnd()}\n\n<GlobalUpdateVariable_${id}>\n${patchText(ops)}\n</GlobalUpdateVariable_${id}>`;
   return withStatusPlaceholders(body, placeholders);
+}
+
+/**
+ * 把独立模型解析得到的更新块接在正文末尾、状态栏占位符之前。同一 ID 原有的块先去掉：解析的是整楼正文，留着会重复生效。
+ * @param {Map<string, string>} parsed ID → 更新块原文
+ */
+export function withParsedBlocks(text, parsed) {
+  const source = String(text ?? '');
+  const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map(match => match[1]);
+  const body = stripStatusPlaceholders(source);
+  let kept = '';
+  let position = 0;
+  for (const block of extractBlocks(body)) {
+    // 嵌在已去掉的块里的块不再单独处理
+    if (!parsed.has(block.id) || block.start < position) continue;
+    kept += body.slice(position, block.start);
+    position = block.end;
+  }
+  kept += body.slice(position);
+  return withStatusPlaceholders([kept.trimEnd(), ...parsed.values()].join('\n\n'), placeholders);
 }
 
 /**

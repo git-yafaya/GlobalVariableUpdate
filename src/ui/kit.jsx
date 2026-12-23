@@ -368,10 +368,15 @@ export function Empty({ icon = 'db', title, children }) {
 
 export const Badge = ({ kind = '', children }) => <span class={cx('badge', kind && `is-${kind}`)}>{children}</span>;
 
-export function Section({ title, children }) {
+export function Section({ title, hint, children }) {
   return (
     <section class="section">
-      {title && <h3 class="section-title">{title}</h3>}
+      {title && (
+        <h3 class="section-title">
+          {title}
+          {hint && <span class="hint">{hint}</span>}
+        </h3>
+      )}
       {children}
     </section>
   );
@@ -379,9 +384,10 @@ export function Section({ title, children }) {
 
 export const Group = ({ children }) => <div class="group">{children}</div>;
 
-export function Row({ label, hint, children }) {
+/** wide 用于输入框：电脑端固定宽度靠右，手机端在标签下方占满一行。 */
+export function Row({ label, hint, wide = false, children }) {
   return (
-    <div class="row">
+    <div class={cx('row', wide && 'is-wide')}>
       <span class="row-label">
         <span>{label}</span>
         {hint && <span class="hint">{hint}</span>}

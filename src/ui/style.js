@@ -204,12 +204,17 @@ ${THEME_RULES}
 /* 分组卡片（设置等列表） */
 .section + .section { margin-top: var(--gap-section); }
 .section-title { margin: 0 0 8px 2px; color: var(--muted); font-size: var(--fs-sub); font-weight: 560; }
+.section-title .hint { margin-left: 8px; color: var(--faint); font-weight: 400; }
 .group { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
 .row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 46px; padding: 8px var(--row-x); }
 .row + .row::before { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.row-label > :first-child { flex: none; }
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.row.is-wide .row-ctl { flex: 0 1 340px; min-width: 0; }
+.row.is-wide .dd { flex: 1; min-width: 0; }
+.row.is-wide .dd-btn { width: 100%; }
 .row-label .update-new { color: var(--accent); font-weight: 560; }
 .row-label .update-link { margin-left: 8px; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 .row-label .update-link:hover { color: var(--fg); }
@@ -299,6 +304,9 @@ ${THEME_RULES}
 
 .is-phone .section-title { margin-left: 4px; font-weight: 600; }
 .is-phone .row { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
+.is-phone .row-label { flex-wrap: wrap; row-gap: 2px; padding: 4px 0; }
+.is-phone .row.is-wide { padding-top: 10px; padding-bottom: 12px; }
+.is-phone .row.is-wide .row-label, .is-phone .row.is-wide .row-ctl { flex: 1 0 100%; }
 
 /* 空状态：在页面里居中，主要操作在下方整行排开 */
 .is-phone .empty { gap: 8px; padding: 28px 16px; }

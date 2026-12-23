@@ -2,13 +2,14 @@
 // 电脑端：侧栏列出各 ID，底栏列出修改差异；手机端：工具条里 ID 下拉、图标分段的视图切换和维护菜单，卡片，底栏全宽保存。
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { logWarn } from '../../debug-log.js';
+import { readExtraModel } from '../../extra-model.js';
 import { hostWindow } from '../../host.js';
 import { notifier } from '../../toast.js';
 import { clearStoredIds, isGenerating, readDataPage, readJsonOrYaml, retryClearSave, saveManualEdit } from '../../runtime.js';
 import { diffData } from '../../core.js';
 import { usePanel } from '../context.js';
 import { Badge, Banner, Button, Dropdown, Empty, Menu, Segmented, Skeleton, Spinner, cx } from '../kit.jsx';
-import { clearOld, reloadInit, replayFrom, reprocessLatest, runMaintenance } from '../maintenance.js';
+import { clearOld, parseAgain, reloadInit, replayFrom, reprocessLatest, runMaintenance } from '../maintenance.js';
 import { Page } from '../panel.jsx';
 import { changesOf, collectErrors, createDraft, parseSource } from './data/draft.js';
 import { Editor } from './data/editor.jsx';
@@ -236,6 +237,7 @@ export function DataPage() {
 
   const menuItems = [
     { label: '重新处理变量', icon: 'refresh', disabled: busy, onSelect: run(() => reprocessLatest(confirm)) },
+    ...(readExtraModel().enabled ? [{ label: '重新解析变量', icon: 'chip', disabled: busy, onSelect: run(() => parseAgain(confirm)) }] : []),
     {
       label: '重演楼层…',
       icon: 'history',

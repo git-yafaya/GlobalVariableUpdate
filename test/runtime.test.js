@@ -35,12 +35,35 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     dataset: {},
     // 脚本变量：GVU 自己的设置
     scriptVariables: {},
+    // 酒馆的扩展设置：独立模型解析的配置存在这里
+    extensionSettings: {},
+    // 解析模型的回复，依次取用；元素为文本，或返回文本、抛出错误的函数
+    replies: [],
+    // 发给解析模型的请求：参数，以及发出时最新一楼的数据和触发的条目标题
+    requests: [],
+  };
+  env.emit = async (event, ...args) => {
+    for (const handler of handlers.get(event) ?? []) await handler(...args);
+  };
+  /** 按酒馆的顺序扫描一次世界书，返回触发的条目标题；keyword 条目不触发。 */
+  env.scanLore = async () => {
+    const lores = { globalLore: [], characterLore: [], chatLore: [], personaLore: [] };
+    for (const [world, entries] of Object.entries(env.books)) {
+      lores.globalLore.push(...entries.filter(entry => entry.enabled !== false).map(entry => ({ world, comment: entry.name, keyword: entry.keyword })));
+    }
+    await env.emit('WORLDINFO_ENTRIES_LOADED', lores);
+    const activated = Object.values(lores).flat().filter(entry => !entry.keyword);
+    // 没有触发任何条目时酒馆不发这个事件
+    if (activated.length > 0) await env.emit('WORLD_INFO_ACTIVATED', activated);
+    return activated.map(entry => entry.comment);
   };
   const context = () => ({
     chat: env.chat,
     characters: [{ name: '角色', avatar: env.avatar }],
     characterId: 0,
     getCurrentChatId: () => env.chatId,
+    extensionSettings: env.extensionSettings,
+    saveSettingsDebounced() {},
     getRequestHeaders: () => ({}),
     saveChat: async () => {
       env.saved += 1;
@@ -91,8 +114,27 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     // 酒馆助手把非用户、非旁白的工具结果也返回为 assistant。
     getChatMessages: id => [{ role: env.chat[id].role === 'tool' ? 'assistant' : env.chat[id].role, message: env.chat[id].message }],
     // 酒馆助手改写当前回复的正文；占位符补在末尾
-    setChatMessages: async updates => {
+    setChatMessages: async (updates, { refresh } = {}) => {
       for (const { message_id, message } of updates) env.chat[message_id].message = message;
+      // 刷新楼层时也发显示事件，但只带楼层号
+      if (refresh === 'affected') for (const { message_id } of updates) await env.emit('CHARACTER_MESSAGE_RENDERED', message_id);
+    },
+    // 与酒馆助手 4.13.1 相同的事件顺序；提示词组装好之后、请求发出之前可以停止
+    generateRaw: async config => {
+      await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+      const entries = await env.scanLore();
+      await env.emit('GENERATE_AFTER_DATA', {}, false);
+      if (env.stopped === config.generation_id) throw '已停止';
+      env.requests.push({ config, entries, data: structuredClone(variablesOf(env.chat.at(-1))) });
+      const reply = env.replies.shift() ?? '';
+      const text = typeof reply === 'function' ? await reply() : reply;
+      if (env.stopped === config.generation_id) throw '已停止';
+      return text;
+    },
+    stopGenerationById: id => {
+      env.stopped = id;
+      env.emit('GENERATION_STOPPED', id);
+      return true;
     },
     retrieveDisplayedMessage: () => ({ length: 0 }),
   });
@@ -101,9 +143,6 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
   Object.assign(env.notifier, { success() {}, info() {}, warning() {}, error() {} });
   env.runtime = await import(`../src/runtime.js?instance=${++loadCount}`);
   await new Promise(resolve => setTimeout(resolve, 0));
-  env.emit = async (event, ...args) => {
-    for (const handler of handlers.get(event) ?? []) await handler(...args);
-  };
   /**
    * 按 SillyTavern 的顺序跑一次生成：开始 → 生成前准备 → （插入用户楼）→ 写回复 → 收到 → 解除锁定并结束。
    * apply 返回新回复的楼层号。
@@ -111,17 +150,20 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
   env.generate = async (type, apply, { receivedType = type, streaming = false, setup: before } = {}) => {
     before?.();
     env.dataset.generating = 'true';
-    await env.emit('GENERATION_STARTED', type, {}, false);
-    await env.emit('GENERATION_AFTER_COMMANDS', type, {}, false);
+    // 酒馆自己发的事件总带选项键
+    await env.emit('GENERATION_STARTED', type, { force_name2: true }, false);
+    await env.emit('GENERATION_AFTER_COMMANDS', type, { force_name2: true }, false);
     const messageId = await apply();
     if (streaming) {
       // 流式生成时先解除锁定（发出结束事件），再发收到回复事件
       await env.emit('GENERATION_ENDED', env.chat.length);
       delete env.dataset.generating;
       await env.emit('MESSAGE_RECEIVED', messageId, receivedType);
+      await env.emit('CHARACTER_MESSAGE_RENDERED', messageId, receivedType);
       return;
     }
     await env.emit('MESSAGE_RECEIVED', messageId, receivedType);
+    await env.emit('CHARACTER_MESSAGE_RENDERED', messageId, receivedType);
     await env.emit('GENERATION_ENDED', env.chat.length);
     delete env.dataset.generating;
   };
@@ -382,7 +424,7 @@ test('编辑 AI 楼层保留变量、补回占位符并刷新显示，切回该�
   await env.emit('MESSAGE_UPDATED', '1');
   assert.equal(valueOf(env, 1), 7);
   assert.equal(floor.message, `${edited}\n\n<GlobalStatusPlaceHolderImpl_aaa/>`);
-  assert.deepEqual(displayed, [[1, 'GVU', '[aaa]\n/x: 7\n/列表: []']]);
+  assert.deepEqual(displayed.at(-1), [1, 'GVU', '[aaa]\n/x: 7\n/列表: []']);
 
   floor.swipe_id = 1;
   floor.message = floor.swipes[1];
@@ -1470,4 +1512,174 @@ test('TauriTavern：托管聊天滚动重挂载只恢复折叠显示，关闭或
   lifecycle.dispatchEvent(new Event('pagehide'));
   assert.equal(observers.length, 2);
   assert.equal(observers[1].disconnected, true);
+});
+
+// ── 独立模型解析 ──
+
+const RULE = { name: '[gvu_update] 条例', content: '' };
+const PLOT = { name: '[gvu_plot] 剧情说明', content: '' };
+
+/** 开启独立模型解析，各书带更新条例；聊天停在第 1 楼 x = 7，返回发送一条消息并收到 text 的函数。 */
+async function parseSetup({ ids = ['aaa'], extra = [RULE, PLOT], enabled = true } = {}) {
+  const settled = settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] });
+  for (const id of ids.slice(1)) Object.assign(settled.variables, { [id]: { x: 1, 列表: [] } }).gvu[id] = { 协议: 1 };
+  const env = await setup({ ids, chat: [origin(ids), settled] });
+  env.books.书.push(...extra);
+  env.extensionSettings.gvu_extra_model = { enabled, url: 'http://127.0.0.1:1/v1', key: 'sk-secret', model: '小模型' };
+  await env.emit('CHAT_CHANGED');
+  env.notices = [];
+  for (const level of ['success', 'info', 'warning', 'error']) env.notifier[level] = (message, title) => env.notices.push([level, title, message]);
+  env.send = (text, options) => env.generate('normal', () => {
+    env.chat.push(user('继续'));
+    return env.chat.push(ai(text)) - 1;
+  }, options);
+  return env;
+}
+const errorsOf = env => env.notices.filter(([level]) => level === 'error');
+
+test('独立模型解析：收到回复后单独请求，把更新块接在正文末尾并结算', async () => {
+  for (const streaming of [false, true]) {
+    const env = await parseSetup();
+    env.replies = [`<think>草稿${set('aaa', 3)}</think>${set('aaa', 8)}`];
+    await env.send('只有剧情', { streaming });
+    assert.equal(env.requests.length, 1);
+    const { config, entries, data } = env.requests[0];
+    assert.equal(data.aaa.x, 7, '请求时本楼的数据是上一版的');
+    assert.deepEqual(config.custom_api, {
+      max_tokens: 'unset', temperature: 'unset', frequency_penalty: 'unset', presence_penalty: 'unset', top_p: 'unset', top_k: 'unset',
+      apiurl: 'http://127.0.0.1:1/v1', key: 'sk-secret', model: '小模型',
+    });
+    assert.ok(entries.includes(RULE.name) && !entries.includes(PLOT.name));
+    assert.equal(valueOf(env, 3), 8, '同一 ID 以最后一个块为准');
+    assert.match(env.chat[3].message, /^只有剧情\n\n<GlobalUpdateVariable_aaa>/);
+    assert.deepEqual(errorsOf(env), []);
+  }
+});
+
+test('独立模型解析：正文请求去掉只给解析模型的条目，解析请求不带其他世界书', async () => {
+  const env = await parseSetup();
+  env.books.别的书 = [{ name: '[mvu_update] 别的条例', content: '' }];
+  assert.deepEqual((await env.scanLore()).filter(name => !name.startsWith('[G')), [PLOT.name, '[mvu_update] 别的条例']);
+  env.replies = [set('aaa', 8)];
+  await env.send('剧情');
+  assert.deepEqual(env.requests[0].entries.filter(name => !name.startsWith('[G')), [RULE.name]);
+  env.extensionSettings.gvu_extra_model.enabled = false;
+  assert.equal((await env.scanLore()).filter(name => !name.startsWith('[G')).length, 3, '未开启时不分流');
+});
+
+test('独立模型解析：未开启、没有 [gvu_update] 条例或回复为空时不请求', async () => {
+  const off = await parseSetup({ enabled: false });
+  await off.send(set('aaa', 8));
+  const unmarked = await parseSetup({ extra: [{ name: '更新条例', content: '' }] });
+  await unmarked.send(set('aaa', 8));
+  const empty = await parseSetup();
+  await empty.send('...');
+  assert.deepEqual([off, unmarked, empty].map(env => env.requests.length), [0, 0, 0]);
+  assert.deepEqual([off, unmarked].map(env => valueOf(env, 3)), [8, 8], '照旧按正文中的更新块结算');
+});
+
+test('独立模型解析：条例没有触发时不发出请求，也不提示', async () => {
+  const env = await parseSetup({ extra: [{ ...RULE, keyword: '战斗' }] });
+  await env.send('剧情');
+  assert.equal(env.requests.length, 0);
+  assert.equal(valueOf(env, 3), 7);
+  assert.deepEqual(env.notices, []);
+});
+
+test('独立模型解析：失败时最多请求三次，按原有正文结算回来；报错不带出 KEY', async () => {
+  const env = await parseSetup();
+  const fail = () => { throw new Error('401 invalid key sk-secret'); };
+  env.replies = [fail, '没有更新块', fail];
+  await env.send(`剧情${set('aaa', 8)}`);
+  assert.equal(env.requests.length, 3);
+  assert.equal(valueOf(env, 3), 8);
+  assert.equal(errorsOf(env).length, 1);
+  assert.match(errorsOf(env)[0][2], /第 3 楼的 aaa 未更新：401 invalid key \*\*\*/);
+  const { debugEntries } = await import('../src/debug-log.js');
+  assert.ok(!JSON.stringify(debugEntries()).includes('sk-secret'));
+});
+
+test('独立模型解析：只缺一部分 ID 时重试补齐，已得到的不丢', async () => {
+  const env = await parseSetup({ ids: ['aaa', 'bbb'] });
+  env.replies = [set('aaa', 8), set('bbb', 5)];
+  await env.send('剧情');
+  assert.equal(env.requests.length, 2);
+  assert.deepEqual([valueOf(env, 3), valueOf(env, 3, 'bbb')], [8, 5]);
+  assert.deepEqual(errorsOf(env), []);
+});
+
+test('独立模型解析：续写后重新解析整楼，替换旧的更新块', async () => {
+  const env = await parseSetup();
+  env.replies = [push('aaa', '甲'), push('aaa', '乙')];
+  await env.send('剧情');
+  await env.generate('continue', () => {
+    env.chat[3].message += '\n\n续写';
+    return 3;
+  }, { receivedType: 'appendFinal' });
+  assert.deepEqual(env.requests[1].data.aaa.列表, []);
+  assert.deepEqual(listOf(env, 3), ['乙']);
+  assert.equal(env.chat[3].message.match(/<GVUJSONPatch>/g).length, 1);
+});
+
+test('独立模型解析：玩家停止后不再重试，按原有正文结算', async () => {
+  const env = await parseSetup();
+  env.replies = [async () => { await env.emit('GENERATION_STOPPED'); throw '已停止'; }];
+  await env.send(`剧情${set('aaa', 8)}`);
+  assert.equal(env.requests.length, 1);
+  assert.equal(valueOf(env, 3), 8);
+  assert.deepEqual(env.notices.filter(([level]) => level !== 'info'), []);
+  assert.equal(env.notices.at(-1)[2], '已停止变量解析');
+});
+
+test('独立模型解析：请求期间换了聊天，结果作废，不写进新聊天', async () => {
+  const env = await parseSetup();
+  const other = [origin(), settledFloor(`别处${set('aaa', 2)}`, { x: 2, 列表: [] })];
+  const before = env.chat;
+  env.replies = [async () => {
+    env.chat = other;
+    env.chatId = 'chat-2';
+    await env.emit('CHAT_CHANGED');
+    return set('aaa', 9);
+  }];
+  await env.send('剧情');
+  assert.equal(valueOf(env, 1), 2);
+  assert.ok(!other[1].message.includes(set('aaa', 9)));
+  assert.equal(before[3].message.includes('<GVUJSONPatch>'), false);
+});
+
+test('独立模型解析：请求期间不能修改变量，新一轮生成等它写完', async () => {
+  const env = await parseSetup();
+  let release;
+  env.replies = [() => new Promise(resolve => { release = () => resolve(set('aaa', 8)); }), set('aaa', 9)];
+  const first = env.send('剧情', { streaming: true });
+  while (!release) await new Promise(resolve => setTimeout(resolve, 0));
+  await assert.rejects(env.runtime.replayFloors(3), /正在生成回复/);
+  const second = env.send('下一段');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(env.chat.length, 4, '新一轮还没有开始');
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual([valueOf(env, 3), valueOf(env, 5)], [8, 9]);
+});
+
+test('回复到达后、结算前其他脚本另发请求（如 MVU 的额外模型解析）时，本轮照常结算', async () => {
+  const env = await parseSetup({ enabled: false });
+  await env.generate('normal', async () => {
+    env.chat.push(user('继续'));
+    const floor = env.chat.push(ai(`剧情${set('aaa', 8)}`)) - 1;
+    await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+    return floor;
+  });
+  assert.equal(valueOf(env, 3), 8);
+});
+
+test('重新解析最新一楼：丢弃本楼原有的更新，按上一楼的数据重新请求', async () => {
+  const env = await parseSetup();
+  env.replies = [push('aaa', '甲'), push('aaa', '乙')];
+  await env.send('剧情');
+  await env.runtime.parseLatest();
+  assert.deepEqual(listOf(env, 3), ['乙']);
+  assert.deepEqual(env.notices.at(-1), ['success', 'GVU', '已重新解析第 3 楼的变量']);
+  env.books.书 = entriesOf('aaa');
+  await assert.rejects(env.runtime.parseLatest(), /\[gvu_update\]/);
 });

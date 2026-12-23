@@ -1,14 +1,14 @@
 // 面板入口：魔法棒菜单项和输入框上方的脚本按钮。脚本重载时清理自己留在主页面的元素。
 import { hostDocument } from '../host.js';
 import { guarded } from '../runtime.js';
-import { clearOld, hostAskFloor, hostConfirm, reloadInit, reprocessLatest, replayFrom, runMaintenance } from './maintenance.js';
+import { clearOld, hostAskFloor, hostConfirm, parseAgain, reloadInit, reprocessLatest, replayFrom, runMaintenance } from './maintenance.js';
 import { BUTTON_NAME, MAINTENANCE_NAMES } from './buttons.js';
 import { destroyPanel, openPanel } from './mount.jsx';
 import { destroyToasts } from '../toast.js';
 
 const WAND_ITEM_ID = 'gvu-wand-item';
 
-const [REPROCESS, REPLAY, RELOAD, CLEAR_OLD] = MAINTENANCE_NAMES;
+const [REPROCESS, REPLAY, RELOAD, CLEAR_OLD, PARSE] = MAINTENANCE_NAMES;
 const MAINTENANCE_BUTTONS = {
   [REPROCESS]: () => reprocessLatest(hostConfirm),
   [REPLAY]: async () => {
@@ -17,6 +17,7 @@ const MAINTENANCE_BUTTONS = {
   },
   [RELOAD]: reloadInit,
   [CLEAR_OLD]: () => clearOld(hostConfirm),
+  [PARSE]: () => parseAgain(hostConfirm),
 };
 
 const open = guarded('打开面板', () => openPanel());

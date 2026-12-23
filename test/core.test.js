@@ -8,6 +8,10 @@ import {
   conformData,
   diffData,
   extractBlocks,
+  hasUpdateTag,
+  isPlotOnly,
+  isUpdateOnly,
+  withParsedBlocks,
   leafError,
   editPatch,
   matchEntryComment,
@@ -580,4 +584,21 @@ test('move：同一数组内移到末尾之后的下标时给出中文原因，�
   result = applyPatch(decl.schema, result.data, [{ op: 'move', from: '/动态枝B/甲/叶3/0', path: '/动态枝B/甲/叶3/1' }]);
   assert.equal(result.rejected.length, 0);
   assert.deepEqual(result.data.动态枝B.甲.叶3, ['b', 'a']);
+});
+
+test('独立模型解析的条目标记：可写在标题任意位置，不区分大小写，两个都标时两边都发', () => {
+  const kinds = ['[gvu_update] 条例', '好感 [GVU_Update]', '[gvu_plot] 剧情', '[gvu_update][gvu_plot] 通用', '普通条目', undefined]
+    .map(comment => [hasUpdateTag(comment), isUpdateOnly(comment), isPlotOnly(comment)]);
+  assert.deepEqual(kinds, [[true, true, false], [true, true, false], [false, false, true], [true, false, false], [false, false, false], [false, false, false]]);
+});
+
+test('写入解析结果：替换同一 ID 的旧块，保留其他 ID 的块，状态栏占位符仍在末尾', () => {
+  const block = (id, value) => `<GlobalUpdateVariable_${id}><GVUJSONPatch>[{"op":"replace","path":"/x","value":${value}}]</GVUJSONPatch></GlobalUpdateVariable_${id}>`;
+  const holder = '<GlobalStatusPlaceHolderImpl_aaa/>';
+  const text = `开头${block('aaa', 1)}中间${block('bbb', 2)}结尾\n\n${holder}`;
+  assert.equal(
+    withParsedBlocks(text, new Map([['aaa', block('aaa', 9)]])),
+    `开头中间${block('bbb', 2)}结尾\n\n${block('aaa', 9)}\n\n${holder}`,
+  );
+  assert.equal(withParsedBlocks('剧情', new Map([['aaa', block('aaa', 9)]])), `剧情\n\n${block('aaa', 9)}`);
 });

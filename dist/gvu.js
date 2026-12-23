@@ -57,6 +57,57 @@ function markWorldbookChanged() {
   worldbookRevision += 1;
 }
 
+// src/extra-model.js
+var SETTINGS_KEY = "gvu_extra_model";
+var DEFAULTS = { enabled: false, url: "", key: "", model: "" };
+var HISTORY_FLOORS = 2;
+var PROVIDER_DEFAULTS = Object.fromEntries(
+  ["max_tokens", "temperature", "frequency_penalty", "presence_penalty", "top_p", "top_k"].map((name) => [name, "unset"])
+);
+var MAX_ERROR_LENGTH = 200;
+var TASK = `你的任务是更新变量，不是续写剧情，也不扮演任何角色。
+上文列出的变量数据，是最后一条回复发生之前的状态。请按上文的更新条例分析最后一条回复带来的变化，并按条例规定的格式输出更新块。
+条例要求更新的每个 ID 各输出一个完整的 <GlobalUpdateVariable_ID> 块，没有变化时补丁写 []。除更新块外不输出任何内容。`;
+var readExtraModel = () => ({ ...DEFAULTS, ...tavern().extensionSettings?.[SETTINGS_KEY] });
+function writeExtraModel(changes) {
+  const context = tavern();
+  context.extensionSettings[SETTINGS_KEY] = { ...readExtraModel(), ...changes };
+  context.saveSettingsDebounced();
+}
+function customApi() {
+  const { url, key, model } = readExtraModel();
+  if (!url) return model ? { model } : void 0;
+  if (!model) throw new Error("请先在模型解析页填写模型");
+  return { ...PROVIDER_DEFAULTS, apiurl: url, key, model };
+}
+function errorText(error) {
+  const text = String(error?.message ?? error);
+  const { key } = readExtraModel();
+  return (key ? text.replaceAll(key, "***") : text).slice(0, MAX_ERROR_LENGTH);
+}
+async function requestUpdate(generationId) {
+  const result = await generateRaw({
+    generation_id: generationId,
+    user_input: "请输出更新块。",
+    max_chat_history: HISTORY_FLOORS,
+    custom_api: customApi(),
+    ordered_prompts: [
+      "persona_description",
+      "char_description",
+      "world_info_before",
+      "world_info_after",
+      "chat_history",
+      { role: "system", content: TASK },
+      "user_input"
+    ]
+  });
+  return typeof result === "string" ? result : result?.content ?? "";
+}
+function listModels() {
+  const { url, key } = readExtraModel();
+  return getModelList({ apiurl: url, key });
+}
+
 // src/ui/themes.js
 var THEMES = {
   fir: {
@@ -861,12 +912,17 @@ ${THEME_RULES}
 /* 分组卡片（设置等列表） */
 .section + .section { margin-top: var(--gap-section); }
 .section-title { margin: 0 0 8px 2px; color: var(--muted); font-size: var(--fs-sub); font-weight: 560; }
+.section-title .hint { margin-left: 8px; color: var(--faint); font-weight: 400; }
 .group { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
 .row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 46px; padding: 8px var(--row-x); }
 .row + .row::before { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.row-label > :first-child { flex: none; }
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.row.is-wide .row-ctl { flex: 0 1 340px; min-width: 0; }
+.row.is-wide .dd { flex: 1; min-width: 0; }
+.row.is-wide .dd-btn { width: 100%; }
 .row-label .update-new { color: var(--accent); font-weight: 560; }
 .row-label .update-link { margin-left: 8px; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 .row-label .update-link:hover { color: var(--fg); }
@@ -956,6 +1012,9 @@ ${THEME_RULES}
 
 .is-phone .section-title { margin-left: 4px; font-weight: 600; }
 .is-phone .row { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
+.is-phone .row-label { flex-wrap: wrap; row-gap: 2px; padding: 4px 0; }
+.is-phone .row.is-wide { padding-top: 10px; padding-bottom: 12px; }
+.is-phone .row.is-wide .row-label, .is-phone .row.is-wide .row-ctl { flex: 1 0 100%; }
 
 /* 空状态：在页面里居中，主要操作在下方整行排开 */
 .is-phone .empty { gap: 8px; padding: 28px 16px; }
@@ -1843,6 +1902,11 @@ function matchEntryComment(comment) {
   const matched = String(comment ?? "").match(ENTRY_COMMENT);
   return matched ? { kind: ENTRY_KINDS[matched[1].toLowerCase()], id: matched[2] } : null;
 }
+var UPDATE_TAG = /\[gvu_update\]/i;
+var PLOT_TAG = /\[gvu_plot\]/i;
+var hasUpdateTag = (comment) => UPDATE_TAG.test(comment ?? "");
+var isUpdateOnly = (comment) => hasUpdateTag(comment) && !PLOT_TAG.test(comment);
+var isPlotOnly = (comment) => PLOT_TAG.test(comment ?? "") && !hasUpdateTag(comment);
 function checkId(id) {
   if (typeof id !== "string" || !ID_PATTERN.test(id)) {
     return "ID 只能使用英文小写字母、数字和下划线，以字母开头，长度不超过 32 个字符";
@@ -2565,6 +2629,20 @@ ${patchText(ops)}
 </GlobalUpdateVariable_${id}>`;
   return withStatusPlaceholders(body, placeholders);
 }
+function withParsedBlocks(text, parsed) {
+  const source = String(text ?? "");
+  const placeholders = [...source.matchAll(STATUS_PLACEHOLDER_ID)].map((match) => match[1]);
+  const body = stripStatusPlaceholders(source);
+  let kept = "";
+  let position = 0;
+  for (const block of extractBlocks(body)) {
+    if (!parsed.has(block.id) || block.start < position) continue;
+    kept += body.slice(position, block.start);
+    position = block.end;
+  }
+  kept += body.slice(position);
+  return withStatusPlaceholders([kept.trimEnd(), ...parsed.values()].join("\n\n"), placeholders);
+}
 function editPatch(decl, parentData, text, desired, { origins, readPatch = JSON.parse } = {}) {
   const blocks = extractBlocks(String(text ?? ""), readPatch);
   const target2 = lastSettlingBlock(blocks, decl.id);
@@ -2619,6 +2697,7 @@ var NON_REPLY_TYPES = /* @__PURE__ */ new Set(["command", "first_message", "exte
 var PREPARE_GRACE_MS = 1e4;
 var TOUCHED_POLL_MS = 1e3;
 var CLEAR_SAVE_ATTEMPTS = 3;
+var PARSE_ATTEMPTS = 3;
 var state = {
   /** @type {Map<string, object>} 当前聊天生效的声明，键为 ID */
   decls: /* @__PURE__ */ new Map(),
@@ -2640,6 +2719,9 @@ var state = {
   shiftedFrom: /* @__PURE__ */ new WeakMap(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
   round: null,
+  /** 独立模型解析：等待显示后开始或正在进行的一次，见 createParse */
+  parse: null,
+  parseSeq: 0,
   /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
   roundSeq: 0,
   /** 生成前正在准备本轮：SillyTavern 在这之后才设置自己的生成状态 */
@@ -2704,7 +2786,7 @@ function report(problems) {
 }
 var hostIsGenerating = () => hostWindow.document?.body?.dataset?.generating === "true";
 function isGenerating() {
-  return state.preparing || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
+  return state.preparing || isParsing() || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
 }
 function currentChatKey() {
   const context = tavern();
@@ -2739,6 +2821,7 @@ async function scanWorldbooks({ quiet = false } = {}) {
       problems.push(`读取世界书“${name}”失败：${error.message}`);
       continue;
     }
+    const split = entries2.some((entry) => entry.enabled !== false && hasUpdateTag(entry.name));
     const inits = /* @__PURE__ */ new Map();
     for (const entry of entries2) {
       const matched = matchEntryComment(entry.name);
@@ -2763,7 +2846,7 @@ async function scanWorldbooks({ quiet = false } = {}) {
         problems.push(`ID ${result.decl.id} 同时由“${existing.worldbook}”和“${name}”声明，只加载前者`);
         continue;
       }
-      decls.set(result.decl.id, { ...result.decl, worldbook: name });
+      decls.set(result.decl.id, { ...result.decl, worldbook: name, split });
     }
   }
   if (seq === state.scanSeq && currentChatKey() === chatKey) {
@@ -2901,8 +2984,11 @@ function isAssistantFloor(messageId) {
   const [message] = getChatMessages(messageId);
   return message?.role === "assistant" ? message : null;
 }
-async function onGenerationAfterCommands(type, _option, dryRun) {
+async function onGenerationAfterCommands(type, option2, dryRun) {
   if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
+  if (Object.keys(option2 ?? {}).length === 0 && (state.parse?.request || awaitsSettling(state.round))) return;
+  if (state.parse?.request) await state.parse.request;
+  state.parse = null;
   state.round = null;
   const seq = ++state.roundSeq;
   const chatKey = currentChatKey();
@@ -2925,7 +3011,7 @@ async function prepareRound(type, seq, chatKey) {
   const foreignFloor = type === "regenerate" && replacesLast ? last - 1 : last;
   initializeMissing(scan.decls, replacesLast ? last - 1 : last);
   const active = withFloorCache(() => activeDecls(scan.decls, foreignFloor));
-  if (type === "swipe" && replacesLast) withFloorCache(() => resetNewSwipe(last, active));
+  if (type === "swipe" && replacesLast) withFloorCache(() => resetToParent(last, active));
   const round = {
     chatKey,
     target: replacesLast && type !== "regenerate" ? chat[last] : null,
@@ -2937,7 +3023,7 @@ async function prepareRound(type, seq, chatKey) {
   if (round.target) round.swipeId = chat[last].swipe_id ?? 0;
   state.round = round;
 }
-function resetNewSwipe(floor, active) {
+function resetToParent(floor, active) {
   const updates = [...active.values()].map((decl) => [decl.id, parentBase(decl, floor)]);
   if (updates.length === 0) return;
   updateVariablesWith(
@@ -2972,6 +3058,12 @@ function matchesRound(round, messageId, type) {
   const message = tavern().chat[messageId];
   if (round.target) return message === round.target;
   return Boolean(message) && !round.existing.has(message);
+}
+function awaitsSettling(round) {
+  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
+  if (round.target) return targetFloorOf(round) >= 0;
+  const last = lastMessageId();
+  return Boolean(isAssistantFloor(last)) && !round.existing.has(tavern().chat[last]);
 }
 function settleFloor(messageId, decls, batch) {
   const message = isAssistantFloor(messageId);
@@ -3073,7 +3165,8 @@ function onGenerationFinished() {
   }
   processTouched();
 }
-function onGenerationStopped() {
+function onGenerationStopped(generationId) {
+  if (state.parse?.request && (generationId === void 0 || generationId === state.parse.id)) state.parse.stopped = true;
   if (state.preparing) {
     state.preparing = false;
     state.round = null;
@@ -3099,10 +3192,11 @@ function settleRound(round, messageId) {
     if (round.lost || target2 !== round.target || (target2.swipe_id ?? 0) !== round.swipeId) {
       if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选回复有变化，GVU 没有结算这次回复，请核对数据`]);
       ensureFloorConsistent(messageId);
-      return;
+      return false;
     }
   }
   withFloorCache(() => settleFloor(messageId, round.decls));
+  return true;
 }
 async function onMessageReceived(messageId, type) {
   if (SKIPPED_GENERATION_TYPES.has(type) || isToolFloor(messageId)) return;
@@ -3112,11 +3206,133 @@ async function onMessageReceived(messageId, type) {
     state.round = null;
     state.preparedAt = 0;
     state.touched.delete(tavern().chat[messageId]);
-    settleRound(round, messageId);
+    if (settleRound(round, messageId) && readExtraModel().enabled) queueParse(messageId, round.decls);
   } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
     ensureFloorConsistent(messageId);
   }
   renderDisplay(messageId);
+}
+var isParsing = () => Boolean(state.parse?.request) && state.parse.chatKey === currentChatKey();
+var splitDecls = (decls) => new Map([...decls].filter(([, decl]) => decl.split));
+function createParse(messageId, decls) {
+  const message = tavern().chat[messageId];
+  return {
+    message,
+    swipeId: message.swipe_id ?? 0,
+    chatKey: currentChatKey(),
+    decls,
+    id: null,
+    building: false,
+    active: /* @__PURE__ */ new Set(),
+    stopped: false,
+    idle: false,
+    updated: false,
+    request: null
+  };
+}
+function parseFloor(parse) {
+  if (parse.chatKey !== currentChatKey() || (parse.message.swipe_id ?? 0) !== parse.swipeId) return -1;
+  return tavern().chat.indexOf(parse.message);
+}
+function queueParse(messageId, decls) {
+  const split = splitDecls(decls);
+  const text = stripStatusPlaceholders(isAssistantFloor(messageId)?.message ?? "").trim();
+  if (split.size > 0 && text !== "" && text !== "...") state.parse = createParse(messageId, split);
+}
+async function onReplyRendered(messageId, ...rest) {
+  renderDisplay(messageId);
+  const parse = state.parse;
+  if (rest.length === 0 || !parse || parse.request || parse.message !== tavern().chat[messageId]) return;
+  const { message } = parse;
+  if (!message.swipes || message.swipes[parse.swipeId] === message.mes) await tavern().saveChat();
+  await startParse(parse);
+}
+function startParse(parse) {
+  parse.request = Promise.resolve().then(guarded("变量解析", async () => {
+    let result;
+    try {
+      result = await runParse(parse);
+    } finally {
+      state.parse = null;
+    }
+    const { floor, missing, failure } = result;
+    if (floor >= 0) renderDisplay(floor);
+    if (floor < 0) notifier?.warning("回复已变化，本次变量解析作废", "GVU");
+    else if (parse.stopped && !parse.idle) notifier?.info("已停止变量解析", "GVU");
+    else if (missing.length > 0) notifier?.error(`第 ${floor} 楼的 ${missing.join("、")} 未更新：${failure}`, "GVU 变量解析失败");
+  }));
+  return parse.request;
+}
+async function runParse(parse) {
+  const parsed = /* @__PURE__ */ new Map();
+  let failure = null;
+  const start = parseFloor(parse);
+  if (start >= 0) withFloorCache(() => resetToParent(start, parse.decls));
+  for (let attempt = 0; attempt < PARSE_ATTEMPTS && parseFloor(parse) >= 0; attempt += 1) {
+    parse.id = `gvu-parse-${Date.now()}-${++state.parseSeq}`;
+    parse.building = true;
+    parse.active = /* @__PURE__ */ new Set();
+    try {
+      const reply = await requestUpdate(parse.id);
+      for (const block of blocksIn(reply)) {
+        if (parse.decls.has(block.id) && !block.error) parsed.set(block.id, reply.slice(block.start, block.end));
+      }
+      failure = "模型没有返回可用的更新块";
+    } catch (error) {
+      if (parse.idle || parse.stopped) break;
+      failure = errorText(error);
+      logWarn(`变量解析请求失败（第 ${attempt + 1} 次）：${failure}`);
+    } finally {
+      parse.building = false;
+    }
+    if (parse.stopped || [...parse.active].every((id) => parsed.has(id))) break;
+  }
+  const floor = parseFloor(parse);
+  if (floor < 0) return { floor, missing: [], failure };
+  let message;
+  if (parsed.size > 0) {
+    message = withParsedBlocks(isAssistantFloor(floor).message, parsed);
+    await setChatMessages([{ message_id: floor, message }], { refresh: "none" });
+  }
+  withFloorCache(() => settleFloor(floor, parse.decls));
+  if (parsed.size > 0) await setChatMessages([{ message_id: floor, message }], { refresh: "affected" });
+  const expected = parse.active.size > 0 || parse.idle ? parse.active : new Set(parse.decls.keys());
+  const missing = [...expected].filter((id) => !parsed.has(id));
+  parse.updated = parsed.size > 0 && missing.length === 0;
+  return { floor, missing, failure };
+}
+function routeEntries(lores) {
+  const parsing = state.parse?.building === true;
+  if (!parsing && !readExtraModel().enabled) return;
+  const books = new Set([...splitDecls(parsing ? state.parse.decls : state.decls).values()].map((decl) => decl.worldbook));
+  const keeps = parsing ? (entry) => books.has(entry.world) && !isPlotOnly(entry.comment) : (entry) => !books.has(entry.world) || !isUpdateOnly(entry.comment);
+  for (const entries2 of Object.values(lores)) entries2.splice(0, entries2.length, ...entries2.filter(keeps));
+}
+function onEntriesActivated(entries2) {
+  if (!state.parse?.building) return;
+  const books = new Set(entries2.filter((entry) => hasUpdateTag(entry.comment)).map((entry) => entry.world));
+  for (const decl of state.parse.decls.values()) if (books.has(decl.worldbook)) state.parse.active.add(decl.id);
+}
+function onPromptBuilt(_data, dryRun) {
+  const parse = state.parse;
+  if (dryRun || !parse?.building) return;
+  parse.building = false;
+  parse.idle = parse.active.size === 0;
+  if (parse.idle) stopGenerationById(parse.id);
+  else notifier?.info("正在解析变量", "GVU");
+}
+async function parseLatest() {
+  await rescanIdle();
+  const floor = lastMessageId();
+  if (floor < 1 || !isAssistantFloor(floor)) throw new Error("最新一楼不是 AI 回复");
+  const split = splitDecls(withFloorCache(() => activeDecls(state.decls, floor)));
+  if (split.size === 0) throw new Error("没有可单独解析的世界书，更新条例的标题须含 [gvu_update]");
+  const parse = createParse(floor, split);
+  state.parse = parse;
+  await startParse(parse);
+  if (parse.idle) notifier?.info("本楼没有触发更新条例，变量不变", "GVU");
+  else if (parse.updated) notifier?.success(`已重新解析第 ${floor} 楼的变量`, "GVU");
+  await tavern().saveChat();
 }
 async function readMentionedIds() {
   const names = activeWorldbookNames();
@@ -3229,12 +3445,16 @@ function assertIdle() {
   if (isGenerating()) throw new Error("正在生成回复，请在生成结束后再试");
   if (state.declsChat !== currentChatKey()) throw new Error("世界书尚未读取完成，请稍后再试");
 }
-async function replayFloors(start) {
+async function rescanIdle() {
   assertIdle();
   const chatKey = currentChatKey();
   const scan = await scanWorldbooks();
   if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error("聊天已切换，请重试");
   assertIdle();
+  return chatKey;
+}
+async function replayFloors(start) {
+  const chatKey = await rescanIdle();
   const last = lastMessageId();
   if (last < 0) throw new Error("当前聊天没有楼层");
   if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
@@ -3575,7 +3795,10 @@ eventOn(tavern_events.MESSAGE_SWIPED, guarded("重算楼层", (messageId) => rec
 eventOn(tavern_events.MESSAGE_UPDATED, guarded("刷新楼层显示", onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded("删除候选", onSwipeDeleted));
 eventOn(tavern_events.WORLDINFO_UPDATED, markWorldbookChanged);
-eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED, guarded("显示数据", (messageId) => renderDisplay(messageId)));
+eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED, guarded("显示数据", onReplyRendered));
+eventOn(tavern_events.WORLDINFO_ENTRIES_LOADED, routeEntries);
+eventOn(tavern_events.WORLD_INFO_ACTIVATED, onEntriesActivated);
+eventOn(tavern_events.GENERATE_AFTER_DATA, onPromptBuilt);
 eventOn(tavern_events.MORE_MESSAGES_LOADED, guarded("显示数据", renderAllDisplays));
 var refreshChat = guarded("切换聊天", async () => {
   const chatKey = currentChatKey();
@@ -3585,6 +3808,9 @@ var refreshChat = guarded("切换聊天", async () => {
   recheckFloor(lastMessageId());
   if (!isGenerating()) initializeMissing(scan.decls, lastMessageId());
   renderAllDisplays();
+});
+eventOn(tavern_events.CHAT_CHANGED, () => {
+  if (state.parse?.request && state.parse.chatKey !== currentChatKey()) stopGenerationById(state.parse.id);
 });
 eventOn(tavern_events.CHAT_CHANGED, refreshChat);
 refreshChat();
@@ -3604,6 +3830,14 @@ async function replayFrom(start, confirm) {
   const valid = Number.isInteger(start) && start >= 0 && start <= last;
   if (valid && !await confirm({ title: `从第 ${start} 楼重演？`, body: `将按正文重算 ${last - start + 1} 个楼层的 GVU 数据。`, confirmLabel: "重演" })) return;
   notifyReplay(await replayFloors(start));
+}
+async function parseAgain(confirm) {
+  const ok = await confirm({
+    title: "重新解析变量？",
+    body: `将丢弃第 ${lastMessageId()} 楼现有的 GVU 更新，并重新请求模型解析。`,
+    confirmLabel: "解析"
+  });
+  if (ok) await parseLatest();
 }
 async function reloadInit() {
   const { loaded, initialized, problems } = await reloadInitialData();
@@ -3650,7 +3884,7 @@ function runMaintenance(task) {
 
 // src/ui/buttons.js
 var BUTTON_NAME = "GVU 面板";
-var MAINTENANCE_NAMES = ["GVU 重新处理变量", "GVU 重演楼层", "GVU 重新读取初始变量", "GVU 清除旧楼层变量"];
+var MAINTENANCE_NAMES = ["GVU 重新处理变量", "GVU 重演楼层", "GVU 重新读取初始变量", "GVU 清除旧楼层变量", "GVU 重新解析变量"];
 
 // node_modules/preact/dist/preact.mjs
 var n;
@@ -4156,6 +4390,7 @@ var PATHS = {
   eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   braces: "M8 4H7a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-1",
   palette: "M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3.5 3H15a2 2 0 0 0-1.4 3.4c.6.6.4 2.6-1.6 2.6zM7.5 11h.01M10 7h.01M15 7h.01M17.5 11h.01",
+  chip: "M7 7h10v10H7zM10.5 10.5h3v3h-3zM9.5 7V4M14.5 7V4M9.5 20v-3M14.5 20v-3M7 9.5H4M7 14.5H4M20 9.5h-3M20 14.5h-3",
   layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"
 };
 function Icon({ name, size = 16, class: className = "" }) {
@@ -4465,15 +4700,18 @@ function Empty({ icon = "db", title, children }) {
   ] });
 }
 var Badge = ({ kind = "", children }) => /* @__PURE__ */ a3("span", { class: cx("badge", kind && `is-${kind}`), children });
-function Section({ title, children }) {
+function Section({ title, hint, children }) {
   return /* @__PURE__ */ a3("section", { class: "section", children: [
-    title && /* @__PURE__ */ a3("h3", { class: "section-title", children: title }),
+    title && /* @__PURE__ */ a3("h3", { class: "section-title", children: [
+      title,
+      hint && /* @__PURE__ */ a3("span", { class: "hint", children: hint })
+    ] }),
     children
   ] });
 }
 var Group = ({ children }) => /* @__PURE__ */ a3("div", { class: "group", children });
-function Row({ label, hint, children }) {
-  return /* @__PURE__ */ a3("div", { class: "row", children: [
+function Row({ label, hint, wide = false, children }) {
+  return /* @__PURE__ */ a3("div", { class: cx("row", wide && "is-wide"), children: [
     /* @__PURE__ */ a3("span", { class: "row-label", children: [
       /* @__PURE__ */ a3("span", { children: label }),
       hint && /* @__PURE__ */ a3("span", { class: "hint", children: hint })
@@ -5207,6 +5445,7 @@ function DataPage() {
   };
   const menuItems = [
     { label: "重新处理变量", icon: "refresh", disabled: busy, onSelect: run(() => reprocessLatest(confirm)) },
+    ...readExtraModel().enabled ? [{ label: "重新解析变量", icon: "chip", disabled: busy, onSelect: run(() => parseAgain(confirm)) }] : [],
     {
       label: "重演楼层…",
       icon: "history",
@@ -6924,6 +7163,80 @@ function PackagePage() {
         }
       }
     )
+  ] });
+}
+
+// src/ui/pages/parse.jsx
+function ModelField({ url, model, required, onChange }) {
+  const [list, setList] = d2({ phase: "idle", models: null });
+  const load = async () => {
+    setList({ phase: "loading", models: null });
+    try {
+      const models = await listModels();
+      setList({ phase: models.length > 0 ? "idle" : "error", models: models.length > 0 ? models : null });
+    } catch (error) {
+      logWarn("获取模型列表失败", errorText(error));
+      setList({ phase: "error", models: null });
+    }
+  };
+  const names = list.models && [.../* @__PURE__ */ new Set([...model ? [model] : [], ...list.models])];
+  return /* @__PURE__ */ a3(Row, { wide: true, label: "模型", hint: list.phase === "error" && "获取失败，请检查地址和 KEY", children: names ? /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(Dropdown, { label: "模型", align: "right", value: model, options: names.map((name) => ({ value: name, label: name })), onChange }),
+    /* @__PURE__ */ a3(IconButton, { icon: "edit", label: "手动填写", onClick: () => setList({ phase: "idle", models: null }) })
+  ] }) : /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(
+      "input",
+      {
+        class: cx("input", required && "is-invalid"),
+        type: "text",
+        value: model,
+        "aria-label": "模型",
+        placeholder: url ? "必填" : "默认使用主模型",
+        spellcheck: false,
+        autocapitalize: "none",
+        onInput: (event) => onChange(event.currentTarget.value.trim())
+      }
+    ),
+    /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: !url || list.phase === "loading", onClick: load, children: list.phase === "loading" ? "获取中" : "获取列表" })
+  ] }) });
+}
+function ParsePage() {
+  const [config, setConfig] = d2(readExtraModel);
+  const change = (changes) => {
+    writeExtraModel(changes);
+    setConfig((current2) => ({ ...current2, ...changes }));
+  };
+  const { enabled, url, key, model } = config;
+  return /* @__PURE__ */ a3(Page, { crumb: ["模型解析"], children: [
+    /* @__PURE__ */ a3(Section, { children: /* @__PURE__ */ a3(Group, { children: /* @__PURE__ */ a3(Row, { label: "独立模型解析", hint: "收到回复后另发一次请求更新变量，条例标题须含 [gvu_update]", children: /* @__PURE__ */ a3(Switch, { label: "启用独立模型解析", checked: enabled, onChange: (on) => change({ enabled: on }) }) }) }) }),
+    /* @__PURE__ */ a3(Section, { title: "接口", hint: "不填写时，默认使用酒馆的主模型", children: /* @__PURE__ */ a3(Group, { children: [
+      /* @__PURE__ */ a3(Row, { wide: true, label: "API 地址", children: /* @__PURE__ */ a3(
+        "input",
+        {
+          class: "input",
+          type: "url",
+          value: url,
+          "aria-label": "API 地址",
+          placeholder: "https://example.com/v1",
+          spellcheck: false,
+          autocapitalize: "none",
+          onInput: (event) => change({ url: event.currentTarget.value.trim() })
+        }
+      ) }),
+      /* @__PURE__ */ a3(Row, { wide: true, label: "KEY", hint: key && !url && "填写 API 地址后生效", children: /* @__PURE__ */ a3(
+        "input",
+        {
+          class: "input",
+          type: "password",
+          value: key,
+          "aria-label": "KEY",
+          autocomplete: "new-password",
+          onInput: (event) => change({ key: event.currentTarget.value.trim() })
+        }
+      ) }),
+      /* @__PURE__ */ a3(ModelField, { url, model, required: enabled && url !== "" && model === "", onChange: (name) => change({ model: name }) }, `${url}
+${key}`)
+    ] }) })
   ] });
 }
 
@@ -8953,6 +9266,7 @@ var PAGES = [
   { id: "data", label: "变量", icon: "db", Component: DataPage },
   { id: "package", label: "GVU 包", icon: "box", Component: PackagePage },
   { id: "worldbook", label: "世界书", icon: "book", Component: WorldbookPage },
+  { id: "parse", label: "模型解析", icon: "chip", Component: ParsePage },
   // 设置里打开后才显示
   // meta 标在侧栏项右侧：结构页供世界书作者使用，玩家不必打开
   { id: "schema", label: "结构", icon: "braces", meta: "作者用", Component: SchemaPage },
@@ -9344,7 +9658,7 @@ function destroyPanel() {
 
 // src/ui/entry.js
 var WAND_ITEM_ID = "gvu-wand-item";
-var [REPROCESS, REPLAY, RELOAD, CLEAR_OLD] = MAINTENANCE_NAMES;
+var [REPROCESS, REPLAY, RELOAD, CLEAR_OLD, PARSE] = MAINTENANCE_NAMES;
 var MAINTENANCE_BUTTONS = {
   [REPROCESS]: () => reprocessLatest(hostConfirm),
   [REPLAY]: async () => {
@@ -9352,7 +9666,8 @@ var MAINTENANCE_BUTTONS = {
     if (start !== null) await replayFrom(start, hostConfirm);
   },
   [RELOAD]: reloadInit,
-  [CLEAR_OLD]: () => clearOld(hostConfirm)
+  [CLEAR_OLD]: () => clearOld(hostConfirm),
+  [PARSE]: () => parseAgain(hostConfirm)
 };
 var open = guarded("打开面板", () => openPanel());
 appendInexistentScriptButtons([

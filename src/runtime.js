@@ -1,5 +1,6 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
 import { logError, logWarn } from './debug-log.js';
+import { errorText, readExtraModel, requestUpdate } from './extra-model.js';
 import { hostWindow, isTauriTavern, markWorldbookChanged, tavern as tavernContext, usesManagedChat, worldbookRevision } from './host.js';
 import { notifier } from './toast.js';
 import { tidyText } from './tidy.js';
@@ -11,6 +12,9 @@ import {
   countRegisteredIds,
   extractBlocks,
   editPatch,
+  hasUpdateTag,
+  isPlotOnly,
+  isUpdateOnly,
   matchEntryComment,
   parseStructureEntry,
   readEscapedJson,
@@ -23,6 +27,7 @@ import {
   applyPatch,
   settleBlocks,
   withEditedPatch,
+  withParsedBlocks,
 } from './core.js';
 
 const DISPLAY_CLASS = 'gvu-data';
@@ -39,6 +44,8 @@ const PREPARE_GRACE_MS = 10_000;
 // 延后的改动在生成状态解除后多久内处理
 const TOUCHED_POLL_MS = 1_000;
 const CLEAR_SAVE_ATTEMPTS = 3;
+// 与 MVU 的默认值相同：没有得到可用的更新块时依次重试，最多请求这么多次
+const PARSE_ATTEMPTS = 3;
 
 const state = {
   /** @type {Map<string, object>} 当前聊天生效的声明，键为 ID */
@@ -61,6 +68,9 @@ const state = {
   shiftedFrom: new WeakMap(),
   /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
   round: null,
+  /** 独立模型解析：等待显示后开始或正在进行的一次，见 createParse */
+  parse: null,
+  parseSeq: 0,
   /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
   roundSeq: 0,
   /** 生成前正在准备本轮：SillyTavern 在这之后才设置自己的生成状态 */
@@ -148,7 +158,7 @@ const hostIsGenerating = () => hostWindow.document?.body?.dataset?.generating ==
  * （deactivateSendButtons 设置，解除界面锁定时清除；它在生成前事件之后才设置）。
  */
 export function isGenerating() {
-  return state.preparing || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
+  return state.preparing || isParsing() || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
 }
 
 /**
@@ -211,6 +221,8 @@ async function scanWorldbooks({ quiet = false } = {}) {
       problems.push(`读取世界书“${name}”失败：${error.message}`);
       continue;
     }
+    // 启用的条目中有 [gvu_update] 时，这本书可以交给独立模型解析
+    const split = entries.some(entry => entry.enabled !== false && hasUpdateTag(entry.name));
     const inits = new Map();
     for (const entry of entries) {
       const matched = matchEntryComment(entry.name);
@@ -236,7 +248,7 @@ async function scanWorldbooks({ quiet = false } = {}) {
         problems.push(`ID ${result.decl.id} 同时由“${existing.worldbook}”和“${name}”声明，只加载前者`);
         continue;
       }
-      decls.set(result.decl.id, { ...result.decl, worldbook: name });
+      decls.set(result.decl.id, { ...result.decl, worldbook: name, split });
     }
   }
   if (seq === state.scanSeq && currentChatKey() === chatKey) {
@@ -422,9 +434,15 @@ function isAssistantFloor(messageId) {
  * 生成前：初始化还没有数据的 ID，确定目标楼层，记下本轮生效的声明。不向提示词附加内容：
  * 世界书在这之后才被扫描，作者用宏或 EJS 读到的已是初始化后的数据。
  */
-async function onGenerationAfterCommands(type, _option, dryRun) {
+async function onGenerationAfterCommands(type, option, dryRun) {
   // 并行的 quiet 生成也会走到这里，不能清掉正在进行的一轮
   if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
+  // 酒馆助手的 generate、generateRaw 也发这个事件，选项是空对象（酒馆自己发的总带选项）。
+  // GVU 自己的解析请求，以及回复到达后、结算前其他脚本的请求（如 MVU 的额外模型解析），都不是新的一轮
+  if (Object.keys(option ?? {}).length === 0 && (state.parse?.request || awaitsSettling(state.round))) return;
+  // 上一条回复还在解析时先等它写完，本轮才能读到最新的数据
+  if (state.parse?.request) await state.parse.request;
+  state.parse = null;
   state.round = null;
   const seq = ++state.roundSeq;
   // 聊天身份在第一次等待之前固定：等待期间换了聊天，本轮作废
@@ -453,7 +471,7 @@ async function prepareRound(type, seq, chatKey) {
   // 初始变量写在本轮回复之前的楼层：原地生成时写到目标的上一楼，结算时从那里接续
   initializeMissing(scan.decls, replacesLast ? last - 1 : last);
   const active = withFloorCache(() => activeDecls(scan.decls, foreignFloor));
-  if (type === 'swipe' && replacesLast) withFloorCache(() => resetNewSwipe(last, active));
+  if (type === 'swipe' && replacesLast) withFloorCache(() => resetToParent(last, active));
   // 目标按消息本身记：生成期间删除或插入了更早的楼层时重新定位。新回复是本轮开始时还不存在的消息（重新生成时被删的旧末楼也算已有）
   const round = {
     chatKey,
@@ -470,10 +488,11 @@ async function prepareRound(type, seq, chatKey) {
 }
 
 /**
- * 新建 swipe 时，新候选里已有一份从原来显示的候选整份复制来的变量（2026-12-03 实测，角色卡的 MVU 随后只把自己的 stat_data 换成上一楼的）。
- * 作者用宏读取数据时读的正是这个候选，因此生成前把各 ID 换成上一版数据。
+ * 把某楼当前候选中各 ID 的数据换成上一版：作者用宏读取数据时读的正是这个候选，请求模型前它须是回复发生之前的状态。
+ * 新建 swipe 时，新候选里已有一份从原来显示的候选整份复制来的变量（2026-12-03 实测，角色卡的 MVU 随后只把自己的 stat_data 换成上一楼的）；
+ * 独立模型解析时，本楼可能已按原有的更新块结算过。
  */
-function resetNewSwipe(floor, active) {
+function resetToParent(floor, active) {
   const updates = [...active.values()].map(decl => [decl.id, parentBase(decl, floor)]);
   if (updates.length === 0) return;
   updateVariablesWith(
@@ -519,6 +538,14 @@ function matchesRound(round, messageId, type) {
   const message = tavernContext().chat[messageId];
   if (round.target) return message === round.target;
   return Boolean(message) && !round.existing.has(message);
+}
+
+/** 本轮是否还有回复等着结算：原地生成的目标还在，或新回复已写进聊天。 */
+function awaitsSettling(round) {
+  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
+  if (round.target) return targetFloorOf(round) >= 0;
+  const last = lastMessageId();
+  return Boolean(isAssistantFloor(last)) && !round.existing.has(tavernContext().chat[last]);
 }
 
 /**
@@ -656,8 +683,9 @@ function onGenerationFinished() {
   processTouched();
 }
 
-/** 停止：准备本轮尚未完成时本轮作废（普通的结束事件可能来自并行的 quiet 生成，不据此作废）。 */
-function onGenerationStopped() {
+/** 停止：准备本轮尚未完成时本轮作废（普通的结束事件可能来自并行的 quiet 生成，不据此作废）。酒馆助手停止自己的请求时带请求编号。 */
+function onGenerationStopped(generationId) {
+  if (state.parse?.request && (generationId === undefined || generationId === state.parse.id)) state.parse.stopped = true;
   if (state.preparing) {
     state.preparing = false;
     state.round = null;
@@ -682,6 +710,7 @@ function processTouched() {
 
 /**
  * 按本轮生效的 ID 结算目标楼层。原地生成（新建 swipe、续写）的候选已被删除、换了位置或已切走时不结算，改为重算当前候选并提示。
+ * @returns {boolean} 是否按本轮结算了
  */
 function settleRound(round, messageId) {
   if (round.target) {
@@ -689,10 +718,11 @@ function settleRound(round, messageId) {
     if (round.lost || target !== round.target || (target.swipe_id ?? 0) !== round.swipeId) {
       if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选回复有变化，GVU 没有结算这次回复，请核对数据`]);
       ensureFloorConsistent(messageId);
-      return;
+      return false;
     }
   }
   withFloorCache(() => settleFloor(messageId, round.decls));
+  return true;
 }
 
 /** 收到回复：先按设置整理排版。属于本轮的目标楼层时按本轮生效的 ID 结算，其余情况（开场白、命令插入的消息等）只重算已生效的 ID。 */
@@ -705,13 +735,171 @@ async function onMessageReceived(messageId, type) {
     state.round = null;
     state.preparedAt = 0;
     state.touched.delete(tavernContext().chat[messageId]);
-    settleRound(round, messageId);
+    if (settleRound(round, messageId) && readExtraModel().enabled) queueParse(messageId, round.decls);
   } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
     // 生成失败时收不到回复，本轮会一直留着；生成结束后插入的消息与没有本轮时相同处理
     ensureFloorConsistent(messageId);
   }
   // 生成期间同一聊天中插入的消息（如其他扩展插入的）：它不是本轮的目标，不结算
   renderDisplay(messageId);
+}
+
+// ── 独立模型解析（设计草稿第十五节） ──
+
+/** 当前聊天有解析请求还没有写回。 */
+const isParsing = () => Boolean(state.parse?.request) && state.parse.chatKey === currentChatKey();
+
+const splitDecls = decls => new Map([...decls].filter(([, decl]) => decl.split));
+
+/**
+ * 一次解析：目标是某条消息的当前候选。building 表示正在组装请求的提示词，此时扫描世界书按解析请求分流条目；
+ * active 是本次请求中触发了更新条例的 ID，一个都没有时不必请求。
+ */
+function createParse(messageId, decls) {
+  const message = tavernContext().chat[messageId];
+  return {
+    message, swipeId: message.swipe_id ?? 0, chatKey: currentChatKey(), decls,
+    id: null, building: false, active: new Set(), stopped: false, idle: false, updated: false, request: null,
+  };
+}
+
+/** 目标消息的楼层号；换了聊天、切换了候选或消息已删除时为 -1。 */
+function parseFloor(parse) {
+  if (parse.chatKey !== currentChatKey() || (parse.message.swipe_id ?? 0) !== parse.swipeId) return -1;
+  return tavernContext().chat.indexOf(parse.message);
+}
+
+/** 收到回复并结算后登记，等酒馆显示完回复再请求（onReplyRendered）：非流式回复此时还没有显示。 */
+function queueParse(messageId, decls) {
+  const split = splitDecls(decls);
+  // 请求出错时正文可能是空的，或只有占位的省略号
+  const text = stripStatusPlaceholders(isAssistantFloor(messageId)?.message ?? '').trim();
+  if (split.size > 0 && text !== '' && text !== '...') state.parse = createParse(messageId, split);
+}
+
+/**
+ * 酒馆显示回复后开始解析。酒馆会等监听函数执行完才结束本次生成，其间显示停止按钮。
+ * 酒馆助手刷新楼层时也发这个事件，但只带楼层号：那时其他脚本可能还在处理这条回复（如 MVU 正在请求它的额外模型），不能开始。
+ */
+async function onReplyRendered(messageId, ...rest) {
+  renderDisplay(messageId);
+  const parse = state.parse;
+  if (rest.length === 0 || !parse || parse.request || parse.message !== tavernContext().chat[messageId]) return;
+  // 解析要等一段时间，先保存回复，其间关闭页面不会丢失。候选的正文还没有同步时保存会留下空候选，跳过
+  const { message } = parse;
+  if (!message.swipes || message.swipes[parse.swipeId] === message.mes) await tavernContext().saveChat();
+  await startParse(parse);
+}
+
+/** 解析并提示结果。 */
+function startParse(parse) {
+  // 先登记再开始：请求发出的事件会立即回到这里，靠它认出是自己的请求
+  parse.request = Promise.resolve().then(guarded('变量解析', async () => {
+    let result;
+    try {
+      result = await runParse(parse);
+    } finally {
+      state.parse = null;
+    }
+    const { floor, missing, failure } = result;
+    if (floor >= 0) renderDisplay(floor);
+    if (floor < 0) notifier?.warning('回复已变化，本次变量解析作废', 'GVU');
+    // 没有触发条例时由 GVU 停止请求，不是玩家停止的
+    else if (parse.stopped && !parse.idle) notifier?.info('已停止变量解析', 'GVU');
+    else if (missing.length > 0) notifier?.error(`第 ${floor} 楼的 ${missing.join('、')} 未更新：${failure}`, 'GVU 变量解析失败');
+  }));
+  return parse.request;
+}
+
+/**
+ * 请求解析模型，把得到的更新块写进正文末尾，再按正文结算。请求期间本楼的数据是上一版的，没有得到更新块时按原有正文结算回来。
+ * @returns {Promise<{floor: number, missing: string[], failure: string | null}>} missing 是触发了条例却没有得到更新块的 ID
+ */
+async function runParse(parse) {
+  const parsed = new Map();
+  let failure = null;
+  const start = parseFloor(parse);
+  if (start >= 0) withFloorCache(() => resetToParent(start, parse.decls));
+  for (let attempt = 0; attempt < PARSE_ATTEMPTS && parseFloor(parse) >= 0; attempt += 1) {
+    parse.id = `gvu-parse-${Date.now()}-${++state.parseSeq}`;
+    parse.building = true;
+    parse.active = new Set();
+    try {
+      const reply = await requestUpdate(parse.id);
+      // 思考过程中可能先打了草稿，同一 ID 以最后一个能结算的块为准
+      for (const block of blocksIn(reply)) {
+        if (parse.decls.has(block.id) && !block.error) parsed.set(block.id, reply.slice(block.start, block.end));
+      }
+      failure = '模型没有返回可用的更新块';
+    } catch (error) {
+      if (parse.idle || parse.stopped) break;
+      failure = errorText(error);
+      logWarn(`变量解析请求失败（第 ${attempt + 1} 次）：${failure}`);
+    } finally {
+      parse.building = false;
+    }
+    if (parse.stopped || [...parse.active].every(id => parsed.has(id))) break;
+  }
+  const floor = parseFloor(parse);
+  if (floor < 0) return { floor, missing: [], failure };
+  let message;
+  if (parsed.size > 0) {
+    message = withParsedBlocks(isAssistantFloor(floor).message, parsed);
+    await setChatMessages([{ message_id: floor, message }], { refresh: 'none' });
+  }
+  withFloorCache(() => settleFloor(floor, parse.decls));
+  // 写好变量后再刷新，状态栏读到的才是新数据
+  if (parsed.size > 0) await setChatMessages([{ message_id: floor, message }], { refresh: 'affected' });
+  const expected = parse.active.size > 0 || parse.idle ? parse.active : new Set(parse.decls.keys());
+  const missing = [...expected].filter(id => !parsed.has(id));
+  parse.updated = parsed.size > 0 && missing.length === 0;
+  return { floor, missing, failure };
+}
+
+/**
+ * 按请求分流世界书条目，原地删除四组条目中不该发送的（MVU 见 filter_entries.ts）。只动有 [gvu_update] 条目的 GVU 世界书：
+ * - 平常的请求：开启独立模型解析时，去掉只给解析模型的条目；
+ * - 解析请求：只留这些世界书，并去掉只给正文模型的条目。角色卡等其他世界书里可能有 MVU 的更新条例，不能带上。
+ */
+function routeEntries(lores) {
+  const parsing = state.parse?.building === true;
+  if (!parsing && !readExtraModel().enabled) return;
+  const books = new Set([...splitDecls(parsing ? state.parse.decls : state.decls).values()].map(decl => decl.worldbook));
+  const keeps = parsing
+    ? entry => books.has(entry.world) && !isPlotOnly(entry.comment)
+    : entry => !books.has(entry.world) || !isUpdateOnly(entry.comment);
+  for (const entries of Object.values(lores)) entries.splice(0, entries.length, ...entries.filter(keeps));
+}
+
+function onEntriesActivated(entries) {
+  if (!state.parse?.building) return;
+  const books = new Set(entries.filter(entry => hasUpdateTag(entry.comment)).map(entry => entry.world));
+  for (const decl of state.parse.decls.values()) if (books.has(decl.worldbook)) state.parse.active.add(decl.id);
+}
+
+/** 解析请求的提示词已组装好、即将发出：没有触发任何更新条例（如条例由关键词触发）时不发。 */
+function onPromptBuilt(_data, dryRun) {
+  const parse = state.parse;
+  if (dryRun || !parse?.building) return;
+  parse.building = false;
+  parse.idle = parse.active.size === 0;
+  if (parse.idle) stopGenerationById(parse.id);
+  else notifier?.info('正在解析变量', 'GVU');
+}
+
+/** 重新解析最新一楼：丢弃本楼原有的更新块，按上一楼的数据重新请求。 */
+export async function parseLatest() {
+  await rescanIdle();
+  const floor = lastMessageId();
+  if (floor < 1 || !isAssistantFloor(floor)) throw new Error('最新一楼不是 AI 回复');
+  const split = splitDecls(withFloorCache(() => activeDecls(state.decls, floor)));
+  if (split.size === 0) throw new Error('没有可单独解析的世界书，更新条例的标题须含 [gvu_update]');
+  const parse = createParse(floor, split);
+  state.parse = parse;
+  await startParse(parse);
+  if (parse.idle) notifier?.info('本楼没有触发更新条例，变量不变', 'GVU');
+  else if (parse.updated) notifier?.success(`已重新解析第 ${floor} 楼的变量`, 'GVU');
+  await tavernContext().saveChat();
 }
 
 // ── 清除指定 ID（设计草稿第十一节） ──
@@ -858,18 +1046,23 @@ function assertIdle() {
   if (state.declsChat !== currentChatKey()) throw new Error('世界书尚未读取完成，请稍后再试');
 }
 
+/** 作者改了世界书后常直接重算：先按最新的结构和初始变量重新读取。 */
+async function rescanIdle() {
+  assertIdle();
+  const chatKey = currentChatKey();
+  const scan = await scanWorldbooks();
+  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重试');
+  assertIdle();
+  return chatKey;
+}
+
 /**
  * 从 start 楼起到最新一楼，依次按上一楼的数据重新结算各 AI 楼层当前回复中的更新块（对标 MVU 的“重演楼层”；
  * start 为最新一楼时即“重新处理变量”）。只改已挂载的 ID，其他回复候选不动。
  * @returns {Promise<{floors: number}>}
  */
 export async function replayFloors(start) {
-  assertIdle();
-  // 作者改了世界书后常直接重演：先按最新的结构和初始变量重新读取
-  const chatKey = currentChatKey();
-  const scan = await scanWorldbooks();
-  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error('聊天已切换，请重试');
-  assertIdle();
+  const chatKey = await rescanIdle();
   const last = lastMessageId();
   if (last < 0) throw new Error('当前聊天没有楼层');
   if (!Number.isInteger(start) || start < 0 || start > last) throw new Error(`楼层应在 0 到 ${last} 之间`);
@@ -1319,7 +1512,10 @@ eventOn(tavern_events.MESSAGE_SWIPED, guarded('重算楼层', messageId => reche
 eventOn(tavern_events.MESSAGE_UPDATED, guarded('刷新楼层显示', onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded('删除候选', onSwipeDeleted));
 eventOn(tavern_events.WORLDINFO_UPDATED, markWorldbookChanged);
-eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED, guarded('显示数据', messageId => renderDisplay(messageId)));
+eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED, guarded('显示数据', onReplyRendered));
+eventOn(tavern_events.WORLDINFO_ENTRIES_LOADED, routeEntries);
+eventOn(tavern_events.WORLD_INFO_ACTIVATED, onEntriesActivated);
+eventOn(tavern_events.GENERATE_AFTER_DATA, onPromptBuilt);
 eventOn(tavern_events.MORE_MESSAGES_LOADED, guarded('显示数据', renderAllDisplays));
 /** 重新扫描当前聊天的世界书，重算最后一楼并刷新显示。 */
 const refreshChat = guarded('切换聊天', async () => {
@@ -1336,6 +1532,10 @@ const refreshChat = guarded('切换聊天', async () => {
   renderAllDisplays();
 });
 
+// 换了聊天，还在进行的解析请求已无处可写
+eventOn(tavern_events.CHAT_CHANGED, () => {
+  if (state.parse?.request && state.parse.chatKey !== currentChatKey()) stopGenerationById(state.parse.id);
+});
 eventOn(tavern_events.CHAT_CHANGED, refreshChat);
 
 // 脚本载入（含重新启用）与打开聊天相同处理：脚本停用期间被编辑的楼层也按正文重算

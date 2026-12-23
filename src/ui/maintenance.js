@@ -1,8 +1,8 @@
-// 对标 MVU 的修复操作：重新处理最新一楼、从某楼起重演、重新读取初始变量、清理旧楼层。面板和脚本按钮共用，结果用提示告知。
+// 对标 MVU 的修复操作：重新处理或重新解析最新一楼、从某楼起重演、重新读取初始变量、清理旧楼层。面板和脚本按钮共用，结果用提示告知。
 import { logWarn } from '../debug-log.js';
 import { hostDocument, tavern } from '../host.js';
 import { notifier } from '../toast.js';
-import { clearOldFloors, lastMessageId, reloadInitialData, replayFloors } from '../runtime.js';
+import { clearOldFloors, lastMessageId, parseLatest, reloadInitialData, replayFloors } from '../runtime.js';
 
 /** @typedef {(options: {title: string, body?: string, confirmLabel?: string, danger?: boolean}) => Promise<boolean>} Confirm */
 
@@ -25,6 +25,16 @@ export async function replayFrom(start, confirm) {
   const valid = Number.isInteger(start) && start >= 0 && start <= last;
   if (valid && !(await confirm({ title: `从第 ${start} 楼重演？`, body: `将按正文重算 ${last - start + 1} 个楼层的 GVU 数据。`, confirmLabel: '重演' }))) return;
   notifyReplay(await replayFloors(start));
+}
+
+/** @param {Confirm} confirm */
+export async function parseAgain(confirm) {
+  const ok = await confirm({
+    title: '重新解析变量？',
+    body: `将丢弃第 ${lastMessageId()} 楼现有的 GVU 更新，并重新请求模型解析。`,
+    confirmLabel: '解析',
+  });
+  if (ok) await parseLatest();
 }
 
 export async function reloadInit() {

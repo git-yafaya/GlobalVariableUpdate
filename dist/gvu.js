@@ -3113,6 +3113,22 @@ function parentBase(decl, floor) {
   }
   return data;
 }
+function writeRecords(floor, updates) {
+  if (updates.length === 0) return;
+  updateVariablesWith(
+    (variables) => {
+      const registry = { ...variables[REGISTRY_KEY] ?? {} };
+      for (const { id, data } of updates) {
+        variables[id] = data;
+        registry[id] = { 协议: PROTOCOL_VERSION };
+      }
+      variables[REGISTRY_KEY] = registry;
+      return variables;
+    },
+    { type: "message", message_id: floor }
+  );
+  state.floorCache?.delete(floor);
+}
 function initializeMissing(decls, floor) {
   while (floor >= 0 && isToolFloor(floor)) floor -= 1;
   if (floor < 0 || floor > lastMessageId() || decls.size === 0) return [];
@@ -3127,19 +3143,7 @@ function initializeMissing(decls, floor) {
       return { id: decl.id, data: settleBlocks(decl, parentBase(decl, floor), blocks).data };
     })
   );
-  updateVariablesWith(
-    (variables) => {
-      const registry = { ...variables[REGISTRY_KEY] ?? {} };
-      for (const update of updates) {
-        variables[update.id] = update.data;
-        registry[update.id] = { 协议: PROTOCOL_VERSION };
-      }
-      variables[REGISTRY_KEY] = registry;
-      return variables;
-    },
-    { type: "message", message_id: floor }
-  );
-  state.floorCache?.delete(floor);
+  writeRecords(floor, updates);
   if (text !== void 0 && !isGenerating()) placeStatusPlaceholders(floor);
   return updates.map((update) => update.id);
 }
@@ -3210,7 +3214,10 @@ async function prepareRound(type, seq, chatKey) {
   const foreignFloor = type === "regenerate" && replacesLast ? last - 1 : last;
   initializeMissing(scan.decls, replacesLast ? last - 1 : last);
   const active = withFloorCache(() => activeDecls(scan.decls, foreignFloor));
-  if (type === "swipe" && replacesLast) withFloorCache(() => resetToParent(last, active));
+  withFloorCache(() => {
+    if (type === "swipe" && replacesLast && macroFloor(last) === last) resetToParent(last, active);
+    else carryToMacroFloor(foreignFloor, active);
+  });
   const round = {
     chatKey,
     target: replacesLast && type !== "regenerate" ? chat[last] : null,
@@ -3223,21 +3230,26 @@ async function prepareRound(type, seq, chatKey) {
   state.round = round;
 }
 function resetToParent(floor, active) {
-  const updates = [...active.values()].map((decl) => [decl.id, parentBase(decl, floor)]);
-  if (updates.length === 0) return;
-  updateVariablesWith(
-    (variables) => {
-      const registry = { ...variables[REGISTRY_KEY] ?? {} };
-      for (const [id, data] of updates) {
-        variables[id] = data;
-        registry[id] = { 协议: PROTOCOL_VERSION };
-      }
-      variables[REGISTRY_KEY] = registry;
-      return variables;
-    },
-    { type: "message", message_id: floor }
-  );
-  state.floorCache?.delete(floor);
+  writeRecords(floor, [...active.values()].map((decl) => ({ id: decl.id, data: parentBase(decl, floor) })));
+}
+function macroFloor(floor) {
+  const { chat } = tavern();
+  const variablesAt = (index) => chat[index].variables?.[chat[index].swipe_id ?? 0];
+  while (floor >= 0 && (typeof variablesAt(floor) !== "object" || variablesAt(floor) === null)) floor -= 1;
+  return floor;
+}
+function carryToMacroFloor(from, active) {
+  const floor = macroFloor(from);
+  if (floor < 0 || isToolFloor(floor)) return;
+  const settled = isAssistantFloor(floor) ? readFloorVariables(floor) : {};
+  const due = [...active.values()].filter((decl) => !ownRecord(settled, decl.id) && !isForeignAt(floor, decl.id));
+  writeRecords(floor, due.map((decl) => ({ id: decl.id, data: parentBase(decl, floor + 1) })));
+}
+function onUserMessageRendered(messageId) {
+  const floor = Number(messageId);
+  if (floor !== lastMessageId() || state.declsChat !== currentChatKey()) return;
+  initializeMissing(state.decls, floor);
+  withFloorCache(() => carryToMacroFloor(floor, state.decls));
 }
 function activeDecls(decls, foreignFloor) {
   const active = /* @__PURE__ */ new Map();
@@ -3281,19 +3293,7 @@ function settleFloor(messageId, decls, batch) {
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;
-  updateVariablesWith(
-    (variables) => {
-      const registry = { ...variables[REGISTRY_KEY] ?? {} };
-      for (const update of updates) {
-        variables[update.id] = update.data;
-        registry[update.id] = { 协议: PROTOCOL_VERSION };
-      }
-      variables[REGISTRY_KEY] = registry;
-      return variables;
-    },
-    { type: "message", message_id: messageId }
-  );
-  state.floorCache?.delete(messageId);
+  writeRecords(messageId, updates);
   placeStatusPlaceholders(messageId, void 0, batch);
   return complete;
 }
@@ -3693,7 +3693,7 @@ async function clearOldFloors() {
   assertIdle();
   const recent = [];
   for (let floor = lastMessageId(); floor >= 0 && recent.length < 2; floor -= 1) {
-    if (Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
+    if (isAssistantFloor(floor) && Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
   }
   if (recent.length < 2) return { changed: 0, keptFrom: null };
   const changed = clearRegisteredIds(tavern().chat, null, recent[1], (message, ids) => {
@@ -3990,6 +3990,7 @@ eventOn(tavern_events.GENERATE_AFTER_COMBINE_PROMPTS, stripPlaceholdersFromText)
 eventOn(tavern_events.GENERATION_ENDED, guarded("生成结束", onGenerationFinished));
 eventOn(tavern_events.GENERATION_STOPPED, guarded("生成停止", onGenerationStopped));
 eventOn(tavern_events.MESSAGE_RECEIVED, guarded("结算更新块", onMessageReceived));
+eventMakeFirst(tavern_events.USER_MESSAGE_RENDERED, guarded("补写玩家楼层", onUserMessageRendered));
 eventOn(tavern_events.MESSAGE_SWIPED, guarded("重算楼层", (messageId) => recheckFloor(Number(messageId))));
 eventOn(tavern_events.MESSAGE_UPDATED, guarded("刷新楼层显示", onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded("删除候选", onSwipeDeleted));

@@ -294,7 +294,7 @@ function ownRecord(variables, id) {
 
 /**
  * 取 beforeFloor 之前最近一个含该 ID 数据与登记的楼层，优先 AI 楼层。
- * 发送时卡的 MVU 或提示词模板会把上一楼的变量整份复制到用户楼层，编辑更早的楼层后这份副本就过时了；
+ * 用户楼层中的数据是发送时补写或由其他扩展复制的副本，编辑更早的楼层后就过时了；
  * 只在之前没有 AI 楼层的记录时（例如初始变量写在末尾的用户楼层）才用用户楼层的记录。
  */
 function findParentRecord(id, beforeFloor) {
@@ -339,6 +339,25 @@ function parentBase(decl, floor) {
   return data;
 }
 
+/** 把各 ID 的数据连同登记写进某楼当前候选，其他键不动。 */
+function writeRecords(floor, updates) {
+  if (updates.length === 0) return;
+  updateVariablesWith(
+    variables => {
+      const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
+      for (const { id, data } of updates) {
+        variables[id] = data;
+        // 未登记的同名键会被当成其他扩展的
+        registry[id] = { 协议: PROTOCOL_VERSION };
+      }
+      variables[REGISTRY_KEY] = registry;
+      return variables;
+    },
+    { type: 'message', message_id: floor },
+  );
+  state.floorCache?.delete(floor);
+}
+
 /**
  * 与 MVU 相同：已挂载的 ID 在聊天中还没有数据时，立即把初始变量写入 floor，不等模型回复，出错也在发送前提示。
  * 之前的正文中已有它的更新块时（旧楼层的数据被清除），按正文重建。聊天中途挂载与新开局相同处理。
@@ -360,19 +379,7 @@ function initializeMissing(decls, floor) {
       return { id: decl.id, data: settleBlocks(decl, parentBase(decl, floor), blocks).data };
     }),
   );
-  updateVariablesWith(
-    variables => {
-      const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
-      for (const update of updates) {
-        variables[update.id] = update.data;
-        registry[update.id] = { 协议: PROTOCOL_VERSION };
-      }
-      variables[REGISTRY_KEY] = registry;
-      return variables;
-    },
-    { type: 'message', message_id: floor },
-  );
-  state.floorCache?.delete(floor);
+  writeRecords(floor, updates);
   // 生成前的初始化不改正文：续写会读取该楼正文，等收到回复结算时再补
   if (text !== undefined && !isGenerating()) placeStatusPlaceholders(floor);
   return updates.map(update => update.id);
@@ -471,7 +478,10 @@ async function prepareRound(type, seq, chatKey) {
   // 初始变量写在本轮回复之前的楼层：原地生成时写到目标的上一楼，结算时从那里接续
   initializeMissing(scan.decls, replacesLast ? last - 1 : last);
   const active = withFloorCache(() => activeDecls(scan.decls, foreignFloor));
-  if (type === 'swipe' && replacesLast) withFloorCache(() => resetToParent(last, active));
+  withFloorCache(() => {
+    if (type === 'swipe' && replacesLast && macroFloor(last) === last) resetToParent(last, active);
+    else carryToMacroFloor(foreignFloor, active);
+  });
   // 目标按消息本身记：生成期间删除或插入了更早的楼层时重新定位。新回复是本轮开始时还不存在的消息（重新生成时被删的旧末楼也算已有）
   const round = {
     chatKey,
@@ -489,26 +499,39 @@ async function prepareRound(type, seq, chatKey) {
 
 /**
  * 把某楼当前候选中各 ID 的数据换成上一版：作者用宏读取数据时读的正是这个候选，请求模型前它须是回复发生之前的状态。
- * 新建 swipe 时，新候选里已有一份从原来显示的候选整份复制来的变量（2026-12-03 实测，角色卡的 MVU 随后只把自己的 stat_data 换成上一楼的）；
- * 独立模型解析时，本楼可能已按原有的更新块结算过。
+ * 新建 swipe 时，新候选里可能已有一份从原来显示的候选整份复制来的变量；独立模型解析时，本楼可能已按原有的更新块结算过。
  */
 function resetToParent(floor, active) {
-  const updates = [...active.values()].map(decl => [decl.id, parentBase(decl, floor)]);
-  if (updates.length === 0) return;
-  updateVariablesWith(
-    variables => {
-      const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
-      for (const [id, data] of updates) {
-        variables[id] = data;
-        // 仍须登记：未登记的同名键会被当成其他扩展的
-        registry[id] = { 协议: PROTOCOL_VERSION };
-      }
-      variables[REGISTRY_KEY] = registry;
-      return variables;
-    },
-    { type: 'message', message_id: floor },
-  );
-  state.floorCache?.delete(floor);
+  writeRecords(floor, [...active.values()].map(decl => ({ id: decl.id, data: parentBase(decl, floor) })));
+}
+
+/** 酒馆助手的宏读取的楼层：从 floor 往前，最近一个当前候选有变量的楼层；没有时为 -1（JS-Slash-Runner 的 src/function/macro_like.ts）。 */
+function macroFloor(floor) {
+  const { chat } = tavernContext();
+  const variablesAt = index => chat[index].variables?.[chat[index].swipe_id ?? 0];
+  while (floor >= 0 && (typeof variablesAt(floor) !== 'object' || variablesAt(floor) === null)) floor -= 1;
+  return floor;
+}
+
+/**
+ * 让宏读到各 ID 此刻的数据：新版 MVU 会往玩家楼层写变量，但只写自己的键，宏停在那一楼就读不到 GVU 的数据，在此补上。
+ * 不写没有变量的楼层：宏会改读那一楼，反而读不到其他脚本写在更早楼层的变量。AI 楼层已有的数据不动。
+ */
+function carryToMacroFloor(from, active) {
+  const floor = macroFloor(from);
+  if (floor < 0 || isToolFloor(floor)) return;
+  const settled = isAssistantFloor(floor) ? readFloorVariables(floor) : {};
+  const due = [...active.values()].filter(decl => !ownRecord(settled, decl.id) && !isForeignAt(floor, decl.id));
+  writeRecords(floor, due.map(decl => ({ id: decl.id, data: parentBase(decl, floor + 1) })));
+}
+
+/** 玩家的消息在生成前准备之后才放进聊天。显示时 MVU 已在这一楼写完自己的变量，此时补上，显示和提示词中的宏都能读到。 */
+function onUserMessageRendered(messageId) {
+  const floor = Number(messageId);
+  if (floor !== lastMessageId() || state.declsChat !== currentChatKey()) return;
+  // 没有开场白的聊天，准备时还没有楼层可写初始变量
+  initializeMissing(state.decls, floor);
+  withFloorCache(() => carryToMacroFloor(floor, state.decls));
 }
 
 /** 本轮生效的各 ID：与其他扩展的同名键冲突的跳过。 */
@@ -573,19 +596,7 @@ function settleFloor(messageId, decls, batch) {
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;
-  updateVariablesWith(
-    variables => {
-      const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
-      for (const update of updates) {
-        variables[update.id] = update.data;
-        registry[update.id] = { 协议: PROTOCOL_VERSION };
-      }
-      variables[REGISTRY_KEY] = registry;
-      return variables;
-    },
-    { type: 'message', message_id: messageId },
-  );
-  state.floorCache?.delete(messageId);
+  writeRecords(messageId, updates);
   placeStatusPlaceholders(messageId, undefined, batch);
   return complete;
 }
@@ -1087,7 +1098,7 @@ export async function replayFloors(start) {
 }
 
 /**
- * 用户楼层中复制来的 GVU 数据（发送时由提示词模板或卡的 MVU 复制）按上一版数据刷新：
+ * 用户楼层中的 GVU 数据（发送时由基座补写，或由提示词模板、旧版 MVU 复制）按上一版数据刷新：
  * 作者用宏或 EJS 读数据时，读的是最近一个有变量的楼层，过时的副本会被发给模型。只改已有副本的已登记 ID。
  */
 function refreshCopies(floor) {
@@ -1106,7 +1117,7 @@ function refreshCopies(floor) {
 }
 
 /**
- * 删除旧楼层（全部回复候选）中 GVU 的数据和登记，只保留最近两个有 GVU 数据的楼层及其之后的楼层，减小聊天文件。
+ * 删除旧楼层（全部回复候选）中 GVU 的数据和登记，只保留最近两个有 GVU 数据的 AI 楼层及其之后的楼层，减小聊天文件。
  * 保留两个：重新生成最新回复时要从上一个记录接续。之后需要更早的数据时，按正文中的更新块重建。
  * @returns {Promise<{changed: number, keptFrom: number | null}>}
  */
@@ -1114,7 +1125,7 @@ export async function clearOldFloors() {
   assertIdle();
   const recent = [];
   for (let floor = lastMessageId(); floor >= 0 && recent.length < 2; floor -= 1) {
-    if (Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
+    if (isAssistantFloor(floor) && Object.keys(readFloorVariables(floor)[REGISTRY_KEY] ?? {}).length > 0) recent.push(floor);
   }
   if (recent.length < 2) return { changed: 0, keptFrom: null };
   const changed = clearRegisteredIds(tavernContext().chat, null, recent[1], (message, ids) => {
@@ -1508,6 +1519,8 @@ eventOn(tavern_events.GENERATE_AFTER_COMBINE_PROMPTS, stripPlaceholdersFromText)
 eventOn(tavern_events.GENERATION_ENDED, guarded('生成结束', onGenerationFinished));
 eventOn(tavern_events.GENERATION_STOPPED, guarded('生成停止', onGenerationStopped));
 eventOn(tavern_events.MESSAGE_RECEIVED, guarded('结算更新块', onMessageReceived));
+// 须先于酒馆助手把显示中的宏换成数据
+eventMakeFirst(tavern_events.USER_MESSAGE_RENDERED, guarded('补写玩家楼层', onUserMessageRendered));
 eventOn(tavern_events.MESSAGE_SWIPED, guarded('重算楼层', messageId => recheckFloor(Number(messageId))));
 eventOn(tavern_events.MESSAGE_UPDATED, guarded('刷新楼层显示', onMessageUpdated));
 eventOn(tavern_events.MESSAGE_SWIPE_DELETED, guarded('删除候选', onSwipeDeleted));

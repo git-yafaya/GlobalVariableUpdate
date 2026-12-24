@@ -92,6 +92,7 @@ async function setup({ ids = ['aaa'], chat = [] } = {}) {
     $: () => ({ length: 0, each() {}, siblings: () => ({ remove() {} }) }),
     tavern_events: new Proxy({}, { get: (_target, key) => String(key) }),
     eventOn: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+    eventMakeFirst: (event, handler) => handlers.set(event, [handler, ...(handlers.get(event) ?? [])]),
     getGlobalWorldbookNames: () => Object.keys(env.books),
     getWorldbookNames: () => Object.keys(env.books),
     getCharWorldbookNames: () => ({ primary: null, additional: [] }),
@@ -834,6 +835,67 @@ test('发送前挂载的书在生成前写入；原地生成时写在目标的�
 
 // 酒馆中每个楼层的变量按回复候选存为数组
 const slotted = floor => ({ ...floor, variables: [floor.variables], swipe_id: 0 });
+
+/** 酒馆助手的宏读到的值：最近一个当前候选有变量的楼层。 */
+const macroValue = (env, key) => {
+  const floor = env.chat.findLast(message => message.variables?.[message.swipe_id ?? 0]);
+  return floor?.variables[floor.swipe_id ?? 0][key];
+};
+/** 按酒馆的顺序发送一条消息；mvu 为真时像新版 MVU 那样只往这一楼写自己的键。 */
+const sendMessage = async (env, { mvu = true } = {}) => {
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', { force_name2: true }, false);
+  env.chat.push({ role: 'user', message: '继续', ...(mvu && { variables: [{ stat_data: { 好感: 5 } }] }) });
+  await env.emit('MESSAGE_SENT', env.chat.length - 1);
+  await env.emit('USER_MESSAGE_RENDERED', env.chat.length - 1);
+};
+
+test('宏能读到数据：MVU 只往玩家楼层写自己的键时，补上 GVU 的数据，不动 MVU 的键', async () => {
+  const env = await setup({ chat: [slotted(settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] }))] });
+  let seenByHelper;
+  globalThis.eventOn('USER_MESSAGE_RENDERED', () => (seenByHelper = macroValue(env, 'aaa')?.x));
+  await sendMessage(env);
+  assert.equal(seenByHelper, 7, '酒馆助手替换显示中的宏之前已补上');
+  assert.deepEqual(env.chat[1].variables[0].stat_data, { 好感: 5 });
+  env.chat.push(slotted(ai(`正文${set('aaa', 8)}`)));
+  await env.emit('MESSAGE_RECEIVED', 2, 'normal');
+  assert.equal(valueOf(env, 2), 8);
+  // 升级前的聊天：玩家楼层只有 MVU 的键，重新生成时补上回复之前的数据
+  env.chat[1].variables = [{ stat_data: { 好感: 5 } }];
+  await env.emit('GENERATION_AFTER_COMMANDS', 'regenerate', { force_name2: true }, false);
+  assert.equal(valueOf(env, 1), 7);
+});
+
+test('玩家楼层没有变量时不写：其他脚本写在更早楼层的变量仍读得到', async () => {
+  const floor = settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] });
+  floor.variables.foo = '卡的值';
+  const env = await setup({ chat: [slotted(floor)] });
+  await sendMessage(env, { mvu: false });
+  assert.equal(env.chat[1].variables, undefined);
+  assert.equal(macroValue(env, 'foo'), '卡的值');
+  assert.equal(macroValue(env, 'aaa').x, 7);
+});
+
+test('新建 swipe 的候选没有变量时不写：宏改读玩家楼层，MVU 和 GVU 的数据都在', async () => {
+  const reply = settledFloor(`回复${set('aaa', 9)}`, { x: 9, 列表: [] });
+  const env = await setup({
+    chat: [
+      slotted(settledFloor(`前${set('aaa', 7)}`, { x: 7, 列表: [] })),
+      { role: 'user', message: '继续', variables: [{ stat_data: { 好感: 5 } }] },
+      { role: 'assistant', message: reply.message, swipes: [reply.message], swipe_id: 0, variables: [reply.variables] },
+    ],
+  });
+  env.chat[2].swipe_id = 1;
+  await env.emit('GENERATION_AFTER_COMMANDS', 'swipe', { force_name2: true }, false);
+  assert.equal(env.chat[2].variables[1], undefined);
+  assert.equal(macroValue(env, 'aaa').x, 7);
+  assert.deepEqual(macroValue(env, 'stat_data'), { 好感: 5 });
+});
+
+test('没有开场白的聊天：第一条玩家消息放进聊天后写入初始变量', async () => {
+  const env = await setup();
+  await sendMessage(env, { mvu: false });
+  assert.equal(valueOf(env, 0), 1);
+});
 
 test('重演：从指定楼层起按上一楼的数据依次重算', async () => {
   const env = await setup({

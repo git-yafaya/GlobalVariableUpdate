@@ -38,7 +38,7 @@ const range = version.split('.').slice(0, 2).join('.');
 const intro = 'GlobalVarUpdate（GVU）：让全局世界书拥有自己的楼层变量，与角色卡中的 MVU 互不干扰。';
 const scripts = [
   ['latest', 'latest', '始终加载最新发布的版本，更新可能延迟数天。'],
-  [range, `v${range}`, `${range}.x 的更新会自动加载，可能延迟数天；格式有变化的新版本需要把两个地址中的 ${range} 改为新版本号。`],
+  [range, `v${range}`, '只自动加载地址中所写次版本的更新，可能延迟数天；新的次版本可在面板的「设置」页中更新。'],
 ];
 for (const [ref, suffix, note] of scripts) {
   const cdn = host => `https://${host}/gh/${REPO}@${ref}/dist/gvu.js`;

@@ -48,8 +48,8 @@ var hostDocument = hostWindow.document;
 var tavern = () => (globalThis.SillyTavern ?? hostWindow.SillyTavern).getContext();
 var isTauriTavern = () => Boolean(hostWindow.__TAURITAVERN__);
 var usesManagedChat = () => hostWindow.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.() === true;
-function importHostModule(path) {
-  const url = new URL(path, hostDocument.baseURI).href;
+function importHostModule(path2) {
+  const url = new URL(path2, hostDocument.baseURI).href;
   return new hostWindow.Function("url", "return import(url)")(url);
 }
 var worldbookRevision = 0;
@@ -204,6 +204,26 @@ var THEMES = {
     ok: "#5fe39e",
     warn: "#ffd36b",
     err: "#ff6f8f"
+  },
+  // 内容区的配色；外框（侧栏、工具条、页签）的配色和装饰在 noel-style.js
+  noel: {
+    name: "圣诞冬青",
+    scheme: "light",
+    bg: "#faf5ea",
+    sunken: "#f1ebdc",
+    surface: "#fffdf8",
+    hover: "#eee7d6",
+    line: "#e3dac6",
+    lineStrong: "#c9bda3",
+    fg: "#1d2f27",
+    muted: "#53625a",
+    faint: "#80877b",
+    accent: "#a32f38",
+    onAccent: "#fffaf0",
+    tint: "#f3dcd5",
+    ok: "#23704a",
+    warn: "#875400",
+    err: "#b3261e"
   }
 };
 var AUTO_THEME = { light: "fir", dark: "fig" };
@@ -349,6 +369,184 @@ function resolveTheme(pref) {
   if (Object.hasOwn(THEMES, pref)) return { id: pref, style: null };
   return { id: "auto", style: themeVars(hostTheme()) };
 }
+
+// src/ui/noel-style.js
+var NOEL_FRAME = {
+  scheme: "dark",
+  bg: "#1c4a3b",
+  sunken: "#1c4a3b",
+  surface: "#285243",
+  hover: "#335a4a",
+  line: "#406354",
+  lineStrong: "#627e6e",
+  fg: "#fcf6ea",
+  muted: "#cdd1c4",
+  faint: "#9aaa9c",
+  accent: "#efc974",
+  onAccent: "#1d2f27",
+  tint: "#335a4a",
+  ok: "#9be0b0",
+  warn: "#f7bd7d",
+  err: "#ffb3a8"
+};
+var RED = "#d2504c";
+var GOLD = "#f2c75c";
+var GREEN = "#63b981";
+var BLUE = "#a5d3e2";
+var SNOW = "#fffdf8";
+var SNOW_SHADE = "#cddfd8";
+var svgUrl = (width, height, body) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${body}</svg>`)}")`;
+var path = (d3, fill) => `<path d="${d3}" fill="${fill}"/>`;
+var LIGHTS_W = 160;
+var LIGHTS_H = 34;
+var WIRE = '<path d="M0 0Q40 16 80 0Q120 16 160 0" fill="none" stroke="#0f3227" stroke-width="1.4"/>';
+var bulb = ([x2, y3, color]) => `<circle cx="${x2}" cy="${y3 + 9}" r="11" fill="${color}" opacity="0.16"/><circle cx="${x2}" cy="${y3 + 9}" r="7.5" fill="${color}" opacity="0.22"/><rect x="${x2 - 2}" y="${y3}" width="4" height="4" rx="1" fill="#b98f45"/><ellipse cx="${x2}" cy="${y3 + 9}" rx="4" ry="5.6" fill="${color}"/><ellipse cx="${x2 - 1.3}" cy="${y3 + 7}" rx="1" ry="1.9" fill="#fff" opacity="0.65"/>`;
+var BULBS = [[16, 5, RED], [40, 8, GOLD], [64, 5, GREEN], [96, 5, BLUE], [120, 8, RED], [144, 5, GOLD]];
+var lights = (parity) => svgUrl(LIGHTS_W, LIGHTS_H, WIRE + BULBS.filter((_3, i3) => i3 % 2 === parity).map(bulb).join(""));
+var CAP_W = 240;
+var CAP_H = 24;
+var CAP = "M0 7C24 1 44 3 66 6S112 10 138 4S196 2 240 7V13C232 13 230 19 222 19S212 12 200 12S186 21 176 21S166 12 152 13S138 17 130 17S118 11 104 12S92 20 82 20S72 12 58 12S42 18 34 18S22 13 14 13S6 13 0 13Z";
+var cap = svgUrl(CAP_W, CAP_H, `<g transform="translate(0 2.5)">${path(CAP, SNOW_SHADE)}</g>${path(CAP, SNOW)}`);
+var tier = (x2, top, half, height, color) => path(`M${x2} ${top}L${x2 + half} ${top + height}Q${x2} ${top + height * 1.18} ${x2 - half} ${top + height}Z`, color);
+var tierSnow = (x2, top, half, height, part, color) => {
+  const step = half * part / 1.5;
+  const drip = `q${-step / 2} ${height * 0.26} ${-step} 0`;
+  return path(`M${x2} ${top}L${x2 + half * part} ${top + height * part}${drip}${drip}${drip}Z`, color);
+};
+function pine(x2, base, height, color, snow) {
+  const layers = [[0, 0.24, 0.36], [0.24, 0.31, 0.38], [0.5, 0.38, 0.42]];
+  const trunk = `<rect x="${x2 - height * 0.035}" y="${base - height * 0.1}" width="${height * 0.07}" height="${height * 0.12}" fill="#5b4632"/>`;
+  return trunk + layers.map(([top, half, tall]) => [base - height + top * height, half * height, tall * height]).reverse().map(([top, half, tall]) => tier(x2, top, half, tall, color) + (snow ? tierSnow(x2, top, half, tall, 0.5, snow) : "")).join("");
+}
+function star(x2, y3, r3) {
+  const points = Array.from({ length: 10 }, (_3, i3) => {
+    const angle = Math.PI * i3 / 5 - Math.PI / 2;
+    const radius = i3 % 2 ? r3 * 0.46 : r3;
+    return `${(x2 + radius * Math.cos(angle)).toFixed(1)},${(y3 + radius * Math.sin(angle)).toFixed(1)}`;
+  });
+  return `<circle cx="${x2}" cy="${y3}" r="${r3 * 1.9}" fill="${GOLD}" opacity="0.2"/><polygon points="${points.join(" ")}" fill="${GOLD}"/>`;
+}
+var bauble = (x2, y3, color) => `<circle cx="${x2}" cy="${y3}" r="3.4" fill="${color}"/><circle cx="${x2 - 1}" cy="${y3 - 1.1}" r="1" fill="#fff" opacity="0.7"/>`;
+var gift = (x2, y3, w3, h3, box, ribbon) => `<rect x="${x2}" y="${y3}" width="${w3}" height="${h3}" rx="1.5" fill="${box}"/><rect x="${x2 + w3 / 2 - 1.6}" y="${y3}" width="3.2" height="${h3}" fill="${ribbon}"/><path d="M${x2 + w3 / 2} ${y3}q-7 -8 -8 -2t8 2q7 -8 8 -2t-8 2" fill="none" stroke="${ribbon}" stroke-width="1.8"/>`;
+var SCENE_W = 212;
+var SCENE_H = 210;
+var GROUND_H = 62;
+var GROUND = path("M0 160Q46 148 104 157T212 152V210H0Z", SNOW_SHADE) + path("M0 163Q46 151 104 160T212 155V210H0Z", SNOW);
+var ground = svgUrl(SCENE_W, GROUND_H, `<g transform="translate(0 ${GROUND_H - SCENE_H})">${GROUND}</g>`);
+var scene = svgUrl(SCENE_W, SCENE_H, [
+  path("M0 138Q48 112 104 130T212 118V210H0Z", "#2d6351"),
+  pine(24, 150, 62, "#2f6b54", "#e3eee8"),
+  pine(188, 146, 74, "#2f6b54", "#e3eee8"),
+  pine(56, 156, 46, "#38775f", "#e3eee8"),
+  pine(122, 160, 118, "#2f8060", SNOW),
+  star(122, 41, 8),
+  bauble(110, 80, RED),
+  bauble(133, 84, GOLD),
+  bauble(98, 114, GOLD),
+  bauble(120, 108, BLUE),
+  bauble(144, 116, RED),
+  bauble(90, 147, RED),
+  bauble(112, 143, GOLD),
+  bauble(134, 149, BLUE),
+  bauble(154, 146, GOLD),
+  GROUND,
+  gift(150, 146, 20, 16, RED, GOLD),
+  gift(172, 150, 14, 11, GOLD, RED)
+].join(""));
+var FOREST_W = 360;
+var FOREST_H = 110;
+var forest = svgUrl(FOREST_W, FOREST_H, [
+  ...[[30, 58], [92, 74], [150, 52], [214, 80], [282, 62], [332, 66]].map(([x2, h3]) => pine(x2, 100, h3, "#ece6d5").replace(/#5b4632/g, "#ece6d5")),
+  path("M0 96Q90 80 180 94T360 96V110H0Z", "#f1ecdf")
+].join(""));
+var crystal = (x2, y3, r3, color, opacity) => `<g transform="translate(${x2} ${y3})" stroke="${color}" stroke-width="${r3 * 0.16}" stroke-linecap="round" fill="none" opacity="${opacity}">${[0, 60, 120, 180, 240, 300].map((angle) => `<path transform="rotate(${angle})" d="M0 0V${-r3}M0 ${-r3 * 0.55}L${r3 * 0.3} ${-r3 * 0.85}M0 ${-r3 * 0.55}L${-r3 * 0.3} ${-r3 * 0.85}"/>`).join("")}</g>`;
+var dot = (x2, y3, r3, color, opacity) => `<circle cx="${x2}" cy="${y3}" r="${r3}" fill="${color}" opacity="${opacity}"/>`;
+var FAR = 360;
+var NEAR = 520;
+var snowFar = svgUrl(FAR, FAR, [[28, 40, 2], [96, 210, 1.7], [148, 92, 2.4], [200, 300, 1.8], [246, 150, 2.1], [300, 244, 2.5], [334, 30, 1.8], [58, 322, 2.2], [120, 150, 1.5], [270, 60, 1.6]].map(([x2, y3, r3]) => dot(x2, y3, r3, "#fff", 0.75)).join(""));
+var snowNear = svgUrl(NEAR, NEAR, [
+  ...[[40, 180, 4], [190, 420, 3.4], [270, 70, 4.4], [390, 260, 3.6], [480, 470, 4.2], [130, 300, 3.2]].map(([x2, y3, r3]) => dot(x2, y3, r3, "#fff", 0.92)),
+  crystal(110, 60, 10, "#fff", 0.95),
+  crystal(330, 360, 12, "#fff", 0.9),
+  crystal(460, 130, 9, "#fff", 0.95)
+].join(""));
+var snowSide = svgUrl(212, FAR, [[22, 50, 2], [70, 190, 2.6], [120, 90, 1.8], [168, 260, 2.4], [196, 30, 2], [48, 310, 1.8], [146, 340, 2.2]].map(([x2, y3, r3]) => dot(x2, y3, r3, "#fff", 0.5)).join(""));
+var snowMain = svgUrl(NEAR, NEAR, [[70, 90, 9], [210, 330, 12], [330, 150, 8], [450, 420, 11], [120, 470, 8], [480, 60, 10]].map(([x2, y3, r3]) => crystal(x2, y3, r3, "#cfdcd2", 0.9)).join(""));
+var TOP_H = 28;
+var BAR_H = 54;
+var FRAME_LIGHT = "#34705a";
+var PAPER_EDGE = "#e4ebdb";
+var PAPER_R = 16;
+var BANK_W = 170;
+var bank = svgUrl(BANK_W, GROUND_H, path("M0 4C34 -2 70 26 170 62H0Z", SNOW_SHADE) + path("M0 7C34 1 66 30 158 62H0Z", SNOW));
+var ROOT = '.gvu[data-theme="noel"]';
+var DESK = `${ROOT}:not(.is-phone)`;
+var PHONE = `${ROOT}.is-phone`;
+var declare = (theme) => Object.entries(themeVars(theme)).filter(([key]) => key !== "--shadow").map(([key, value]) => `${key}: ${value};`).join(" ");
+var NOEL_CSS = `
+/* 外框：侧栏、工具条、页签用松绿，内容区用奶油白 */
+${ROOT} .side, ${ROOT} .bar, ${ROOT} .toolbar, ${ROOT} .phone-tabs { ${declare(NOEL_FRAME)} background: var(--bg); color: var(--fg); }
+${ROOT} .panel { background: ${NOEL_FRAME.bg}; border-color: ${NOEL_FRAME.bg}; }
+${ROOT} .main { position: relative; overflow: hidden; }
+${ROOT} .bar, ${ROOT} .toolbar { position: relative; z-index: 2; border-bottom: 0; }
+${ROOT} .nav-item[aria-current] > .gvu-ico { color: var(--accent); }
+/* 外框是渐变，选中条和分段控件用半透明的奶油色，在哪一段上都看得清 */
+${ROOT} .nav-pill, ${ROOT} .bar .seg, ${ROOT} .bar .badge { background: rgb(252 246 234 / 0.14); }
+${ROOT} .side .meta { color: var(--muted); }
+
+/* 顶边：积雪压着一串彩灯，工具条整体下移让出位置；不接收点击 */
+${ROOT} .noel { position: absolute; z-index: 3; top: env(safe-area-inset-top); left: 0; right: 0; pointer-events: none; }
+.noel-cap, .noel-lights { position: absolute; left: 0; right: 0; background-repeat: repeat-x; }
+.noel-cap { top: -10px; height: ${CAP_H}px; background-image: ${cap}; }
+.noel-lights { top: 5px; height: ${LIGHTS_H}px; background-image: ${lights(0)}; animation: noel-glow 2.4s ease-in-out infinite alternate; }
+.noel-lights.is-alt { background-image: ${lights(1)}; animation-delay: -2.4s; }
+@keyframes noel-glow { from { opacity: 1; } to { opacity: 0.5; } }
+
+/* 电脑端：积雪高出面板顶边，所以面板不裁切，由左右两栏各自收住圆角 */
+${DESK} .panel { overflow: visible; padding-top: ${TOP_H}px; }
+/* 平铺取整：两端都落在一片的边界上，不出现断口和半只灯 */
+${DESK} .noel-cap, ${DESK} .noel-lights { background-repeat: round no-repeat; }
+${DESK} .noel-cap { left: 4px; right: 4px; border-radius: 10px; }
+${DESK} .side { position: relative; isolation: isolate; overflow: hidden; border-right: 0; border-radius: 0 0 0 13px; }
+${DESK} .main { border-radius: 0 0 13px 0; }
+${DESK} .side::before { content: ""; position: absolute; z-index: -1; top: -${FAR}px; left: 0; right: 0; bottom: 0; background-image: ${snowSide}; animation: noel-far 24s linear infinite; }
+${DESK} .side::after { content: ""; position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; height: ${SCENE_H}px; background: ${scene} bottom / ${SCENE_W}px auto no-repeat; }
+/* “设置”落在雪地上，用回内容区的配色 */
+${DESK} .nav-item.is-bottom { ${declare(THEMES.noel)} color: var(--fg); }
+${DESK} .nav-item.is-bottom[aria-current] { background: var(--hover); }
+@media (max-height: 640px) { ${DESK} .side::after { background-image: ${ground}; } }
+@media (max-height: 767px) { ${DESK} .side:has(.nav-sub:nth-of-type(4))::after { background-image: ${ground}; } }
+
+/* 内容区是一张纸，垫在侧栏和工具条底下；纸上有淡色松林和缓缓落下的雪花 */
+${ROOT} .noel-paper { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+${ROOT} .noel-paper > i { position: absolute; inset: 0; overflow: hidden; background: linear-gradient(to bottom, ${PAPER_EDGE} 56px, ${THEMES.noel.bg} 172px); }
+${ROOT} .noel-paper > i::before { content: ""; position: absolute; inset: -${NEAR}px 0 0; background-image: ${snowMain}; animation: noel-near 46s linear infinite; }
+${ROOT} .noel-paper > i::after { content: ""; position: absolute; inset: 0; background: ${forest} bottom left repeat-x; }
+${DESK} .noel-paper { border-radius: 13px; }
+${DESK} .noel-paper > i { left: ${SCENE_W}px; top: ${TOP_H + BAR_H}px; border-radius: ${PAPER_R}px 0 0 0; background: linear-gradient(to right, ${PAPER_EDGE}, transparent 120px), linear-gradient(to bottom, ${PAPER_EDGE}, transparent 100px), ${THEMES.noel.bg}; box-shadow: 0 0 110px 0 ${FRAME_LIGHT}, 0 0 50px 0 ${FRAME_LIGHT}; }
+${DESK} .noel-paper > i::after { background: ${bank} bottom left no-repeat, ${forest} bottom left repeat-x; }
+${DESK} .side, ${DESK} .bar { background: none; }
+
+/* 面板之外：夜色里的大雪 */
+${DESK} .overlay { isolation: isolate; overflow: hidden; background: rgb(12 34 30 / 0.62); }
+${DESK} .overlay::before, ${DESK} .overlay::after { content: ""; position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; pointer-events: none; }
+${DESK} .overlay::before { top: -${FAR}px; background-image: ${snowFar}; animation: noel-far 22s linear infinite; }
+${DESK} .overlay::after { top: -${NEAR}px; background-image: ${snowNear}; animation: noel-near 18s linear infinite; }
+@keyframes noel-far { to { transform: translateY(${FAR}px); } }
+@keyframes noel-near { to { transform: translateY(${NEAR}px); } }
+
+/* 手机端：顶边留出灯的高度，页签上沿也积一层雪 */
+${PHONE} .panel { padding-top: calc(env(safe-area-inset-top) + ${TOP_H}px); }
+${PHONE} .noel-cap { top: -9px; }
+${PHONE} .toolbar { background: linear-gradient(to bottom, var(--bg) 20%, ${FRAME_LIGHT}); }
+/* 内容区顶边的两个圆角，盖在内容之上 */
+${PHONE} .toolbar::after { content: ""; position: absolute; top: 100%; left: 0; right: 0; height: ${PAPER_R}px; background: radial-gradient(circle at 100% 100%, transparent ${PAPER_R - 0.5}px, ${FRAME_LIGHT} ${PAPER_R}px) left / ${PAPER_R}px 100% no-repeat, radial-gradient(circle at 0 100%, transparent ${PAPER_R - 0.5}px, ${FRAME_LIGHT} ${PAPER_R}px) right / ${PAPER_R}px 100% no-repeat; pointer-events: none; }
+${PHONE} .body { padding-top: 16px; }
+/* 纸从工具条起，到页签的积雪之后为止 */
+${PHONE} .noel-paper > i { top: calc(env(safe-area-inset-top) + ${TOP_H}px); bottom: calc(60px + max(4px, env(safe-area-inset-bottom))); }
+${PHONE} .phone-tabs { position: relative; z-index: 2; border-top: 0; padding-top: 12px; }
+${PHONE} .phone-tabs::before { content: ""; position: absolute; top: -9px; left: 0; right: 0; height: ${CAP_H}px; background: ${cap} repeat-x -90px 0; pointer-events: none; }
+`;
 
 // src/ui/pages/data-style.js
 var DATA_PAGE_CSS = `
@@ -995,6 +1193,7 @@ ${THEME_RULES}
 
 .is-phone .icon-btn { width: var(--tap); height: var(--tap); }
 .is-phone .btn.is-sm { height: var(--tap); }
+.is-phone .btn.is-sm.is-primary { padding: 0 16px; }
 .is-phone .seg { padding: 2px; }
 .is-phone .seg-pill { top: 2px; height: calc(100% - 4px); }
 .is-phone .seg button, .is-phone .seg.is-sm button { height: var(--tap); }
@@ -1029,7 +1228,7 @@ ${PACKAGE_PAGE_CSS}
 ${DEBUG_PAGE_CSS}
 ${SCHEMA_PAGE_CSS}
 ${WORLDBOOK_PAGE_CSS}
-
+${NOEL_CSS}
 /* 系统或面板设置开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {
   .gvu *, .gvu *::before, .gvu *::after { transition: none !important; animation: none !important; }
@@ -1314,13 +1513,13 @@ function isInteger(str) {
   }
   return true;
 }
-function escapePathComponent(path) {
-  if (path.indexOf("/") === -1 && path.indexOf("~") === -1)
-    return path;
-  return path.replace(/~/g, "~0").replace(/\//g, "~1");
+function escapePathComponent(path2) {
+  if (path2.indexOf("/") === -1 && path2.indexOf("~") === -1)
+    return path2;
+  return path2.replace(/~/g, "~0").replace(/\//g, "~1");
 }
-function unescapePathComponent(path) {
-  return path.replace(/~1/g, "/").replace(/~0/g, "~");
+function unescapePathComponent(path2) {
+  return path2.replace(/~1/g, "/").replace(/~0/g, "~");
 }
 function hasUndefined(obj) {
   if (obj === void 0) {
@@ -1505,8 +1704,8 @@ function applyOperation(document2, operation, validateOperation, mutateDocument,
     if (!mutateDocument) {
       document2 = _deepClone(document2);
     }
-    var path = operation.path || "";
-    var keys = path.split("/");
+    var path2 = operation.path || "";
+    var keys = path2.split("/");
     var obj = document2;
     var t3 = 1;
     var len = keys.length;
@@ -1804,7 +2003,7 @@ function generate(observer, invertible) {
   }
   return temp;
 }
-function _generate(mirror, obj, patches, path, invertible) {
+function _generate(mirror, obj, patches, path2, invertible) {
   if (obj === mirror) {
     return;
   }
@@ -1821,27 +2020,27 @@ function _generate(mirror, obj, patches, path, invertible) {
     if (hasOwnProperty(obj, key) && !(obj[key] === void 0 && oldVal !== void 0 && Array.isArray(obj) === false)) {
       var newVal = obj[key];
       if (typeof oldVal == "object" && oldVal != null && typeof newVal == "object" && newVal != null && Array.isArray(oldVal) === Array.isArray(newVal)) {
-        _generate(oldVal, newVal, patches, path + "/" + escapePathComponent(key), invertible);
+        _generate(oldVal, newVal, patches, path2 + "/" + escapePathComponent(key), invertible);
       } else {
         if (oldVal !== newVal) {
           changed = true;
           if (invertible) {
-            patches.push({ op: "test", path: path + "/" + escapePathComponent(key), value: _deepClone(oldVal) });
+            patches.push({ op: "test", path: path2 + "/" + escapePathComponent(key), value: _deepClone(oldVal) });
           }
-          patches.push({ op: "replace", path: path + "/" + escapePathComponent(key), value: _deepClone(newVal) });
+          patches.push({ op: "replace", path: path2 + "/" + escapePathComponent(key), value: _deepClone(newVal) });
         }
       }
     } else if (Array.isArray(mirror) === Array.isArray(obj)) {
       if (invertible) {
-        patches.push({ op: "test", path: path + "/" + escapePathComponent(key), value: _deepClone(oldVal) });
+        patches.push({ op: "test", path: path2 + "/" + escapePathComponent(key), value: _deepClone(oldVal) });
       }
-      patches.push({ op: "remove", path: path + "/" + escapePathComponent(key) });
+      patches.push({ op: "remove", path: path2 + "/" + escapePathComponent(key) });
       deleted = true;
     } else {
       if (invertible) {
-        patches.push({ op: "test", path, value: mirror });
+        patches.push({ op: "test", path: path2, value: mirror });
       }
-      patches.push({ op: "replace", path, value: obj });
+      patches.push({ op: "replace", path: path2, value: obj });
       changed = true;
     }
   }
@@ -1851,7 +2050,7 @@ function _generate(mirror, obj, patches, path, invertible) {
   for (var t3 = 0; t3 < newKeys.length; t3++) {
     var key = newKeys[t3];
     if (!hasOwnProperty(mirror, key) && obj[key] !== void 0) {
-      patches.push({ op: "add", path: path + "/" + escapePathComponent(key), value: _deepClone(obj[key]) });
+      patches.push({ op: "add", path: path2 + "/" + escapePathComponent(key), value: _deepClone(obj[key]) });
     }
   }
 }
@@ -1937,19 +2136,19 @@ var LEAF_PARSERS = [
   [/^str\[\](?:\s*(?:≤|<=)\s*(\d+))?$/, (m3) => ({ type: "str[]", maxItems: toNumber(m3[1]) })],
   [/^enum\s+(.+)$/, (m3) => ({ type: "enum", options: m3[1].split("|").map((option2) => option2.trim()) })]
 ];
-function parseLeaf(source, path = "") {
+function parseLeaf(source, path2 = "") {
   const text = source.trim();
   for (const [pattern, build] of LEAF_PARSERS) {
     const match = text.match(pattern);
     if (!match) continue;
     const leaf = { kind: "leaf", source: text, ...build(match) };
-    if (leaf.min !== void 0 && leaf.min > leaf.max) throw new Error(`${path || "/"}：取值范围下限大于上限`);
+    if (leaf.min !== void 0 && leaf.min > leaf.max) throw new Error(`${path2 || "/"}：取值范围下限大于上限`);
     if (leaf.type === "enum" && (leaf.options.some((option2) => option2 === "") || new Set(leaf.options).size !== leaf.options.length)) {
-      throw new Error(`${path || "/"}：枚举选项不能为空或重复`);
+      throw new Error(`${path2 || "/"}：枚举选项不能为空或重复`);
     }
     return leaf;
   }
-  throw new Error(`${path || "/"}：无法识别的类型“${text}”`);
+  throw new Error(`${path2 || "/"}：无法识别的类型“${text}”`);
 }
 function formatLeaf(leaf) {
   const range = leaf.min === void 0 ? "" : ` ${leaf.min}..${leaf.max}`;
@@ -1968,20 +2167,20 @@ function formatLeaf(leaf) {
   }
   throw new Error(`未知的叶类型：${leaf.type}`);
 }
-function parseNode(raw, path) {
-  if (typeof raw === "string") return parseLeaf(raw, path);
-  if (!isPlainObject(raw)) throw new Error(`${path || "/"}：枝必须写成对象，叶必须写成类型字符串`);
+function parseNode(raw, path2) {
+  if (typeof raw === "string") return parseLeaf(raw, path2);
+  if (!isPlainObject(raw)) throw new Error(`${path2 || "/"}：枝必须写成对象，叶必须写成类型字符串`);
   const keys = Object.keys(raw);
   if (keys.includes("*")) {
-    if (keys.length !== 1) throw new Error(`${path || "/"}：动态枝只能包含一个键“*”`);
-    return { kind: "dynamic", item: parseNode(raw["*"], `${path}/*`) };
+    if (keys.length !== 1) throw new Error(`${path2 || "/"}：动态枝只能包含一个键“*”`);
+    return { kind: "dynamic", item: parseNode(raw["*"], `${path2}/*`) };
   }
-  if (keys.length === 0) throw new Error(`${path || "/"}：枝不能为空`);
+  if (keys.length === 0) throw new Error(`${path2 || "/"}：枝不能为空`);
   const children = {};
   for (const key of keys) {
     const problem = checkName(key);
-    if (problem) throw new Error(`${path || "/"}：${problem}`);
-    children[key] = parseNode(raw[key], `${path}/${key}`);
+    if (problem) throw new Error(`${path2 || "/"}：${problem}`);
+    children[key] = parseNode(raw[key], `${path2}/${key}`);
   }
   return { kind: "branch", children };
 }
@@ -2044,42 +2243,42 @@ function leafProblem(leaf, value) {
   }
   return "未知类型";
 }
-function normalizeValue(node, value, path = "") {
+function normalizeValue(node, value, path2 = "") {
   if (node.kind === "leaf") {
     const coerced = coerceLeaf(node, value);
     const problem = leafProblem(node, coerced);
-    return problem ? { ok: false, error: `${path || "/"}：${problem}` } : { ok: true, value: structuredClone(coerced) };
+    return problem ? { ok: false, error: `${path2 || "/"}：${problem}` } : { ok: true, value: structuredClone(coerced) };
   }
-  if (!isPlainObject(value)) return { ok: false, error: `${path || "/"}：应为对象` };
+  if (!isPlainObject(value)) return { ok: false, error: `${path2 || "/"}：应为对象` };
   const result = {};
   if (node.kind === "dynamic") {
     for (const [key, member] of Object.entries(value)) {
       const problem = checkName(key);
-      if (problem) return { ok: false, error: `${path || "/"}：${problem}` };
-      const child = normalizeValue(node.item, member, `${path}/${key}`);
+      if (problem) return { ok: false, error: `${path2 || "/"}：${problem}` };
+      const child = normalizeValue(node.item, member, `${path2}/${key}`);
       if (!child.ok) return child;
       result[key] = child.value;
     }
     return { ok: true, value: result };
   }
   for (const key of Object.keys(value)) {
-    if (!Object.hasOwn(node.children, key)) return { ok: false, error: `${path}/${key}：不在结构中` };
+    if (!Object.hasOwn(node.children, key)) return { ok: false, error: `${path2}/${key}：不在结构中` };
   }
   for (const [key, child] of Object.entries(node.children)) {
     if (!Object.hasOwn(value, key)) {
       result[key] = defaultValue(child);
       continue;
     }
-    const normalized = normalizeValue(child, value[key], `${path}/${key}`);
+    const normalized = normalizeValue(child, value[key], `${path2}/${key}`);
     if (!normalized.ok) return normalized;
     result[key] = normalized.value;
   }
   return { ok: true, value: result };
 }
-function lenientValue(node, value, path, ignored) {
+function lenientValue(node, value, path2, ignored) {
   if (value === null) return { ok: true, value: defaultValue(node) };
-  if (node.kind === "leaf") return normalizeValue(node, value, path);
-  if (!isPlainObject(value)) return { ok: false, error: `${path || "/"}：应为对象` };
+  if (node.kind === "leaf") return normalizeValue(node, value, path2);
+  if (!isPlainObject(value)) return { ok: false, error: `${path2 || "/"}：应为对象` };
   const inner = (child, member, memberPath) => {
     const normalized = lenientValue(child, member, memberPath, ignored);
     if (!normalized.ok) ignored.push(normalized.error);
@@ -2090,19 +2289,19 @@ function lenientValue(node, value, path, ignored) {
     for (const [key, member] of Object.entries(value)) {
       const problem = checkName(key);
       if (problem) {
-        ignored.push(`${path}/${key}：${problem}`);
+        ignored.push(`${path2}/${key}：${problem}`);
         continue;
       }
-      const child = inner(node.item, member, `${path}/${key}`);
+      const child = inner(node.item, member, `${path2}/${key}`);
       if (child.ok) result[key] = child.value;
     }
     return { ok: true, value: result };
   }
   for (const key of Object.keys(value)) {
-    if (!Object.hasOwn(node.children, key)) ignored.push(`${path}/${key}：不在结构中`);
+    if (!Object.hasOwn(node.children, key)) ignored.push(`${path2}/${key}：不在结构中`);
   }
   for (const [key, child] of Object.entries(node.children)) {
-    const normalized = Object.hasOwn(value, key) ? inner(child, value[key], `${path}/${key}`) : { ok: false };
+    const normalized = Object.hasOwn(value, key) ? inner(child, value[key], `${path2}/${key}`) : { ok: false };
     result[key] = normalized.ok ? normalized.value : defaultValue(child);
   }
   return { ok: true, value: result };
@@ -2194,15 +2393,15 @@ function saveAsAction(current2, target2, exists) {
   if (target2.worldbook === current2.worldbook && target2.id === current2.id) return "save";
   return exists ? "overwrite" : "create";
 }
-function leafSources(node, path = "", found = /* @__PURE__ */ new Map()) {
-  if (node.kind === "leaf") found.set(path || "/", formatLeaf(node));
-  else if (node.kind === "dynamic") leafSources(node.item, `${path}/*`, found);
-  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path}/${escapeSegment(key)}`, found);
+function leafSources(node, path2 = "", found = /* @__PURE__ */ new Map()) {
+  if (node.kind === "leaf") found.set(path2 || "/", formatLeaf(node));
+  else if (node.kind === "dynamic") leafSources(node.item, `${path2}/*`, found);
+  else for (const [key, child] of Object.entries(node.children)) leafSources(child, `${path2}/${escapeSegment(key)}`, found);
   return found;
 }
 function structureChanges(before, after) {
   const next = leafSources(after);
-  return [...leafSources(before)].filter(([path, source]) => next.get(path) !== source).map(([path]) => path);
+  return [...leafSources(before)].filter(([path2, source]) => next.get(path2) !== source).map(([path2]) => path2);
 }
 function mergeData(base, extra) {
   if (!isPlainObject(base) || !isPlainObject(extra)) return extra;
@@ -2229,8 +2428,8 @@ function parseInitVar(schema, texts, readInit) {
   }
   return normalizeValue(schema, merged);
 }
-function decodePointer(path) {
-  return path.split("/").slice(1).map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"));
+function decodePointer(path2) {
+  return path2.split("/").slice(1).map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"));
 }
 function resolvePath(schema, segments) {
   let node = schema;
@@ -2258,15 +2457,15 @@ function resolvePath(schema, segments) {
   return { node, parentKind, arrayLeaf };
 }
 var isRemovable = (target2) => target2.parentKind === "dynamic" || target2.parentKind === "array";
-function checkWrite(target2, op, path, value) {
+function checkWrite(target2, op, path2, value) {
   if (target2.node.kind === "element") {
     if (typeof value !== "string") return { error: "数组元素应为字符串" };
-    return { steps: [{ op, path, value }], arrayLeaf: target2.arrayLeaf, ignored: [] };
+    return { steps: [{ op, path: path2, value }], arrayLeaf: target2.arrayLeaf, ignored: [] };
   }
   const ignored = [];
-  const normalized = lenientValue(target2.node, value, path, ignored);
+  const normalized = lenientValue(target2.node, value, path2, ignored);
   if (!normalized.ok) return { error: normalized.error };
-  return { steps: [{ op, path, value: normalized.value }], ignored };
+  return { steps: [{ op, path: path2, value: normalized.value }], ignored };
 }
 function checkOperation(schema, operation, data) {
   if (!isPlainObject(operation)) return { error: "指令应为对象" };
@@ -2555,7 +2754,7 @@ function dataEntries(node, value, prefix = "") {
 }
 var valueText = (value) => value === EMPTY_DYNAMIC ? "{}" : JSON.stringify(value);
 function renderData(node, value) {
-  return dataEntries(node, value).map(([path, leaf]) => `${path}: ${valueText(leaf)}`);
+  return dataEntries(node, value).map(([path2, leaf]) => `${path2}: ${valueText(leaf)}`);
 }
 function sameData(a4, b) {
   if (a4 === b) return true;
@@ -2759,8 +2958,8 @@ var MAX_REJECTION_LINES = 3;
 function reportRejections(id, messageId, rejected) {
   for (const { operation, reason } of rejected) {
     logWarn(`${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
-    const path = typeof operation?.path === "string" ? ` ${operation.path}` : "";
-    const line = `${id} 第 ${messageId} 楼${path}：${reason}`;
+    const path2 = typeof operation?.path === "string" ? ` ${operation.path}` : "";
+    const line = `${id} 第 ${messageId} 楼${path2}：${reason}`;
     const key = `${currentChatKey()}
 ${line}`;
     if (state.rejectionsShown.has(key)) continue;
@@ -4504,8 +4703,8 @@ function usePopover(open2, insideRefs, close) {
     if (!open2) return void 0;
     const pop = pushLayer(close);
     const onPointerDown = (event) => {
-      const path = event.composedPath();
-      if (![insideRefs].flat().some((ref) => ref.current && path.includes(ref.current))) close();
+      const path2 = event.composedPath();
+      if (![insideRefs].flat().some((ref) => ref.current && path2.includes(ref.current))) close();
     };
     root.addEventListener("pointerdown", onPointerDown, true);
     return () => {
@@ -4873,21 +5072,21 @@ function parseSource(schema, text, read) {
 var collapsedById = /* @__PURE__ */ new Map();
 function useCollapsed(id) {
   const [closed, setClosed] = d2(() => collapsedById.get(id) ?? /* @__PURE__ */ new Set());
-  const toggle = (path) => {
+  const toggle = (path2) => {
     const next = new Set(closed);
-    if (next.has(path)) next.delete(path);
-    else next.add(path);
+    if (next.has(path2)) next.delete(path2);
+    else next.add(path2);
     collapsedById.set(id, next);
     setClosed(next);
   };
   return { closed, toggle };
 }
 function Group2({ segments, label, count = null, change = null, actions, title, fold, children }) {
-  const path = pointer(segments);
-  const open2 = !fold.closed.has(path);
+  const path2 = pointer(segments);
+  const open2 = !fold.closed.has(path2);
   return /* @__PURE__ */ a3("div", { class: cx("dv-group", change && "is-changed"), children: [
     /* @__PURE__ */ a3("div", { class: "dv-head", children: [
-      title ?? /* @__PURE__ */ a3("button", { type: "button", class: "dv-toggle", "aria-expanded": String(open2), onClick: () => fold.toggle(path), children: [
+      title ?? /* @__PURE__ */ a3("button", { type: "button", class: "dv-toggle", "aria-expanded": String(open2), onClick: () => fold.toggle(path2), children: [
         /* @__PURE__ */ a3(Icon, { name: "chev", size: 14, class: "dv-chev" }),
         /* @__PURE__ */ a3("span", { class: "dv-label", children: label }),
         count !== null && /* @__PURE__ */ a3("span", { class: "dv-count num", children: count })
@@ -4927,12 +5126,12 @@ function LeafValue({ value }) {
 function Entries({ value, node, segments, fold }) {
   const items = Object.entries(value).map(([key, child]) => {
     const childNode = node?.kind === "branch" ? node.children[key] : node?.kind === "dynamic" ? node.item : void 0;
-    const path = [...segments, key];
+    const path2 = [...segments, key];
     if (isPlainObject(child)) {
       const count = childNode?.kind === "dynamic" ? Object.keys(child).length : null;
       return [
         false,
-        /* @__PURE__ */ a3(Group2, { segments: path, label: key, count, fold, children: /* @__PURE__ */ a3(Entries, { value: child, node: childNode, segments: path, fold }) }, key)
+        /* @__PURE__ */ a3(Group2, { segments: path2, label: key, count, fold, children: /* @__PURE__ */ a3(Entries, { value: child, node: childNode, segments: path2, fold }) }, key)
       ];
     }
     return [
@@ -5579,7 +5778,7 @@ var timeOf = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: fals
 var levelLabel = (level) => level === "error" ? "错误" : "警告";
 var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
 var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
-var rejectionLine = ({ path, reason }) => path && !reason.startsWith(path) ? `${path}：${reason}` : reason;
+var rejectionLine = ({ path: path2, reason }) => path2 && !reason.startsWith(path2) ? `${path2}：${reason}` : reason;
 function reportText(versions, info, entries2) {
   const lines = [`GVU ${"0.8.0"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
   if (isTauriTavern()) lines.splice(1, 0, `运行环境：${tauriHost()}`);
@@ -7460,10 +7659,10 @@ async function writeEntriesAs(current2, target2, { structureText: structureText2
 }
 
 // src/ui/pages/schema/init-data.js
-function misfitPath(raw, data, path = []) {
-  if (!isPlainObject(raw) || !isPlainObject(data)) return sameData(raw, data) ? null : path;
+function misfitPath(raw, data, path2 = []) {
+  if (!isPlainObject(raw) || !isPlainObject(data)) return sameData(raw, data) ? null : path2;
   for (const key of Object.keys(raw)) {
-    const found = Object.hasOwn(data, key) ? misfitPath(raw[key], data[key], [...path, key]) : [...path, key];
+    const found = Object.hasOwn(data, key) ? misfitPath(raw[key], data[key], [...path2, key]) : [...path2, key];
     if (found) return found;
   }
   return null;
@@ -7604,13 +7803,13 @@ function optionError(name, options) {
 var fieldNameError = (name, siblings) => name === "*" ? "名称不能为 *" : memberNameError(name, siblings, "字段");
 var childEntries = (node) => node.kind === "branch" ? Object.entries(node.children) : [[MEMBER, node.item]];
 var withChildren = (node, entries2) => node.kind === "branch" ? { kind: "branch", children: Object.fromEntries(entries2) } : { kind: "dynamic", item: entries2[0][1] };
-var nodeAt = (root, path) => path.reduce((node, key) => node.kind === "branch" ? node.children[key] : node.item, root);
-function updateAt(node, path, change) {
-  if (path.length === 0) return change(node);
-  const [head, ...rest] = path;
+var nodeAt = (root, path2) => path2.reduce((node, key) => node.kind === "branch" ? node.children[key] : node.item, root);
+function updateAt(node, path2, change) {
+  if (path2.length === 0) return change(node);
+  const [head, ...rest] = path2;
   return withChildren(node, childEntries(node).map(([key, child]) => [key, key === head ? updateAt(child, rest, change) : child]));
 }
-var setNode = (root, path, node) => updateAt(root, path, () => node);
+var setNode = (root, path2, node) => updateAt(root, path2, () => node);
 var uniqueName = (base, taken) => {
   let name = base;
   for (let count = 2; taken.includes(name); count += 1) name = `${base} ${count}`;
@@ -7622,41 +7821,41 @@ var NEW_NODES = {
   branch: ["新枝", newBranch],
   dynamic: ["新动态枝", () => ({ kind: "dynamic", item: newBranch() })]
 };
-function addChild(root, path, kind) {
+function addChild(root, path2, kind) {
   const [base, create] = NEW_NODES[kind];
-  const name = uniqueName(base, Object.keys(nodeAt(root, path).children));
-  return { root: updateAt(root, path, (branch) => withChildren(branch, [...childEntries(branch), [name, create()]])), path: [...path, name] };
+  const name = uniqueName(base, Object.keys(nodeAt(root, path2).children));
+  return { root: updateAt(root, path2, (branch) => withChildren(branch, [...childEntries(branch), [name, create()]])), path: [...path2, name] };
 }
-function canRemove(root, path) {
-  if (path.length === 0) return false;
-  const parent = nodeAt(root, path.slice(0, -1));
+function canRemove(root, path2) {
+  if (path2.length === 0) return false;
+  const parent = nodeAt(root, path2.slice(0, -1));
   return parent.kind === "branch" && Object.keys(parent.children).length > 1;
 }
-function removeAt(root, path) {
-  if (!canRemove(root, path)) return root;
-  return updateAt(root, path.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).filter(([key]) => key !== path.at(-1))));
+function removeAt(root, path2) {
+  if (!canRemove(root, path2)) return root;
+  return updateAt(root, path2.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).filter(([key]) => key !== path2.at(-1))));
 }
-function renameAt(root, path, to) {
-  return updateAt(root, path.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).map(([key, child]) => [key === path.at(-1) ? to : key, child])));
+function renameAt(root, path2, to) {
+  return updateAt(root, path2.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).map(([key, child]) => [key === path2.at(-1) ? to : key, child])));
 }
-function moveAt(root, path, delta) {
-  return updateAt(root, path.slice(0, -1), (parent) => {
+function moveAt(root, path2, delta) {
+  return updateAt(root, path2.slice(0, -1), (parent) => {
     if (parent.kind !== "branch") return parent;
     const entries2 = childEntries(parent);
-    const from = entries2.findIndex(([key]) => key === path.at(-1));
+    const from = entries2.findIndex(([key]) => key === path2.at(-1));
     const to = from + delta;
     if (from < 0 || to < 0 || to >= entries2.length) return parent;
     [entries2[from], entries2[to]] = [entries2[to], entries2[from]];
     return withChildren(parent, entries2);
   });
 }
-function canMove(root, path, delta) {
-  const name = path.at(-1);
-  const position = (node) => Object.keys(nodeAt(node, path.slice(0, -1)).children ?? {}).indexOf(name);
-  return position(root) >= 0 && position(moveAt(root, path, delta)) === position(root) + delta;
+function canMove(root, path2, delta) {
+  const name = path2.at(-1);
+  const position = (node) => Object.keys(nodeAt(node, path2.slice(0, -1)).children ?? {}).indexOf(name);
+  return position(root) >= 0 && position(moveAt(root, path2, delta)) === position(root) + delta;
 }
-var toDynamic = (root, path) => updateAt(root, path, (node) => node.kind === "branch" ? { kind: "dynamic", item: node } : node);
-var toBranch = (root, path) => updateAt(root, path, (node) => {
+var toDynamic = (root, path2) => updateAt(root, path2, (node) => node.kind === "branch" ? { kind: "dynamic", item: node } : node);
+var toBranch = (root, path2) => updateAt(root, path2, (node) => {
   if (node.kind !== "dynamic") return node;
   return { kind: "branch", children: node.item.kind === "branch" ? node.item.children : { [MEMBER_NAME]: node.item } };
 });
@@ -7843,8 +8042,8 @@ function OptionsField({ leaf, set, report: report2 }) {
   ] }) });
 }
 var CONSTRAINTS = { int: RangeField, num: RangeField, str: LimitField, "str[]": LimitField, enum: OptionsField };
-function LeafEditor({ node, path, place, fresh, ctx }) {
-  const set = (next) => ctx.change(setNode(ctx.root, path, next));
+function LeafEditor({ node, path: path2, place, fresh, ctx }) {
+  const set = (next) => ctx.change(setNode(ctx.root, path2, next));
   const Constraint = CONSTRAINTS[node.type];
   A2(() => {
     if (fresh) ctx.setFresh(null);
@@ -7853,51 +8052,51 @@ function LeafEditor({ node, path, place, fresh, ctx }) {
     place && /* @__PURE__ */ a3(Field2, { label: "名称", children: /* @__PURE__ */ a3(
       NameField,
       {
-        value: path.at(-1),
+        value: path2.at(-1),
         siblings: place.siblings,
         label: "名称",
         autoFocus: fresh,
         report: ctx.report,
-        onCommit: (name) => ctx.restructure(renameAt(ctx.root, path, name), pointer([...path.slice(0, -1), name]))
+        onCommit: (name) => ctx.restructure(renameAt(ctx.root, path2, name), pointer([...path2.slice(0, -1), name]))
       }
     ) }),
     /* @__PURE__ */ a3(Field2, { label: "类型", children: /* @__PURE__ */ a3(Dropdown, { label: "类型", options: LEAF_TYPES, value: node.type, onChange: (type) => set(changeLeafType(node, type)) }) }),
     Constraint && /* @__PURE__ */ a3(Constraint, { leaf: node, set, report: ctx.report }, node.type)
   ] });
 }
-function FieldMenu({ name, node, path, place, onRename, ctx }) {
+function FieldMenu({ name, node, path: path2, place, onRename, ctx }) {
   const remove = async () => {
     const message = { title: `删除“${name}”？`, body: "其中的所有字段也会一起删除。", confirmLabel: "删除", danger: true };
     if (node.kind !== "leaf" && !await ctx.confirm(message)) return;
-    ctx.restructure(removeAt(ctx.root, path));
+    ctx.restructure(removeAt(ctx.root, path2));
   };
   const convert = node.kind === "dynamic" ? { label: "改为普通枝", change: toBranch } : { label: "改为动态枝", change: toDynamic };
   const items = [
     ...onRename ? [{ label: "改名", icon: "edit", onSelect: onRename }] : [],
     ...place ? [
-      { label: "上移", icon: "chevUp", disabled: !canMove(ctx.root, path, -1), onSelect: () => ctx.change(moveAt(ctx.root, path, -1)) },
-      { label: "下移", icon: "chev", disabled: !canMove(ctx.root, path, 1), onSelect: () => ctx.change(moveAt(ctx.root, path, 1)) }
+      { label: "上移", icon: "chevUp", disabled: !canMove(ctx.root, path2, -1), onSelect: () => ctx.change(moveAt(ctx.root, path2, -1)) },
+      { label: "下移", icon: "chev", disabled: !canMove(ctx.root, path2, 1), onSelect: () => ctx.change(moveAt(ctx.root, path2, 1)) }
     ] : [],
-    ...node.kind === "leaf" ? [] : [{ label: convert.label, icon: "layers", onSelect: () => ctx.restructure(convert.change(ctx.root, path)) }],
-    ...place ? [{ label: "删除", icon: "trash", danger: true, disabled: !canRemove(ctx.root, path), onSelect: remove }] : []
+    ...node.kind === "leaf" ? [] : [{ label: convert.label, icon: "layers", onSelect: () => ctx.restructure(convert.change(ctx.root, path2)) }],
+    ...place ? [{ label: "删除", icon: "trash", danger: true, disabled: !canRemove(ctx.root, path2), onSelect: remove }] : []
   ];
   if (items.every((item) => item.disabled)) return null;
   return /* @__PURE__ */ a3(Menu, { label: `${name} 的操作`, title: name, items });
 }
-function LeafRow2({ name, node, path, place, ctx }) {
-  const key = pointer(path);
+function LeafRow2({ name, node, path: path2, place, ctx }) {
+  const key = pointer(path2);
   const open2 = ctx.open === key;
   return /* @__PURE__ */ a3("div", { class: cx("dv-row sv-leaf", open2 && "is-open"), children: [
     /* @__PURE__ */ a3("button", { type: "button", class: "sv-line", "aria-expanded": String(open2), onClick: () => ctx.setOpen(open2 ? null : key), children: [
       /* @__PURE__ */ a3("span", { class: "dv-key", children: name }),
       /* @__PURE__ */ a3("span", { class: "sv-summary", children: leafSummary(node) })
     ] }),
-    place && /* @__PURE__ */ a3(FieldMenu, { name, node, path, place, ctx }),
-    open2 && /* @__PURE__ */ a3(LeafEditor, { node, path, place, fresh: ctx.fresh === key, ctx })
+    place && /* @__PURE__ */ a3(FieldMenu, { name, node, path: path2, place, ctx }),
+    open2 && /* @__PURE__ */ a3(LeafEditor, { node, path: path2, place, fresh: ctx.fresh === key, ctx })
   ] });
 }
-function Branch({ name, node, path, place, ctx }) {
-  const key = pointer(path);
+function Branch({ name, node, path: path2, place, ctx }) {
+  const key = pointer(path2);
   const rename = place && (() => ctx.setRenaming(key));
   const title = ctx.renaming === key ? /* @__PURE__ */ a3(
     NameField,
@@ -7907,28 +8106,28 @@ function Branch({ name, node, path, place, ctx }) {
       label: `${name} 的新名称`,
       autoFocus: true,
       report: ctx.report,
-      onCommit: (next) => ctx.restructure(renameAt(ctx.root, path, next)),
+      onCommit: (next) => ctx.restructure(renameAt(ctx.root, path2, next)),
       onCancel: () => ctx.setRenaming(null)
     }
   ) : void 0;
   return /* @__PURE__ */ a3(
     Group2,
     {
-      segments: path,
+      segments: path2,
       label: /* @__PURE__ */ a3($2, { children: [
         name,
         node.kind === "dynamic" && /* @__PURE__ */ a3("span", { class: "sv-dyn", children: "动态" })
       ] }),
       title,
-      actions: /* @__PURE__ */ a3(FieldMenu, { name, node, path, place, onRename: rename, ctx }),
+      actions: /* @__PURE__ */ a3(FieldMenu, { name, node, path: path2, place, onRename: rename, ctx }),
       fold: ctx.fold,
-      children: /* @__PURE__ */ a3(Body, { node, path, ctx })
+      children: /* @__PURE__ */ a3(Body, { node, path: path2, ctx })
     }
   );
 }
-function AddMenu({ path, ctx }) {
+function AddMenu({ path: path2, ctx }) {
   const add = (kind) => {
-    const added = addChild(ctx.root, path, kind);
+    const added = addChild(ctx.root, path2, kind);
     const key = pointer(added.path);
     ctx.restructure(added.root, kind === "leaf" ? key : null);
     if (kind === "leaf") ctx.setFresh(key);
@@ -7939,24 +8138,24 @@ function AddMenu({ path, ctx }) {
     { label: "枝", icon: "box", onSelect: () => add("branch") },
     { label: "动态枝", icon: "layers", onSelect: () => add("dynamic") }
   ];
-  return /* @__PURE__ */ a3("div", { class: cx("sv-add", path.length === 0 && "is-root"), children: /* @__PURE__ */ a3(Menu, { label: "添加", text: "添加", icon: "plus", title: "添加", align: "left", items }) });
+  return /* @__PURE__ */ a3("div", { class: cx("sv-add", path2.length === 0 && "is-root"), children: /* @__PURE__ */ a3(Menu, { label: "添加", text: "添加", icon: "plus", title: "添加", align: "left", items }) });
 }
-function Member({ node, path, ctx }) {
-  if (node.kind === "branch") return /* @__PURE__ */ a3(Body, { node, path, ctx });
-  if (node.kind === "leaf") return /* @__PURE__ */ a3(Runs, { items: [[true, /* @__PURE__ */ a3(LeafRow2, { name: MEMBER_NAME, node, path, place: null, ctx }, MEMBER)]] });
-  return /* @__PURE__ */ a3(Branch, { name: MEMBER_NAME, node, path, place: null, ctx });
+function Member({ node, path: path2, ctx }) {
+  if (node.kind === "branch") return /* @__PURE__ */ a3(Body, { node, path: path2, ctx });
+  if (node.kind === "leaf") return /* @__PURE__ */ a3(Runs, { items: [[true, /* @__PURE__ */ a3(LeafRow2, { name: MEMBER_NAME, node, path: path2, place: null, ctx }, MEMBER)]] });
+  return /* @__PURE__ */ a3(Branch, { name: MEMBER_NAME, node, path: path2, place: null, ctx });
 }
-function Body({ node, path, ctx }) {
-  if (node.kind === "dynamic") return /* @__PURE__ */ a3(Member, { node: node.item, path: [...path, MEMBER], ctx });
+function Body({ node, path: path2, ctx }) {
+  if (node.kind === "dynamic") return /* @__PURE__ */ a3(Member, { node: node.item, path: [...path2, MEMBER], ctx });
   const names = Object.keys(node.children);
   const items = names.map((name, index) => {
     const child = node.children[name];
-    const props = { name, node: child, path: [...path, name], place: { index, count: names.length, siblings: names.filter((other) => other !== name) }, ctx };
+    const props = { name, node: child, path: [...path2, name], place: { index, count: names.length, siblings: names.filter((other) => other !== name) }, ctx };
     return child.kind === "leaf" ? [true, /* @__PURE__ */ a3(LeafRow2, { ...props }, name)] : [false, /* @__PURE__ */ a3(Branch, { ...props }, name)];
   });
   return /* @__PURE__ */ a3($2, { children: [
     /* @__PURE__ */ a3(Runs, { items }),
-    /* @__PURE__ */ a3(AddMenu, { path, ctx })
+    /* @__PURE__ */ a3(AddMenu, { path: path2, ctx })
   ] });
 }
 function StructureEditor({ id, schema, onChange, onProblem, disabled }) {
@@ -8001,23 +8200,23 @@ function StructureEditor({ id, schema, onChange, onProblem, disabled }) {
 var option = (value) => ({ label: value, value });
 function useChoices(read, key) {
   const [result, setResult] = d2(null);
-  const request = w2(() => ({ read, key }), [read, key]);
+  const request2 = w2(() => ({ read, key }), [read, key]);
   A2(() => {
-    if (request.key === null) return;
+    if (request2.key === null) return;
     let current2 = true;
-    request.read(request.key).then(
-      (values) => current2 && setResult({ request, values }),
+    request2.read(request2.key).then(
+      (values) => current2 && setResult({ request: request2, values }),
       (error) => {
         if (!current2) return;
         logWarn("读取结构页的世界书或 ID 列表失败", error);
-        setResult({ request, error: error.message });
+        setResult({ request: request2, error: error.message });
       }
     );
     return () => {
       current2 = false;
     };
-  }, [request]);
-  return result?.request === request ? result : null;
+  }, [request2]);
+  return result?.request === request2 ? result : null;
 }
 function TransferDialog({ title, acceptLabel, ready, onAccept, onClose, children }) {
   const { root, pushLayer } = usePanel();
@@ -8248,7 +8447,7 @@ var keyOf = (item) => `${item.worldbook}
 ${item.structure.uid}`;
 var textIn = (drafts, entry) => drafts[entry.uid] ?? entry.content;
 var initRow = (item, index) => item.inits[index] ?? { uid: `draft-init-${index}`, content: "" };
-var readablePath = (path) => path === "/" ? "根" : path.slice(1).split("/").map((key) => key === "*" ? MEMBER_NAME : key.replace(/~1/g, "/").replace(/~0/g, "~")).join(" › ");
+var readablePath = (path2) => path2 === "/" ? "根" : path2.slice(1).split("/").map((key) => key === "*" ? MEMBER_NAME : key.replace(/~1/g, "/").replace(/~0/g, "~")).join(" › ");
 var hintOf = (item) => item.shadowedBy ? `${item.worldbook}（未加载）` : item.error ? `${item.worldbook}（有误）` : item.worldbook;
 function viewOptions(inits) {
   const names = inits.length <= 1 ? ["初始变量"] : inits.map((_3, index) => `初始变量 ${index + 1}`);
@@ -8556,7 +8755,13 @@ var NOTICE_URL = "https://github.com/git-yafaya/GlobalVariableUpdate/blob/main/N
 var REPO = "git-yafaya/GlobalVariableUpdate";
 var HOSTS = ["cdn.jsdelivr.net", "testingcf.jsdelivr.net"];
 var TIMEOUT_MS = 8e3;
+var DOWNLOAD_TIMEOUT_MS = 6e4;
 var VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+var BANNER = /^\/\/ GlobalVarUpdate（GVU）(\d+\.\d+\.\d+)：/;
+var INSTALL_REF = /(\/gh\/git-yafaya\/GlobalVariableUpdate@)([^/'"`]+)(?=\/dist\/gvu\.js)/g;
+var NUMERIC_REF = /^\d+(\.\d+){0,2}$/;
+var SCRIPT_TYPES = ["global", "preset", "character"];
+var PENDING_KEY = "gvu_pending_update";
 function compareVersions(a4, b) {
   const pa = String(a4).match(VERSION)?.slice(1).map(Number);
   const pb = String(b).match(VERSION)?.slice(1).map(Number);
@@ -8564,18 +8769,25 @@ function compareVersions(a4, b) {
   for (let i3 = 0; i3 < 3; i3++) if (pa[i3] !== pb[i3]) return pa[i3] - pb[i3];
   return 0;
 }
-async function readFrom(host, fetchImpl) {
+async function request(url, { cache, timeout, read }, fetchImpl) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await fetchImpl(`https://${host}/gh/${REPO}@latest/package.json`, { cache: "no-store", signal: controller.signal });
+    const response = await fetchImpl(url, { cache, signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const { version } = await response.json();
-    if (!VERSION.test(String(version))) throw new Error("版本号格式不对");
-    return version;
+    return await read(response);
   } finally {
     clearTimeout(timer);
   }
+}
+async function readFrom(host, fetchImpl) {
+  const { version } = await request(
+    `https://${host}/gh/${REPO}@latest/package.json`,
+    { cache: "no-store", timeout: TIMEOUT_MS, read: (response) => response.json() },
+    fetchImpl
+  );
+  if (!VERSION.test(String(version))) throw new Error("版本号格式不对");
+  return version;
 }
 async function checkForUpdate(current2, fetchImpl = globalThis.fetch) {
   let lastError;
@@ -8588,6 +8800,46 @@ async function checkForUpdate(current2, fetchImpl = globalThis.fetch) {
     }
   }
   throw lastError;
+}
+function retarget(text, latest) {
+  const refs = [...text.matchAll(INSTALL_REF)].map((match) => match[2]);
+  if (refs.length === 0 || !refs.every((ref) => ref === "latest" || NUMERIC_REF.test(ref))) return null;
+  return text.replace(INSTALL_REF, (_3, head, ref) => head + (ref === "latest" ? ref : latest.split(".").slice(0, ref.split(".").length).join(".")));
+}
+function findOwnScript() {
+  const id = getScriptId();
+  for (const type of SCRIPT_TYPES) {
+    const script = getScriptTrees({ type }).flatMap((tree) => tree.scripts ?? [tree]).find((entry) => entry.id === id);
+    if (script) return { type, script };
+  }
+  return null;
+}
+function canUpdate(latest, loadedUrl = import.meta.url) {
+  const own = retarget(loadedUrl, latest) && findOwnScript();
+  return Boolean(own && retarget(own.script.content, latest));
+}
+async function installUpdate(latest, { loadedUrl = import.meta.url, fetchImpl = globalThis.fetch, session = hostWindow.sessionStorage, reload = () => reloadIframe() } = {}) {
+  const url = retarget(loadedUrl, latest);
+  const code = await request(url, { cache: "reload", timeout: DOWNLOAD_TIMEOUT_MS, read: (response) => response.text() }, fetchImpl);
+  const version = code.match(BANNER)?.[1];
+  if (!version) throw new Error("下载的文件不是 GVU 脚本");
+  if (compareVersions(version, latest) < 0) return false;
+  const { type, script } = findOwnScript();
+  const content = retarget(script.content, latest);
+  session.setItem(PENDING_KEY, latest);
+  if (content === script.content) {
+    reload();
+    return true;
+  }
+  const rewrite = (entry) => entry.id === script.id ? { ...entry, content } : entry;
+  updateScriptTreesWith((trees) => trees.map((tree) => tree.scripts ? { ...tree, scripts: tree.scripts.map(rewrite) } : rewrite(tree)), { type });
+  return true;
+}
+function takeUpdateResult(current2, session = hostWindow.sessionStorage) {
+  const target2 = session.getItem(PENDING_KEY);
+  if (!target2) return null;
+  session.removeItem(PENDING_KEY);
+  return compareVersions(current2, target2) >= 0 ? "updated" : "stale";
 }
 
 // src/ui/pages/settings.jsx
@@ -8654,26 +8906,45 @@ function VersionRow() {
     setState({ phase: "checking" });
     try {
       const { latest, newer } = await checkForUpdate("0.8.0");
-      setState({ phase: newer ? "newer" : "latest", latest });
+      setState({ phase: newer ? "newer" : "latest", latest, installable: newer && canUpdate(latest) });
     } catch (error) {
       logWarn("检查更新失败", error);
       setState({ phase: "error" });
     }
   };
+  const update = async () => {
+    if (isGenerating()) {
+      setState({ ...state2, phase: "busy" });
+      return;
+    }
+    setState({ ...state2, phase: "updating" });
+    try {
+      if (!await installUpdate(state2.latest)) setState({ ...state2, phase: "unsynced" });
+    } catch (error) {
+      logWarn("更新失败", error);
+      setState({ ...state2, phase: "failed" });
+    }
+  };
+  const found = /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3("span", { class: "update-new", children: [
+      "新版本 ",
+      state2.latest
+    ] }),
+    !state2.installable && /* @__PURE__ */ a3("span", { children: "，请手动更新脚本" }),
+    /* @__PURE__ */ a3("a", { class: "update-link", href: NOTICE_URL, target: "_blank", rel: "noopener noreferrer", children: "查看说明" })
+  ] });
   const hint = {
     latest: "已是最新版本",
-    newer: /* @__PURE__ */ a3($2, { children: [
-      /* @__PURE__ */ a3("span", { class: "update-new", children: [
-        "新版本 ",
-        state2.latest
-      ] }),
-      /* @__PURE__ */ a3("a", { class: "update-link", href: NOTICE_URL, target: "_blank", rel: "noopener noreferrer", children: "查看说明" })
-    ] }),
+    newer: found,
+    updating: found,
+    busy: "正在生成回复，请稍后再更新",
+    unsynced: "新版本尚未同步，请稍后再试",
+    failed: "更新失败，请稍后再试",
     error: "检查失败，请稍后再试"
   }[state2.phase];
   return /* @__PURE__ */ a3(Row, { label: "版本", hint, children: [
     /* @__PURE__ */ a3("span", { class: "muted num", children: "0.8.0" }),
-    /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: state2.phase === "checking", onClick: check, children: state2.phase === "checking" ? "检查中" : "检查更新" })
+    state2.installable ? /* @__PURE__ */ a3(Button, { kind: "primary", size: "sm", disabled: state2.phase === "updating", onClick: update, children: state2.phase === "updating" ? "更新中" : "更新" }) : /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: state2.phase === "checking", onClick: check, children: state2.phase === "checking" ? "检查中" : "检查更新" })
   ] });
 }
 function SettingsPage() {
@@ -9514,6 +9785,14 @@ function Panel({ initial, root, layers, onClosed, expose }) {
   const { Component } = pageOf(pages, route.page);
   return /* @__PURE__ */ a3(PanelContext.Provider, { value: api, children: /* @__PURE__ */ a3("div", { class: cx("gvu", layout === "phone" && "is-phone", still && "is-still"), "data-theme": theme.id, style: theme.style, children: /* @__PURE__ */ a3("div", { class: cx("overlay", open2 && "is-open"), onMouseDown: (event) => event.target === event.currentTarget && close(), children: [
     /* @__PURE__ */ a3("div", { class: cx("panel", layout === "desk" && "is-desk"), role: "dialog", "aria-modal": "true", "aria-label": PANEL_TITLE, tabIndex: -1, children: [
+      theme.id === "noel" && /* @__PURE__ */ a3($2, { children: [
+        /* @__PURE__ */ a3("div", { class: "noel-paper", "aria-hidden": "true", children: /* @__PURE__ */ a3("i", {}) }),
+        /* @__PURE__ */ a3("div", { class: "noel", "aria-hidden": "true", children: [
+          /* @__PURE__ */ a3("i", { class: "noel-lights" }),
+          /* @__PURE__ */ a3("i", { class: "noel-lights is-alt" }),
+          /* @__PURE__ */ a3("i", { class: "noel-cap" })
+        ] })
+      ] }),
       layout === "desk" && /* @__PURE__ */ a3(SideNav, { pages, page: route.page, subNav, navigate }),
       /* @__PURE__ */ a3("div", { class: "main", children: /* @__PURE__ */ a3(Component, {}, route.page) }),
       layout === "phone" && /* @__PURE__ */ a3("div", { class: "phone-tabs", children: /* @__PURE__ */ a3(
@@ -9689,6 +9968,9 @@ wandLabel.textContent = BUTTON_NAME;
 wandItem.append(wandIcon, wandLabel);
 wandItem.addEventListener("click", open);
 hostDocument.getElementById("extensionsMenu")?.append(wandItem);
+var updateResult = takeUpdateResult("0.8.0");
+if (updateResult === "updated") notifier.success(`已更新至 ${"0.8.0"}`);
+if (updateResult === "stale") notifier.warning("更新未生效，请刷新页面");
 window.addEventListener("pagehide", () => {
   destroyPanel();
   destroyToasts();

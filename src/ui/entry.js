@@ -4,7 +4,8 @@ import { guarded } from '../runtime.js';
 import { clearOld, hostAskFloor, hostConfirm, parseAgain, reloadInit, reprocessLatest, replayFrom, runMaintenance } from './maintenance.js';
 import { BUTTON_NAME, MAINTENANCE_NAMES } from './buttons.js';
 import { destroyPanel, openPanel } from './mount.jsx';
-import { destroyToasts } from '../toast.js';
+import { destroyToasts, notifier } from '../toast.js';
+import { takeUpdateResult } from '../update-check.js';
 
 const WAND_ITEM_ID = 'gvu-wand-item';
 
@@ -44,6 +45,10 @@ wandLabel.textContent = BUTTON_NAME;
 wandItem.append(wandIcon, wandLabel);
 wandItem.addEventListener('click', open);
 hostDocument.getElementById('extensionsMenu')?.append(wandItem);
+
+const updateResult = takeUpdateResult(__GVU_VERSION__);
+if (updateResult === 'updated') notifier.success(`已更新至 ${__GVU_VERSION__}`);
+if (updateResult === 'stale') notifier.warning('更新未生效，请刷新页面');
 
 // 脚本重载时本页即将销毁，延时移除不会执行：打开着的面板连同其监听立即移除
 window.addEventListener('pagehide', () => {

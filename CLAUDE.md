@@ -22,7 +22,7 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/package-io.js`：GVU 包的导入写入、正则位置、导入记录和新建包，供包页调用。
 - `src/entry-io.js`：结构页的写回：把改好的结构与初始变量条目写进世界书，写后读回核对并刷新酒馆缓存。
 - `src/categories.js`：纯逻辑，世界书页的 `[GVU分类]` 条目：解析与校验、按 uid 再按标题对上条目、分类的增删改与移动、生成保存用的正文。
-- `src/update-check.js`：检查更新：读 jsDelivr `@latest` 的 `package.json`，主地址失败换 testingcf，与 `__GVU_VERSION__` 按数字比较；设置页点按钮才调用。
+- `src/update-check.js`：检查更新：读 jsDelivr `@latest` 的 `package.json`，主地址失败换 testingcf，与 `__GVU_VERSION__` 按数字比较；更新：重新下载安装地址、核对版本后重新载入脚本，固定版本号的地址一并改写；设置页点按钮才调用。
 - `src/worldbook-io.js`：世界书页的读写：读单本世界书，批量改条目的 `disable`，新建或改写分类条目；复用 `entry-io.js` 的写后读回核对，不下载整份设置。
 - `src/extra-model.js`：独立模型解析的配置（存酒馆的扩展设置）与请求；条目分流、发起时机和结算在 `runtime.js`。
 - `src/host.js`：酒馆主页面的窗口和文档。
@@ -30,7 +30,7 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/toast.js`：GVU 自己的提示框（页面底部正中，带“GVU”标记，配色跟随面板主题），各处提示都用它的 `notifier`，不用酒馆的 toastr。
 - `src/debug-log.js`：本次载入以来的警告和错误，供调试页查看；各处的警告和错误都经它输出到控制台。
 - `src/index.js`：打包入口。
-- `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和五套主题；`pages/` 下是变量、GVU 包、世界书、模型解析、结构、调试、设置七页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。
+- `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和六套主题，`noel-style.js` 是圣诞主题的外框配色和装饰；`pages/` 下是变量、GVU 包、世界书、模型解析、结构、调试、设置七页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。
 - `test/`：`node --test`，覆盖 core、package、package-io、categories、worldbook-io、runtime、tidy、数据页草稿和主题对比度。
 - `video/`：宣传片（放在 README 开头）、新手教程和全功能讲解三支视频的 Remotion 工程，有自己的 `package.json` 和测试。宣传片的界面按 `src/ui/` 的真实样式重画；后两支的界面是真实截屏：`capture/` 用临时数据目录启动一个酒馆，装上酒馆助手和本仓库已提交的 `dist/gvu.js`，按流程（`tutorial.js`、`features.js`）操作一遍并截屏，位置记在 `src/capture/`，面板界面改动并提交后重跑 `npm run capture` 再渲染（可只截一支，如 `npm run capture -- <SillyTavern 目录> features`）。镜头和动作的拍号集中在 `src/timeline.js` 和 `src/timeline-features.js`，配乐由 `scripts/music.js` 合成；截图、渲染结果和配乐不提交。
 - `build.mjs`：用 esbuild 从 `src/index.js` 按 import 打包（含 Preact 和 `fast-json-patch`），生成 `dist/gvu.js`，同时生成供玩家导入的两份酒馆助手脚本 `dist/GlobalVarUpdate-latest.json`（默认安装，地址为 `@latest`）和 `dist/GlobalVarUpdate-v<次版本>.json`（地址为次版本范围，如 `@0.1`），均不提交，由用户自行发布。`dist/` 下只提交 `gvu.js`：安装地址经 jsDelivr 读取最新标签中的它，改了 `src/` 须重新构建并一并提交。
@@ -66,6 +66,8 @@ node dev-server.mjs   # 在 127.0.0.1:8765 提供 dist/，供酒馆开发脚本�
 - 0.7.3（2026-12-12 发布，PR #8，Codex）：世界书页与结构页按书排队读写，编辑器有未落盘的修改时先等它保存，等过仍不一致时照写并写后核对；清理旧楼层后切换候选再重演时补算缺失的楼层；变量页保存前用完整正文核对、保存后读回聊天；跨布局保留草稿；导出按文件大小检查 20 MB 上限；导入校验条目 uid 和临时正则前缀。272 个测试通过；本地酒馆实测了世界书开关和跨布局草稿，变量页手动保存、清理与候选相关的重算、群聊未实测。
 - 0.7.4（2026-12-13 发布，Codex，用户决定直接合并并发布）：适配 TauriTavern（核对 v2.5.1 `9e19cdf` 与酒馆助手 4.13.0）：检测到 `__TAURITAVERN__` 时世界书读写走宿主保存队列（`flushWorldInfoSaves`、`saveWorldInfo(…, true)`），结算与初始化跳过工具楼层，托管聊天重演时只刷新一次、滚动重挂载时补显示，返回键可关面板；原版路径不变。284 个测试通过，未在 TauriTavern 客户端实测；旧版 TauriTavern 没有保存队列时世界书页和导入会报错；常见问题新增的 TauriTavern 一节尚未实测。
 - 0.8.0（2026-12-23 发布）：新增独立模型解析（对标 MVU 的额外模型解析），“模型解析”页（`pages/parse.jsx`）配置 API 地址、KEY 和模型，收到回复后另发请求更新变量，接口不填写时使用酒馆的主模型，默认关闭（设计草稿第十五节）。284 个测试通过，已在临时数据目录的本地酒馆用假接口实测电脑端和手机端；真实模型、群聊、TauriTavern、与 MVU 额外模型解析同时开启未实测。
+- 面板内更新（2026-12-24，未发布）：设置页查到新版本后可直接更新（设计草稿第四节）。已在临时数据目录的本地酒馆用本机模拟的 CDN 实测 `@latest`、固定次版本、尚未同步、下载失败和 Blob URL 渲染；真实 CDN、Safari、Firefox、TauriTavern 未实测。
+- 圣诞主题“圣诞冬青”（2026-12-24，未发布）：奶油白内容区、松绿外框、莓红强调，有积雪、彩灯、圣诞树和飘雪（用户否决过装饰不明显的暗绿初版；两色交界要有渐变，但不能把边缘糊掉，现为清晰圆角加两侧大面积渐变）。已在临时数据目录的本地酒馆截图检查电脑端和手机端（模拟尺寸）；真机和 Safari 未实测。
 - 设计草稿第十三节已在本地酒馆逐项实测（2026-12-03）。未能实测：一次生成多个候选（所用接口只支持 n=1）、文本补全的提示词（所用接口为对话补全）。仍有一次未复现的异常（编辑楼层后没有重新结算）：2026-12-04 审查认为最可能的原因是脚本载入时不核对最后一楼，已改为载入时与打开聊天相同处理，待在酒馆中实测。
 - 远程仓库为 GitHub 上的 `git-yafaya/GlobalVariableUpdate`（公开；仓库名与项目名不同，属有意为之）。2026-12-03 首次推送 main，推送前已从全部历史中清除 `examples/`。
 

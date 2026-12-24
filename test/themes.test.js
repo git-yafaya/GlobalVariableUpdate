@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NOEL_FRAME } from '../src/ui/noel-style.js';
 import { THEMES, contrast, contrastFailures, deriveTheme, lightness, mix } from '../src/ui/themes.js';
 
 for (const [id, theme] of Object.entries(THEMES)) {
@@ -8,6 +9,10 @@ for (const [id, theme] of Object.entries(THEMES)) {
     assert.deepEqual(failures, [], `${id}: ${failures.join('; ')}`);
   });
 }
+
+test('圣诞主题外框的对比度达标', () => {
+  assert.deepEqual(contrastFailures(NOEL_FRAME), []);
+});
 
 test('mix 两端取到原色，同色混合不变', () => {
   assert.equal(mix('#000000', '#ffffff', 0), '#000000');

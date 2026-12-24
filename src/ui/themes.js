@@ -1,4 +1,4 @@
-// 面板的五套主题，以及“跟随酒馆”时按酒馆配色推导的一套。只列基础色，派生色在样式里按这些值计算；对比度规则在本文件，由 test/themes.test.js 校验。
+// 面板的六套主题，以及“跟随酒馆”时按酒馆配色推导的一套。只列基础色，派生色在样式里按这些值计算；对比度规则在本文件，由 test/themes.test.js 校验。
 export const THEMES = {
   fir: {
     name: '冷杉与海盐',
@@ -94,6 +94,26 @@ export const THEMES = {
     ok: '#5fe39e',
     warn: '#ffd36b',
     err: '#ff6f8f',
+  },
+  // 内容区的配色；外框（侧栏、工具条、页签）的配色和装饰在 noel-style.js
+  noel: {
+    name: '圣诞冬青',
+    scheme: 'light',
+    bg: '#faf5ea',
+    sunken: '#f1ebdc',
+    surface: '#fffdf8',
+    hover: '#eee7d6',
+    line: '#e3dac6',
+    lineStrong: '#c9bda3',
+    fg: '#1d2f27',
+    muted: '#53625a',
+    faint: '#80877b',
+    accent: '#a32f38',
+    onAccent: '#fffaf0',
+    tint: '#f3dcd5',
+    ok: '#23704a',
+    warn: '#875400',
+    err: '#b3261e',
   },
 };
 

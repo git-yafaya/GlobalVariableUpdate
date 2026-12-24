@@ -374,6 +374,18 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
       <div class={cx('gvu', layout === 'phone' && 'is-phone', still && 'is-still')} data-theme={theme.id} style={theme.style}>
         <div class={cx('overlay', open && 'is-open')} onMouseDown={event => event.target === event.currentTarget && close()}>
           <div class={cx('panel', layout === 'desk' && 'is-desk')} role="dialog" aria-modal="true" aria-label={PANEL_TITLE} tabIndex={-1}>
+            {theme.id === 'noel' && (
+              <>
+                <div class="noel-paper" aria-hidden="true">
+                  <i />
+                </div>
+                <div class="noel" aria-hidden="true">
+                  <i class="noel-lights" />
+                  <i class="noel-lights is-alt" />
+                  <i class="noel-cap" />
+                </div>
+              </>
+            )}
             {layout === 'desk' && <SideNav pages={pages} page={route.page} subNav={subNav} navigate={navigate} />}
             <div class="main">
               <Component key={route.page} />

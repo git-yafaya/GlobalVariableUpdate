@@ -1,9 +1,9 @@
 // 设置页：外观主题、回复下方显示数据、整理回复排版、输入框上方的脚本按钮、版本与检查更新。改动立即生效，不需要保存。
 import { useState } from 'preact/hooks';
 import { logWarn } from '../../debug-log.js';
-import { isDataDisplayOn, isTidyOn, setDataDisplay, setTidy } from '../../runtime.js';
+import { isDataDisplayOn, isGenerating, isTidyOn, setDataDisplay, setTidy } from '../../runtime.js';
 import { TIDY_RULES } from '../../tidy.js';
-import { NOTICE_URL, checkForUpdate } from '../../update-check.js';
+import { NOTICE_URL, canUpdate, checkForUpdate, installUpdate } from '../../update-check.js';
 import { BUTTON_NAME, MAINTENANCE_NAMES } from '../buttons.js';
 import { usePanel } from '../context.js';
 import { Button, Group, Row, Section, Switch } from '../kit.jsx';
@@ -100,35 +100,62 @@ function AuthorTools() {
   );
 }
 
-/** 版本号和检查更新：点了才联网，结果写在“版本”旁边。 */
+/** 版本号、检查更新和更新：点了才联网，结果写在“版本”旁边。查到新版本后，按钮换成“更新”。 */
 function VersionRow() {
   const [state, setState] = useState({ phase: 'idle' });
   const check = async () => {
     setState({ phase: 'checking' });
     try {
       const { latest, newer } = await checkForUpdate(__GVU_VERSION__);
-      setState({ phase: newer ? 'newer' : 'latest', latest });
+      setState({ phase: newer ? 'newer' : 'latest', latest, installable: newer && canUpdate(latest) });
     } catch (error) {
       logWarn('检查更新失败', error);
       setState({ phase: 'error' });
     }
   };
+  // 成功时脚本会重新载入，面板随之关闭，由新版本提示结果
+  const update = async () => {
+    // 重新载入会打断正在进行的结算
+    if (isGenerating()) {
+      setState({ ...state, phase: 'busy' });
+      return;
+    }
+    setState({ ...state, phase: 'updating' });
+    try {
+      if (!(await installUpdate(state.latest))) setState({ ...state, phase: 'unsynced' });
+    } catch (error) {
+      logWarn('更新失败', error);
+      setState({ ...state, phase: 'failed' });
+    }
+  };
+  const found = (
+    <>
+      <span class="update-new">新版本 {state.latest}</span>
+      {!state.installable && <span>，请手动更新脚本</span>}
+      <a class="update-link" href={NOTICE_URL} target="_blank" rel="noopener noreferrer">查看说明</a>
+    </>
+  );
   const hint = {
     latest: '已是最新版本',
-    newer: (
-      <>
-        <span class="update-new">新版本 {state.latest}</span>
-        <a class="update-link" href={NOTICE_URL} target="_blank" rel="noopener noreferrer">查看说明</a>
-      </>
-    ),
+    newer: found,
+    updating: found,
+    busy: '正在生成回复，请稍后再更新',
+    unsynced: '新版本尚未同步，请稍后再试',
+    failed: '更新失败，请稍后再试',
     error: '检查失败，请稍后再试',
   }[state.phase];
   return (
     <Row label="版本" hint={hint}>
       <span class="muted num">{__GVU_VERSION__}</span>
-      <Button kind="ghost" size="sm" disabled={state.phase === 'checking'} onClick={check}>
-        {state.phase === 'checking' ? '检查中' : '检查更新'}
-      </Button>
+      {state.installable ? (
+        <Button kind="primary" size="sm" disabled={state.phase === 'updating'} onClick={update}>
+          {state.phase === 'updating' ? '更新中' : '更新'}
+        </Button>
+      ) : (
+        <Button kind="ghost" size="sm" disabled={state.phase === 'checking'} onClick={check}>
+          {state.phase === 'checking' ? '检查中' : '检查更新'}
+        </Button>
+      )}
     </Row>
   );
 }

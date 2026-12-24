@@ -1,4 +1,5 @@
 // 面板样式：放进 Shadow DOM，酒馆的全局样式进不来。主题色由 themes.js 生成为 CSS 变量，其余尺寸、圆角、动效在这里统一。
+import { NOEL_CSS } from './noel-style.js';
 import { DATA_PAGE_CSS } from './pages/data-style.js';
 import { DEBUG_PAGE_CSS } from './pages/debug-style.js';
 import { PACKAGE_PAGE_CSS } from './pages/package-style.js';
@@ -287,6 +288,7 @@ ${THEME_RULES}
 
 .is-phone .icon-btn { width: var(--tap); height: var(--tap); }
 .is-phone .btn.is-sm { height: var(--tap); }
+.is-phone .btn.is-sm.is-primary { padding: 0 16px; }
 .is-phone .seg { padding: 2px; }
 .is-phone .seg-pill { top: 2px; height: calc(100% - 4px); }
 .is-phone .seg button, .is-phone .seg.is-sm button { height: var(--tap); }
@@ -321,7 +323,7 @@ ${PACKAGE_PAGE_CSS}
 ${DEBUG_PAGE_CSS}
 ${SCHEMA_PAGE_CSS}
 ${WORLDBOOK_PAGE_CSS}
-
+${NOEL_CSS}
 /* 系统或面板设置开了“减弱动态效果”就全关 */
 @media (prefers-reduced-motion: reduce) {
   .gvu *, .gvu *::before, .gvu *::after { transition: none !important; animation: none !important; }

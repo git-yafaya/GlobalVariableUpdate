@@ -318,7 +318,7 @@ export function Menu({ label, icon = 'more', text, title, items, align = 'right'
         onKeyDown={event => open && keys.onKeyDown(event)}
       >
         <Icon name={icon} size={text ? 15 : undefined} />
-        {text}
+        {text && <span class="menu-text">{text}</span>}
       </button>
       {open && !sheetMode && (
         <div ref={pop} class={cx('pop', align === 'right' && 'is-right', up && 'is-up')} role="menu" aria-label={label} style={{ minWidth: '220px' }}>

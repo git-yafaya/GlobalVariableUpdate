@@ -47,7 +47,7 @@ export function errorText(error) {
  * @param {string} generationId 供 stopGenerationById 停止这次请求
  */
 export async function requestUpdate(generationId) {
-  const result = await generateRaw({
+  return await generateRaw({
     generation_id: generationId,
     user_input: '请输出更新块。',
     max_chat_history: HISTORY_FLOORS,
@@ -62,7 +62,6 @@ export async function requestUpdate(generationId) {
       'user_input',
     ],
   });
-  return typeof result === 'string' ? result : (result?.content ?? '');
 }
 
 /** 所填地址提供的模型名称。 */

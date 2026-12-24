@@ -1,5 +1,5 @@
 // 数据树：查看视图，以及查看与编辑共用的分组框架。层级靠缩进和左侧细线表达，枝可折叠，折叠状态按 ID 记住。
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { Icon } from '../../icons.jsx';
 import { cx } from '../../kit.jsx';
 import { isPlainObject as isObject } from '../../../core.js';
@@ -19,6 +19,22 @@ export function useCollapsed(id) {
     setClosed(next);
   };
   return { closed, toggle };
+}
+
+/** 同级各行的 key：改名后沿用原来的行。重新挂载会让正好点在这一行控件上的那次点击落空。 */
+export function useRowKeys() {
+  const keys = useRef(new Map());
+  const count = useRef(0);
+  return {
+    keyOf: name => {
+      if (!keys.current.has(name)) keys.current.set(name, ++count.current);
+      return keys.current.get(name);
+    },
+    rename: (from, to) => {
+      keys.current.set(to, keys.current.get(from));
+      keys.current.delete(from);
+    },
+  };
 }
 
 /**

@@ -7,8 +7,9 @@ const TAG_NAME = '[A-Za-z\\u4e00-\\u9fff][\\w\\u4e00-\\u9fff-]*';
 const TAG_ATTRS = '(?:\\s[^<>\\n]*)?';
 // 同一行里只装一段文字的标签（<x>值</x>）整块算一个，不拆：酒馆正则常按单行匹配这类值标签
 const TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRS}>[^<>\\n]+</\\1>|</?${TAG_NAME}${TAG_ATTRS}/?>`, 'g');
-// 代码块和 MVU、GVU 补丁标签里的内容原样保留：补丁是 JSON，往字符串里插入真换行会让它读不出来
-const CODE_OR_PATCH = /(```[\s\S]*?```|(?<=<(?:GVU)?JSONPatch>)[\s\S]*?(?=<\/(?:GVU)?JSONPatch>))/i;
+// 代码块、MVU 的更新块和 GVU 补丁标签里的内容原样保留：补丁是 JSON，往字符串里插入真换行会让它读不出来；
+// MVU 的更新块还可能是 _.set 等命令，整段不动
+const CODE_OR_PATCH = /(```[\s\S]*?```|(?<=<UpdateVariable>)[\s\S]*?(?=<\/UpdateVariable>)|(?<=<(?:GVU)?JSONPatch>)[\s\S]*?(?=<\/(?:GVU)?JSONPatch>))/i;
 // 拆标签时注释也原样保留
 const CODE_PATCH_OR_COMMENT = new RegExp(`(${CODE_OR_PATCH.source.slice(1, -1)}|<!--[\\s\\S]*?-->)`, 'i');
 // 常见 HTML 标签不拆：正文里夹着它们是为了排版，拆开会乱

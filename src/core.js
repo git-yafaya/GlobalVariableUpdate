@@ -540,7 +540,8 @@ function checkOperation(schema, operation, data) {
     if (target.node.kind !== 'leaf' || !['int', 'num'].includes(target.node.type)) return { error: 'delta 只能用于数值' };
     if (typeof current !== 'number') return { error: '要累加的数据不存在' };
     if (typeof amount !== 'number') return { error: 'delta 的 value 应为数值' };
-    [op, value] = ['replace', current + amount];
+    // 与 MVU 相同取 12 位有效数字，免得 0.1 + 0.2 留下尾数
+    [op, value] = ['replace', Number((current + amount).toPrecision(12))];
   }
   if (op === 'replace' && valueAt(data, segments) === undefined) return { error: '要替换的数据不存在' };
   if (op === 'add') {

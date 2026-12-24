@@ -4,10 +4,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { checkId, makeSchemaExport, parseSchemaPaste } from '../../../core.js';
 import { logWarn } from '../../../debug-log.js';
 import { readSchemaBook } from '../../../entry-io.js';
-import { hostDocument, hostWindow } from '../../../host.js';
+import { hostWindow } from '../../../host.js';
 import { downloadJson, packageFileName, serverWorldNames } from '../../../package-io.js';
 import { checkDeclaration } from '../../../runtime.js';
 import { notifier } from '../../../toast.js';
+import { copyText } from '../../clipboard.js';
 import { usePanel } from '../../context.js';
 import { Banner, Button, Dropdown, Menu, Spinner } from '../../kit.jsx';
 
@@ -170,28 +171,6 @@ function BookDialog({ saveAs, item, structureText, initTexts, fieldProblem, onSa
   );
 }
 
-/** 局域网 HTTP 等环境可能没有剪贴板接口，沿用调试页选中文本再复制的做法。 */
-async function copyJson(text, root) {
-  try {
-    await hostWindow.navigator.clipboard.writeText(text);
-  } catch (cause) {
-    const previous = root.activeElement;
-    const area = hostDocument.createElement('textarea');
-    area.className = 'sr';
-    area.value = text;
-    area.readOnly = true;
-    root.querySelector('.gvu').append(area);
-    try {
-      area.focus();
-      area.select();
-      if (!hostDocument.execCommand('copy')) throw new Error('未能写入剪贴板', { cause });
-    } finally {
-      area.remove();
-      previous?.focus();
-    }
-  }
-}
-
 export function TransferMenu(props) {
   const { item, structureText, initTexts, problem, busy } = props;
   const { root, layout } = usePanel();
@@ -201,19 +180,19 @@ export function TransferMenu(props) {
     try {
       const result = problem ? { ok: false, error: problem } : makeSchemaExport(item.id, structureText, initTexts, checkDeclaration);
       if (!result.ok) {
-        notifier?.error(result.error, 'GVU');
+        notifier.error(result.error, 'GVU');
         return;
       }
       if (copy) {
-        await copyJson(JSON.stringify(result.value, null, 2), root);
-        notifier?.success('已复制', 'GVU');
+        await copyText(JSON.stringify(result.value, null, 2), root);
+        notifier.success('已复制', 'GVU');
       } else {
         downloadJson(packageFileName(item.id), result.value);
       }
     } catch (error) {
       const label = copy ? '复制失败' : '导出失败';
       logWarn(label, error);
-      notifier?.error(`${label}：${error.message}`, 'GVU');
+      notifier.error(`${label}：${error.message}`, 'GVU');
     }
   };
   const items = [

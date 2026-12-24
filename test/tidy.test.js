@@ -22,3 +22,8 @@ test('代码块和补丁标签里的内容不动，补丁标签本身照常各�
   const patch = '[{"value":"<x>\\n"}]';
   assert.equal(tidyText(`${code}<JSONPatch>${patch}</JSONPatch>`), `${code}\n<JSONPatch>\n${patch}\n</JSONPatch>`);
 });
+
+test('MVU 的更新块内容不动', () => {
+  const update = `<UpdateVariable>\n<Analyze>甲\\n乙</Analyze>_.set('a', "x\\n<b1>");\n</UpdateVariable>`;
+  assert.equal(tidyText(`剧情${update}`), `剧情\n${update}`);
+});

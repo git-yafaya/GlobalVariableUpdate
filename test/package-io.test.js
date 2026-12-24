@@ -851,6 +851,7 @@ test('世界书已从服务器删除时，保存和新建都抛 stale', async ()
 test('写入后读回核对：页面缓存刷新失败只返回提示；写入被覆盖时抛未能确认', async () => {
   const edits = [{ uid: 0, kind: 'structure', baseline: '{"a":"int"}', content: '{"a":"num"}' }];
   env.books['书'] = gvuBook(gvuEntry(0, '[GSchema_demo] 结构', '{"a":"int"}'));
+  env.selects.world_editor_select.add(new Option('书', '0', false, true));
   const getContext = SillyTavern.getContext;
   SillyTavern.getContext = () => ({
     ...getContext(),

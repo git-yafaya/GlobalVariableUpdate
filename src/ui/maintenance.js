@@ -7,8 +7,8 @@ import { clearOldFloors, lastMessageId, parseLatest, reloadInitialData, replayFl
 /** @typedef {(options: {title: string, body?: string, confirmLabel?: string, danger?: boolean}) => Promise<boolean>} Confirm */
 
 function notifyReplay({ floors }, single = false) {
-  if (floors === 0) notifier?.info(single ? '最新一楼不是 AI 回复' : '所选范围内没有 AI 回复', 'GVU');
-  else notifier?.success(`已重算 ${floors} 个楼层`, 'GVU');
+  if (floors === 0) notifier.info(single ? '最新一楼不是 AI 回复' : '所选范围内没有 AI 回复', 'GVU');
+  else notifier.success(`已重算 ${floors} 个楼层`, 'GVU');
 }
 
 /** @param {Confirm} confirm */
@@ -39,9 +39,9 @@ export async function parseAgain(confirm) {
 
 export async function reloadInit() {
   const { loaded, initialized, problems } = await reloadInitialData();
-  if (loaded.length === 0 && problems.length === 0) notifier?.info('当前聊天没有挂载 GVU 世界书', 'GVU');
-  else if (initialized.length > 0) notifier?.success(`已初始化 ${initialized.join('、')}`, 'GVU');
-  else if (problems.length === 0) notifier?.info(`${loaded.join('、')} 均已有数据`, 'GVU');
+  if (loaded.length === 0 && problems.length === 0) notifier.info('当前聊天没有挂载 GVU 世界书', 'GVU');
+  else if (initialized.length > 0) notifier.success(`已初始化 ${initialized.join('、')}`, 'GVU');
+  else if (problems.length === 0) notifier.info(`${loaded.join('、')} 均已有数据`, 'GVU');
 }
 
 /** @param {Confirm} confirm */
@@ -54,8 +54,8 @@ export async function clearOld(confirm) {
   });
   if (!ok) return;
   const { changed, keptFrom } = await clearOldFloors();
-  if (keptFrom === null) notifier?.info('有数据的楼层不足两个，无需清理', 'GVU');
-  else notifier?.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, 'GVU');
+  if (keptFrom === null) notifier.info('有数据的楼层不足两个，无需清理', 'GVU');
+  else notifier.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, 'GVU');
 }
 
 /** 面板外（脚本按钮）用酒馆自己的确认框。内容按纯文本显示，不当作 HTML。 */
@@ -83,7 +83,7 @@ export function runMaintenance(task) {
       await task(...args);
     } catch (error) {
       logWarn('维护操作未完成', error);
-      notifier?.error(error.message, 'GVU');
+      notifier.error(error.message, 'GVU');
     }
   };
 }

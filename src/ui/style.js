@@ -45,10 +45,11 @@ ${THEME_RULES}
 .gvu :focus { outline: none; }
 .gvu :focus-visible { outline: 2px solid var(--faint); outline-offset: 1px; }
 .gvu ::selection { background: var(--tint); color: var(--fg); }
-.gvu button, .gvu input, .gvu textarea { font: inherit; color: inherit; margin: 0; }
+/* 重置用 :where()，优先级为零，不压过组件自己的样式 */
+:where(.gvu) :where(button, input, textarea) { font: inherit; color: inherit; margin: 0; }
 .gvu button { cursor: pointer; }
 .gvu button:disabled { cursor: default; }
-.gvu h1, .gvu h2, .gvu h3, .gvu p { margin: 0; font: inherit; }
+:where(.gvu) :where(h1, h2, h3, p) { margin: 0; font: inherit; }
 .gvu-ico { flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .gvu .num { font-variant-numeric: tabular-nums; }
 .gvu .mono { font-family: var(--mono); font-size: 0.92em; }
@@ -82,7 +83,6 @@ ${THEME_RULES}
 .nav-item[aria-current="page"], .nav-item[aria-current="true"] { color: var(--fg); font-weight: 560; }
 .nav-item .meta { margin-left: auto; color: var(--faint); font-size: var(--fs-sub); font-weight: 400; }
 /* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
-/* 两个类名：要压过 .gvu button 的 margin: 0 */
 /* 变量下的 ID 列表：最多显示约 6 个，多了在列表内滚动 */
 /* 不显示滚动条，改为露出半行，提示下面还有 */
 .nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6.5 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
@@ -94,6 +94,10 @@ ${THEME_RULES}
 .bar { flex: none; display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }
 .bar.has-back { padding-left: 12px; gap: 6px; }
 .bar > .toolbar-start, .bar > .toolbar-end { display: contents; }
+/* 放不下时先缩书名和 ID，页名、按钮和分段控件不缩 */
+.bar > .toolbar-end > * { flex: none; }
+.bar > .toolbar-end > .data-id { flex: 0 1 auto; }
+.crumb:has(> :only-child), .crumb > .is-parent, .crumb > .sep { flex: none; }
 .crumb { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
 .crumb > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumb .sep { color: var(--faint); }
@@ -162,12 +166,13 @@ ${THEME_RULES}
 .pop-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 7px; background: none; color: var(--fg); text-align: left; }
 .pop-item:hover, .pop-item.is-active { background: var(--hover); }
 .pop-item[aria-selected="true"] { color: var(--accent); font-weight: 560; }
-.pop-item[aria-selected="true"]::after { content: ""; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.pop-item .hint { margin-left: auto; padding-left: 12px; color: var(--faint); font-size: var(--fs-sub); }
+.pop-item[aria-selected="true"]::after { content: ""; flex: none; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+/* 有右侧说明时圆点跟在名称后，说明仍靠右对齐 */
+.pop-item[aria-selected="true"]:has(.hint)::after { margin-left: 0; }
+.pop-item .hint { order: 1; margin-left: auto; padding-left: 12px; color: var(--faint); font-size: var(--fs-sub); }
 .pop-item.is-danger { color: var(--err); }
 .pop-item:disabled { opacity: 0.45; }
 .pop-sep { height: 1px; margin: 4px 6px; background: var(--line); }
-.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: var(--fs-sub); }
 
 /* 底部弹出（手机端的菜单） */
 .sheet-bg { position: absolute; inset: 0; z-index: 30; display: flex; align-items: flex-end; background: rgb(0 0 0 / 0.3); animation: gvu-fade var(--t-mid) ease both; }
@@ -211,6 +216,9 @@ ${THEME_RULES}
 .row + .row::before { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .row-label > :first-child { flex: none; }
+/* 标签是 ID 时可以很长：放不下时右侧内容换到下一行，再放不下 ID 自己换行 */
+.row-label:has(.mono) { flex: 1 1 auto; }
+.row-label:has(.mono) > :first-child { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .row.is-wide .row-ctl { flex: 0 1 340px; min-width: 0; }
@@ -307,6 +315,7 @@ ${THEME_RULES}
 .is-phone .section-title { margin-left: 4px; font-weight: 600; }
 .is-phone .row { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
 .is-phone .row-label { flex-wrap: wrap; row-gap: 2px; padding: 4px 0; }
+.is-phone .row-label:has(.mono) + * { margin-top: 4px; margin-bottom: 4px; }
 .is-phone .row.is-wide { padding-top: 10px; padding-bottom: 12px; }
 .is-phone .row.is-wide .row-label, .is-phone .row.is-wide .row-ctl { flex: 1 0 100%; }
 

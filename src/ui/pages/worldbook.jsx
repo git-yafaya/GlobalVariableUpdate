@@ -130,13 +130,13 @@ export function WorldbookPage() {
   /** 条目或分类已在别处改动时提示，留着草稿由用户决定是否重新读取；其他错误直接提示。 */
   const fail = (error, label, record) => {
     if (error.stale) {
-      notifier?.warning(error.message, 'GVU');
+      notifier.warning(error.message, 'GVU');
       setStale(error.message);
       return;
     }
     logWarn(label, error);
     record?.(error.message);
-    notifier?.error(error.message, 'GVU');
+    notifier.error(error.message, 'GVU');
   };
 
   const showDisable = disableByUid => setLoad(current => (current.status === 'ready' ? { ...current, book: withDisable(current.book, disableByUid) } : current));
@@ -154,12 +154,12 @@ export function WorldbookPage() {
     try {
       const result = await setEntriesEnabled(name, targets, enabled);
       if (pendingWrites.current === 1 && shown()) setLoad({ status: 'ready', book: result.book });
-      if (result.notice) notifier?.warning(result.notice, 'GVU');
+      if (result.notice) notifier.warning(result.notice, 'GVU');
     } catch (error) {
       if (shown()) {
         showDisable(before);
         fail(error, '开关世界书条目失败');
-      } else notifier?.error(`世界书“${name}”开关失败：${error.message}`, 'GVU');
+      } else notifier.error(`世界书“${name}”开关失败：${error.message}`, 'GVU');
     } finally {
       pendingWrites.current -= 1;
     }
@@ -177,7 +177,7 @@ export function WorldbookPage() {
       if (name === null) return null;
       const problem = checkCategoryName(name, categories, exceptIndex);
       if (!problem) return name.trim();
-      notifier?.warning(problem, 'GVU');
+      notifier.warning(problem, 'GVU');
     }
   };
 
@@ -213,8 +213,8 @@ export function WorldbookPage() {
       setLoad({ status: 'ready', book: result.book });
       setBase(baseOf(result.book));
       setDraft(null);
-      notifier?.success(`已保存到世界书“${selected}”`, 'GVU');
-      if (result.notice) notifier?.warning(result.notice, 'GVU');
+      notifier.success(`已保存到世界书“${selected}”`, 'GVU');
+      if (result.notice) notifier.warning(result.notice, 'GVU');
     } catch (error) {
       fail(error, '保存条目分类失败', setSaveError);
     } finally {

@@ -256,8 +256,8 @@ test('与 MVU 相同：续写写回的前缀被提示词正则去掉了旧块时
 test('并行的 quiet 生成不清掉正在进行的续写', async () => {
   const env = await setup({ chat: [origin(), settledFloor(`开头${set('aaa', 7)}`, { x: 7, 列表: [] })] });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
-  await env.emit('GENERATION_AFTER_COMMANDS', 'quiet', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'quiet', { force_name2: true }, false);
   env.chat[1].message = `开头${set('aaa', 7)}${push('aaa', '续')}`;
   await env.emit('MESSAGE_RECEIVED', 1, 'appendFinal');
   assert.equal(valueOf(env, 1), 7);
@@ -302,7 +302,7 @@ test('删除当前候选时，等新候选的正文同步后再重算', async ()
 
 test('结算只认本轮生效的 ID，期间重扫到的新 ID 不写入', async () => {
   const env = await setup({ chat: [user('你好')] });
-  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', { force_name2: true }, false);
   env.books = { 书: entriesOf('bbb') };
   await env.emit('CHAT_CHANGED');
   env.chat.push(ai(`${set('aaa', 3)}${set('bbb', 4)}`));
@@ -469,7 +469,7 @@ test('命令插入的消息不消耗本轮；重新生成 /sys 旁白时结算�
 
 test('生成前准备期间换了聊天：本轮作废，不往新聊天写入', async () => {
   const env = await setup({ chat: [user('你好')] });
-  const pending = env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  const pending = env.emit('GENERATION_AFTER_COMMANDS', 'normal', { force_name2: true }, false);
   env.chat = [user('别处')];
   env.avatar = 'b.png';
   await pending;
@@ -493,7 +493,7 @@ test('本轮未生效的 ID，之后切换该楼候选也不补算', async () =>
 test('流式续写出错、没有收到回复时，生成期间的改动仍在结束后重算', async () => {
   const env = await setup({ chat: [origin(), settledFloor(`开头${set('aaa', 7)}`, { x: 7, 列表: [] })] });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   env.chat[1].message = `开头${set('aaa', 8)}`;
   await env.emit('MESSAGE_UPDATED', 1);
   await env.emit('GENERATION_ENDED', 2);
@@ -525,7 +525,7 @@ test('流式续写出错、没有收到回复：结束时按续写后的正文�
   const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
   const env = await setup({ chat: [origin(), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   floor.message = `开头${set('aaa', 7)}，写到一半${push('aaa', '半')}`;
   await env.emit('GENERATION_ENDED', 3);
   delete env.dataset.generating;
@@ -566,7 +566,7 @@ test('扩展插入的消息不消耗本轮；重新生成时命令占了原楼�
 test('生成失败、没有收到回复后，命令插入的消息照常结算', async () => {
   const env = await setup({ chat: [origin(), settledFloor(set('aaa', 7), { x: 7, 列表: [] }), user('继续')] });
   await env.emit('GENERATION_STARTED', 'normal', {}, false);
-  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', { force_name2: true }, false);
   // 非流式生成出错：解除锁定时发出结束事件，没有收到回复（script.js Generate 的 onError）
   env.dataset.generating = 'true';
   await env.emit('GENERATION_ENDED', env.chat.length);
@@ -605,11 +605,11 @@ test('流式续写出错后编辑：其他生成结束不补算，迟到的续�
   const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
   const env = await setup({ chat: [origin(), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor], });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   floor.message = `开头${set('aaa', 7)}写到一半`;
   await env.emit('GENERATION_ENDED', 3);
   delete env.dataset.generating;
-  await env.emit('GENERATION_AFTER_COMMANDS', 'impersonate', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'impersonate', { force_name2: true }, false);
   env.dataset.generating = 'true';
   floor.message = '开头，写到一半';
   await env.emit('MESSAGE_UPDATED', 2);
@@ -623,7 +623,7 @@ test('流式续写出错后编辑：其他生成结束不补算，迟到的续�
 
 test('续写在宿主上锁前中止：即使在准备宽限期内编辑，其他生成结束时也不补算', async t => {
   const env = await setup({ chat: [origin(), settledFloor(set('aaa', 7), { x: 7, 列表: [] })] });
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   const later = Date.now() + 1_000;
   t.mock.method(Date, 'now', () => later);
   env.chat[1].message = set('aaa', 9);
@@ -660,7 +660,7 @@ test('生成期间先后切换同一楼号上的两条消息的候选：两条�
 
 test('生成前准备结束、宿主还没上锁时，切换候选延后、清除被拒', async () => {
   const env = await setup({ chat: [origin(), settledFloor(`甲${set('aaa', 7)}`, { x: 7, 列表: [] })] });
-  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', { force_name2: true }, false);
   env.chat[1].message = `甲${set('aaa', 8)}`;
   await env.emit('MESSAGE_SWIPED', 1);
   assert.equal(valueOf(env, 1), 7);
@@ -675,7 +675,7 @@ test('续写没有任何输出（请求失败）：只发结束事件时重算�
   floor.variables[0].aaa.列表 = ['签到'];
   const env = await setup({ chat: [origin(), floor] });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   await env.emit('GENERATION_ENDED', 2);
   delete env.dataset.generating;
   assert.deepEqual(listOf(env, 1), ['签到']);
@@ -686,7 +686,7 @@ test('手动停止流式续写：停止之后收到的最终正文仍会结算',
   floor.variables[0].aaa.列表 = ['H'];
   const env = await setup({ chat: [origin(), floor] });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   floor.message = `开头${push('aaa', 'H')}，写到一半`;
   await env.emit('GENERATION_ENDED', 2);
   await env.emit('GENERATION_STOPPED', 2);
@@ -748,7 +748,7 @@ test('续写没有输出后用户删了块：其他生成结束时保留编辑�
   const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
   const env = await setup({ chat: [origin(), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   await env.emit('GENERATION_ENDED', 3);
   delete env.dataset.generating;
   floor.message = '开头';
@@ -764,7 +764,7 @@ test('非流式续写期间用户删了块、随后请求失败：编辑不重�
   const floor = swipedFloor([`开头${set('aaa', 7)}`], [7]);
   const env = await setup({ chat: [origin(), settledFloor(`前${set('aaa', 1)}`, { x: 1, 列表: [] }), floor] });
   env.dataset.generating = 'true';
-  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'continue', { force_name2: true }, false);
   floor.message = '开头';
   await env.emit('MESSAGE_UPDATED', 2);
   assert.equal(valueOf(env, 2), 7);
@@ -781,7 +781,7 @@ test('并行 quiet 生成在主生成准备期间结束：不作废主生成', a
   const original = globalThis.getWorldbook;
   globalThis.getWorldbook = name => new Promise(resolve => (release = () => resolve(env.books[name])));
   env.dataset.generating = 'true';
-  const preparing = env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  const preparing = env.emit('GENERATION_AFTER_COMMANDS', 'normal', { force_name2: true }, false);
   await env.emit('GENERATION_ENDED', 1);
   release();
   await preparing;
@@ -829,7 +829,7 @@ test('打开聊天即把初始变量写入最新楼层；中途挂载相同处�
 test('发送前挂载的书在生成前写入；原地生成时写在目标的上一楼', async () => {
   const env = await setup({ ids: [], chat: [user('你好'), ai('回复')] });
   env.books = { 书: entriesOf('aaa') };
-  await env.emit('GENERATION_AFTER_COMMANDS', 'swipe', {}, false);
+  await env.emit('GENERATION_AFTER_COMMANDS', 'swipe', { force_name2: true }, false);
   assert.equal(valueOf(env, 0), 1, '写在被重新生成的楼层之前');
 });
 
@@ -1733,6 +1733,50 @@ test('回复到达后、结算前其他脚本另发请求（如 MVU 的额外模
     return floor;
   });
   assert.equal(valueOf(env, 3), 8);
+});
+
+test('独立模型解析：登记后、开始前其他脚本另发请求（如 MVU 的额外模型解析）时，照常解析', async () => {
+  for (const streaming of [false, true]) {
+    const env = await parseSetup();
+    eventOn('MESSAGE_RECEIVED', () => env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false));
+    env.replies = [set('aaa', 8)];
+    await env.send('剧情', { streaming });
+    assert.equal(env.requests.length, 1);
+    assert.equal(valueOf(env, 3), 8);
+  }
+});
+
+/** 同层卡的一轮：酒馆助手的 generate 静默取得正文，再用 createChatMessages 写进聊天；显示事件只带楼层号。 */
+async function cardTurn(env, reply) {
+  env.chat.push(user('继续'));
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  const floor = env.chat.push(reply) - 1;
+  await env.emit('MESSAGE_RECEIVED', floor, 'extension');
+  await env.emit('CHARACTER_MESSAGE_RENDERED', floor);
+  return floor;
+}
+
+test('同层卡写入的回复照常结算和独立解析；绘图扩展插入的图片不算回复', async () => {
+  const plain = await parseSetup({ enabled: false });
+  assert.equal(valueOf(plain, await cardTurn(plain, ai(`剧情${set('aaa', 8)}`))), 8);
+
+  const env = await parseSetup();
+  env.replies = [set('aaa', 8), set('aaa', 9)];
+  assert.equal(valueOf(env, await cardTurn(env, ai('剧情'))), 8);
+  await cardTurn(env, { ...ai('一张图'), extra: { media: [{ type: 'image' }] } });
+  assert.equal(env.requests.length, 1);
+  // 酒馆自己的一轮里，其他扩展插入的消息不是回复
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', { force_name2: true }, false);
+  await env.emit('MESSAGE_RECEIVED', env.chat.push(ai('插入')) - 1, 'extension');
+  assert.equal(env.requests.length, 1);
+});
+
+test('酒馆助手的静默请求结束后立即切换候选：不当作仍在生成', async () => {
+  const env = await setup({ chat: [origin(), settledFloor(`回复${set('aaa', 7)}`, { x: 7, 列表: [] })] });
+  await env.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+  env.chat[1].message = `回复${set('aaa', 8)}`;
+  await env.emit('MESSAGE_SWIPED', 1);
+  assert.equal(valueOf(env, 1), 8);
 });
 
 test('重新解析最新一楼：丢弃本楼原有的更新，按上一楼的数据重新请求', async () => {

@@ -31,7 +31,7 @@ export function PackagePage() {
     setLeaveGuard(
       on
         ? async () => {
-            notifier?.info('正在导入，请稍候', 'GVU');
+            notifier.info('正在导入，请稍候', 'GVU');
             return false;
           }
         : null,

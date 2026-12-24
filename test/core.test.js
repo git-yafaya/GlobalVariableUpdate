@@ -205,6 +205,8 @@ test('与 MVU 相同的宽容：数字字符串转为数值，越界取边界，
   ]);
   assert.deepEqual(result.data, { n: 100, f: true, e: '2', m: { 甲: { x: 2 } } });
   assert.deepEqual(result.rejected.map(item => item.reason), ['delta 只能用于数值', '要累加的数据不存在']);
+  const decimal = parseStructureEntry('{"n":"num"}', 'a1', '{"n":0.1}').decl;
+  assert.equal(applyPatch(decimal.schema, decimal.defaultData, [{ op: 'delta', path: '/n', value: 0.2 }]).data.n, 0.3);
 });
 
 test('继承的属性名不算已有数据，数组下标不能越过末尾', () => {

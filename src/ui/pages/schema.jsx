@@ -100,7 +100,7 @@ export function SchemaPage() {
       setLoad({ status: 'ready', page });
     } catch (error) {
       logWarn('读取结构条目失败', error);
-      if (keepItem) notifier?.warning(`结构列表刷新失败：${error.message}`, 'GVU');
+      if (keepItem) notifier.warning(`结构列表刷新失败：${error.message}`, 'GVU');
       else setLoad({ status: 'error', message: error.message });
     }
   };
@@ -149,13 +149,13 @@ export function SchemaPage() {
   /** 条目已在别处改动时提示，草稿留着，由用户决定是否重新读取；其他错误提示，并交给 record 记到底栏。 */
   const fail = (error, label, record) => {
     if (error.stale) {
-      notifier?.warning(error.message, 'GVU');
+      notifier.warning(error.message, 'GVU');
       setStale(error.message);
       return;
     }
     logWarn(label, error);
     record?.(error.message);
-    notifier?.error(error.message, 'GVU');
+    notifier.error(error.message, 'GVU');
   };
 
   const target = () => ({ worldbook: item.worldbook, id: item.id, structureUid: item.structure.uid });
@@ -194,8 +194,8 @@ export function SchemaPage() {
         }),
       );
       if (!result) return false;
-      notifier?.success(`已保存到世界书“${destination.worldbook}”`, 'GVU');
-      if (result.notice) notifier?.warning(result.notice, 'GVU');
+      notifier.success(`已保存到世界书“${destination.worldbook}”`, 'GVU');
+      if (result.notice) notifier.warning(result.notice, 'GVU');
       if (same) await refresh();
       else await reload(dirty ? item : null);
       return true;
@@ -225,8 +225,8 @@ export function SchemaPage() {
         { ...target(), baselineStructure: item.structure.content },
         saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : '{}',
       );
-      notifier?.success(`已保存到世界书“${item.worldbook}”`, 'GVU');
-      if (notice) notifier?.warning(notice, 'GVU');
+      notifier.success(`已保存到世界书“${item.worldbook}”`, 'GVU');
+      if (notice) notifier.warning(notice, 'GVU');
       await refresh();
       setView(initView(0));
     } catch (error) {
@@ -343,7 +343,7 @@ export function SchemaPage() {
 
   return (
     <Page
-      crumb={layout === 'desk' ? ['结构', item.id] : ['结构']}
+      crumb={['结构']}
       lead={layout === 'phone' && picker}
       badge={layout === 'desk' && book}
       actions={

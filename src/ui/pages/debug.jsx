@@ -2,9 +2,10 @@
 // 可复制成一份纯文本报告，便于反馈问题；报告不含回复正文。
 import { useEffect, useState } from 'preact/hooks';
 import { clearDebugLog, debugEntries, logWarn, onDebugLog } from '../../debug-log.js';
-import { hostDocument, hostWindow, isTauriTavern, usesManagedChat } from '../../host.js';
+import { isTauriTavern, usesManagedChat } from '../../host.js';
 import { notifier } from '../../toast.js';
 import { readDebugInfo } from '../../runtime.js';
+import { copyText } from '../clipboard.js';
 import { Badge, Banner, Button, Empty, Group, Row, Section } from '../kit.jsx';
 import { Page } from '../panel.jsx';
 import { usePanel } from '../context.js';
@@ -71,30 +72,6 @@ function reportText(versions, info, entries) {
   return lines.join('\n');
 }
 
-/** 选中文本再复制。放进面板里：焦点不离开面板，面板的焦点约束不会把它拉回去。 */
-function copyBySelection(text, container) {
-  const area = hostDocument.createElement('textarea');
-  area.value = text;
-  area.setAttribute('readonly', '');
-  area.style.cssText = 'position: absolute; left: -9999px; opacity: 0;';
-  container.append(area);
-  area.focus();
-  area.select();
-  const copied = hostDocument.execCommand('copy');
-  area.remove();
-  return copied;
-}
-
-/** 写入剪贴板。非安全来源（如局域网 http 访问）没有剪贴板接口，页面没有焦点时接口也会拒绝：这些情况改用选中文本再复制。 */
-async function copyText(text, container) {
-  try {
-    await hostWindow.navigator.clipboard.writeText(text);
-  } catch (error) {
-    if (copyBySelection(text, container)) return;
-    throw new Error('浏览器不允许复制', { cause: error });
-  }
-}
-
 function BlockRows({ info }) {
   if (info.floor < 0) return <Empty icon="file" title="还没有 AI 回复" />;
   if (info.blocks.length === 0) return <Empty icon="file" title="这一楼没有 GVU 更新块" />;
@@ -155,11 +132,11 @@ export function DebugPage() {
 
   const copy = async () => {
     try {
-      await copyText(reportText(versions, info, entries), root.querySelector('.gvu'));
-      notifier?.success('已复制调试报告', 'GVU');
+      await copyText(reportText(versions, info, entries), root);
+      notifier.success('已复制调试报告', 'GVU');
     } catch (error) {
       logWarn('复制调试报告失败', error);
-      notifier?.error(`复制失败：${error.message}`, 'GVU');
+      notifier.error(`复制失败：${error.message}`, 'GVU');
     }
   };
 

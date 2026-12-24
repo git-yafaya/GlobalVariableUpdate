@@ -2,8 +2,13 @@
 // 可视编辑沿用数据页的分组、行和缩进线（data-style.js 的 .dv-*），这里只补结构页自己的部分。
 export const SCHEMA_PAGE_CSS = `
 /* 世界书名称可能很长：在标题栏和工具条里截断，完整名称见悬停提示 */
-.schema-book { display: flex; min-width: 0; max-width: 220px; }
+.schema-book { display: flex; flex-shrink: 100; min-width: 0; max-width: 220px; }
 .schema-book .badge { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
+/* 窗口较窄时先保住 ID 和按钮：世界书名称在 ID 列表里也有，“更多”只留图标 */
+@media (min-width: 721px) and (max-width: 1040px) {
+  .bar:has(.schema-modes) { gap: 6px; }
+  .schema-book, .bar:has(.schema-modes) .menu-text { display: none; }
+}
 .sv-mode[aria-pressed="true"] { background: var(--hover); color: var(--fg); }
 
 /* 表单在面板内登记，二次确认在面板之外居上；遮罩铺满窗口，点击面板以外也能取消表单。 */
@@ -68,7 +73,7 @@ button.sv-opt-name:hover, .sv-opt-x:hover:not(:disabled) { background: var(--lin
 .sv-opt-add.is-invalid { border-color: var(--err); }
 
 /* 手机端：编辑区的标题在上、控件占满宽度；触控尺寸和输入框字号见 style.js */
-.schema-modes { min-width: 0; max-width: 100%; overflow-x: auto; }
+.is-phone .schema-modes { min-width: 0; max-width: 100%; overflow-x: auto; }
 .is-phone .toolbar-end:has(.schema-modes) { flex-wrap: wrap; max-width: 100%; }
 /* 分组的 ⋯ 与卡片里各行的 ⋯ 对齐：让出卡片的边框和行的内边距 */
 .is-phone .sv .dv-head-acts { margin-right: calc(var(--row-x) + 1px); }

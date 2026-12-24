@@ -80,17 +80,14 @@ async function writeRegexes(location, scripts) {
     return;
   }
   if (location.类型 === '预设') {
-    const presetManager = ctx.getPresetManager(location.api);
-    if (!presetManager) throw new Error(`找不到 ${location.api} 的预设管理`);
-    await presetManager.writePresetExtensionField({ name: location.目标, path: 'regex_scripts', value: scripts });
+    await ctx.getPresetManager(location.api).writePresetExtensionField({ name: location.目标, path: 'regex_scripts', value: scripts });
     return;
   }
   // 用主页面的 SillyTavern：酒馆助手的同名函数先改内存再保存，且内存中已是该值时直接返回，
   // 上次保存失败后内存已是新值，重试便不会写到服务器；主页面的版本每次都只合并这一个字段（2026-12-03 实测）
-  const host = parentWindow.SillyTavern.getContext();
-  const index = host.characters.findIndex(character => character.avatar === location.avatar);
+  const index = ctx.characters.findIndex(character => character.avatar === location.avatar);
   if (index < 0) throw new Error(`找不到角色“${location.目标}”`);
-  await host.writeExtensionField(index, 'regex_scripts', scripts);
+  await ctx.writeExtensionField(index, 'regex_scripts', scripts);
 }
 
 export async function postJson(url, body) {
@@ -122,7 +119,6 @@ async function loadRegexes(location, getSettings = readSettings) {
   const saved = await getSettings();
   if (location.类型 === '全局') return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
   const keys = PRESET_SETTING_KEYS[location.api];
-  if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
   const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
   if (index < 0) throw new Error(`服务器上没有预设“${location.目标}”`);
   const preset = saved[keys[0]][index];
@@ -309,10 +305,10 @@ const mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错�
 
 /**
  * 让页面使用服务器上的内容：更新 SillyTavern 的世界书缓存（它没有公开刷新接口，在主页面中加载同一个模块，
- * 得到的是页面正在使用的缓存实例），并重新载入正在编辑该书的编辑器，避免编辑器之后用旧内容把写入覆盖回去。
+ * 得到的是页面正在使用的缓存实例）。编辑器正开着这本书时重新载入，避免它之后用旧内容把写入覆盖回去。
  * @param {object | null} saved 已从服务器读回的内容；原版读不到时清掉缓存，下次从服务器读取
  */
-export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
+export async function refreshWorldbookCache(name, saved) {
   const worldInfo = await worldInfoModule();
   if (isTauriTavern()) {
     // saveWorldInfo 已同步工作副本。读回失败或编辑器已有更新时，不重载编辑器，更不能丢弃宿主待保存的内容。
@@ -322,11 +318,9 @@ export async function refreshWorldbookCache(name, saved, onlyOpenEditor = false)
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
   markWorldbookChanged();
-  if (onlyOpenEditor || isTauriTavern()) {
-    // 名单更新后，酒馆 reloadEditor 会把“未选择”的空值当作第 0 本书。
-    const selected = parentDocument.getElementById('world_editor_select')?.selectedOptions[0];
-    if (!selected?.value || selected.text !== name) return;
-  }
+  // 酒馆的 reloadEditor 会把“未选择”的空值当作第 0 本书。
+  const selected = parentDocument.getElementById('world_editor_select')?.selectedOptions[0];
+  if (!selected?.value || selected.text !== name) return;
   st().reloadWorldInfoEditor?.(name);
 }
 
@@ -358,7 +352,7 @@ async function refreshWorldbookList(names) {
 /** 导入时刷新页面缓存；失败不影响已写入的内容，只在结果中提示。 */
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    const notice = await refreshWorldbookCache(name, saved, true);
+    const notice = await refreshWorldbookCache(name, saved);
     if (notice) plan.notices.add(notice);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
@@ -500,10 +494,6 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
   const before = structuredClone(scripts);
   const writing = [];
   for (const item of items) {
-    if (!item.名称) {
-      mark(item, '未写入', '没有可用的新名称');
-      continue;
-    }
     const expected = expectedRegex(item);
     const found = locateRegex(scripts, item, expected);
     if (found.error) {

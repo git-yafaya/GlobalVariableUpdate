@@ -37,7 +37,7 @@ const SKIPPED_GENERATION_TYPES = new Set(['quiet', 'impersonate']);
 // 在末楼上原地生成的类型；重新生成另行判断
 const REPLACING_GENERATION_TYPES = new Set(['swipe', 'continue']);
 // 收到消息事件中不是模型回复的类型（script.js 开场白、slash-commands.js /sendas 等命令）
-// 扩展插入的消息（如原生绘图扩展 stable-diffusion 发出的 extension）也不是
+// 扩展插入的消息（extension）一般也不是；同层卡写入的回复例外，见 isCardReply
 const NON_REPLY_TYPES = new Set(['command', 'first_message', 'extension']);
 // GVU 生成前准备结束后，SillyTavern 还要等服务器响应（pingServer）才设置自己的生成状态；这段时间仍算生成中
 const PREPARE_GRACE_MS = 10_000;
@@ -94,7 +94,7 @@ const state = {
  * 与 MVU 读取 [InitVar] 相同：先用酒馆助手的 substitudeMacros 展开宏，再用酒馆助手自带的 YAML 解析（JSON 也是合法的 YAML）。
  * shortcut: 每次扫描世界书（每轮生成前、换聊天时）都会展开一次，{{random}} 每次不同、{{setvar}} 会重复执行；作者要用这类宏时改为只在建树时读取。
  */
-const readInitVar = text => (globalThis.YAML ?? hostWindow.YAML).parse(substitudeMacros(text));
+const readInitVar = text => globalThis.YAML.parse(substitudeMacros(text));
 
 /**
  * 与 MVU 相同：补丁先按 JSON 解析，失败后改用 YAML（可容忍末尾多余的逗号和单引号）；都失败时报 JSON 的错误，作者更容易看懂。
@@ -108,7 +108,7 @@ export function readJsonOrYaml(text) {
     const escaped = readEscapedJson(text);
     if (escaped !== undefined) return escaped;
     try {
-      return (globalThis.YAML ?? hostWindow.YAML).parse(text);
+      return globalThis.YAML.parse(text);
     } catch {
       throw jsonError;
     }
@@ -139,14 +139,14 @@ function flushRejections() {
   const lines = state.pendingRejections.splice(0);
   if (lines.length === 0) return;
   const rest = lines.length > MAX_REJECTION_LINES ? `；等共 ${lines.length} 条` : '';
-  notifier?.warning(lines.slice(0, MAX_REJECTION_LINES).join('；') + rest, 'GVU 指令已撤销');
+  notifier.warning(lines.slice(0, MAX_REJECTION_LINES).join('；') + rest, 'GVU 指令已撤销');
 }
 
 function report(problems) {
   for (const problem of problems) {
     if (state.reported.has(problem)) continue;
     state.reported.add(problem);
-    notifier?.warning(problem, 'GVU');
+    notifier.warning(problem, 'GVU');
     logWarn(problem);
   }
 }
@@ -269,7 +269,7 @@ export function lastMessageId() {
 function readFloorVariables(messageId) {
   const cache = state.floorCache;
   if (cache?.has(messageId)) return cache.get(messageId);
-  const variables = getVariables({ type: 'message', message_id: messageId }) ?? {};
+  const variables = getVariables({ type: 'message', message_id: messageId });
   cache?.set(messageId, variables);
   return variables;
 }
@@ -401,7 +401,7 @@ function placeStatusPlaceholders(messageId, ids, batch) {
   }
   setChatMessages([update], { refresh: 'affected' }).catch(error => {
     logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
-    notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, 'GVU');
+    notifier.error(`第 ${messageId} 楼的状态栏占位符添加失败`, 'GVU');
   });
 }
 
@@ -445,8 +445,9 @@ async function onGenerationAfterCommands(type, option, dryRun) {
   // 并行的 quiet 生成也会走到这里，不能清掉正在进行的一轮
   if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
   // 酒馆助手的 generate、generateRaw 也发这个事件，选项是空对象（酒馆自己发的总带选项）。
-  // GVU 自己的解析请求，以及回复到达后、结算前其他脚本的请求（如 MVU 的额外模型解析），都不是新的一轮
-  if (Object.keys(option ?? {}).length === 0 && (state.parse?.request || awaitsSettling(state.round))) return;
+  // GVU 自己的解析请求，以及回复到达后、结算和解析完成前其他脚本的请求（如 MVU 的额外模型解析），都不是新的一轮
+  const byHelper = Object.keys(option ?? {}).length === 0;
+  if (byHelper && ((state.parse && parseFloor(state.parse) >= 0) || awaitsSettling(state.round))) return;
   // 上一条回复还在解析时先等它写完，本轮才能读到最新的数据
   if (state.parse?.request) await state.parse.request;
   state.parse = null;
@@ -456,16 +457,17 @@ async function onGenerationAfterCommands(type, option, dryRun) {
   const chatKey = currentChatKey();
   state.preparing = true;
   try {
-    await prepareRound(type, seq, chatKey);
+    await prepareRound(type, seq, chatKey, byHelper);
   } finally {
     if (seq === state.roundSeq && state.preparing) {
       state.preparing = false;
-      state.preparedAt = Date.now();
+      // 酒馆助手的请求不经过 pingServer，没有这段等待
+      if (!byHelper) state.preparedAt = Date.now();
     }
   }
 }
 
-async function prepareRound(type, seq, chatKey) {
+async function prepareRound(type, seq, chatKey, byHelper) {
   const scan = await scanWorldbooks();
   if (seq !== state.roundSeq || currentChatKey() !== chatKey) return;
   const chat = tavernContext().chat;
@@ -489,6 +491,7 @@ async function prepareRound(type, seq, chatKey) {
     existing: new WeakSet(chat),
     settleOnFinish: type === 'continue' && replacesLast,
     decls: active,
+    byHelper,
     ready: true,
   };
   // 原地生成的候选序号（新建 swipe 时 SillyTavern 已先把序号设为新候选的位置）：收到回复时当前候选须仍是它
@@ -553,11 +556,19 @@ const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const targetFloorOf = round => (round.target ? tavernContext().chat.indexOf(round.target) : -1);
 
 /**
+ * 同层卡用酒馆助手的 generate 取得正文，再用 createChatMessages 写进聊天，事件类型是 extension。
+ * 绘图扩展插入的图片也是这个类型，靠附带的媒体区分。
+ */
+const isCardReply = (round, messageId, type) =>
+  type === 'extension' && round.byHelper && Boolean(isAssistantFloor(messageId)) && !tavernContext().chat[messageId].extra?.media?.length;
+
+/**
  * 收到的回复是否是本轮的目标。命令插入的消息和开场白不是本轮的回复。
  * 不是原地生成时，新回复是本轮开始时还不存在的消息：迟到的历史楼收件不会被当成本轮回复。
  */
 function matchesRound(round, messageId, type) {
-  if (!round?.ready || NON_REPLY_TYPES.has(type) || round.chatKey !== currentChatKey()) return false;
+  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
+  if (NON_REPLY_TYPES.has(type) && !isCardReply(round, messageId, type)) return false;
   const message = tavernContext().chat[messageId];
   if (round.target) return message === round.target;
   return Boolean(message) && !round.existing.has(message);
@@ -638,7 +649,7 @@ function warnIfLaterFloorsDepend(messageId) {
   for (let floor = messageId + 1; floor <= lastMessageId(); floor += 1) {
     const variables = readFloorVariables(floor);
     if ([...state.decls.keys()].some(id => ownRecord(variables, id))) {
-      notifier?.info(`第 ${messageId} 楼的 GVU 数据已按正文重新计算，之后楼层仍基于修改前的值；如需同步后续楼层，请使用“重演楼层”`, 'GVU');
+      notifier.info(`第 ${messageId} 楼的 GVU 数据已按正文重新计算，之后楼层仍基于修改前的值；如需同步后续楼层，请使用“重演楼层”`, 'GVU');
       return;
     }
   }
@@ -753,6 +764,8 @@ async function onMessageReceived(messageId, type) {
   }
   // 生成期间同一聊天中插入的消息（如其他扩展插入的）：它不是本轮的目标，不结算
   renderDisplay(messageId);
+  // 同层卡写入的回复此时已经显示，随后的显示事件又不带类型，在此直接开始解析
+  if (type === 'extension') await parseReply(messageId);
 }
 
 // ── 独立模型解析（设计草稿第十五节） ──
@@ -794,8 +807,13 @@ function queueParse(messageId, decls) {
  */
 async function onReplyRendered(messageId, ...rest) {
   renderDisplay(messageId);
+  if (rest.length > 0) await parseReply(messageId);
+}
+
+/** 开始解析已登记的这条回复；没有登记或已经开始时不动。 */
+async function parseReply(messageId) {
   const parse = state.parse;
-  if (rest.length === 0 || !parse || parse.request || parse.message !== tavernContext().chat[messageId]) return;
+  if (!parse || parse.request || parse.message !== tavernContext().chat[messageId]) return;
   // 解析要等一段时间，先保存回复，其间关闭页面不会丢失。候选的正文还没有同步时保存会留下空候选，跳过
   const { message } = parse;
   if (!message.swipes || message.swipes[parse.swipeId] === message.mes) await tavernContext().saveChat();
@@ -814,10 +832,10 @@ function startParse(parse) {
     }
     const { floor, missing, failure } = result;
     if (floor >= 0) renderDisplay(floor);
-    if (floor < 0) notifier?.warning('回复已变化，本次变量解析作废', 'GVU');
+    if (floor < 0) notifier.warning('回复已变化，本次变量解析作废', 'GVU');
     // 没有触发条例时由 GVU 停止请求，不是玩家停止的
-    else if (parse.stopped && !parse.idle) notifier?.info('已停止变量解析', 'GVU');
-    else if (missing.length > 0) notifier?.error(`第 ${floor} 楼的 ${missing.join('、')} 未更新：${failure}`, 'GVU 变量解析失败');
+    else if (parse.stopped && !parse.idle) notifier.info('已停止变量解析', 'GVU');
+    else if (missing.length > 0) notifier.error(`第 ${floor} 楼的 ${missing.join('、')} 未更新：${failure}`, 'GVU 变量解析失败');
   }));
   return parse.request;
 }
@@ -895,7 +913,7 @@ function onPromptBuilt(_data, dryRun) {
   parse.building = false;
   parse.idle = parse.active.size === 0;
   if (parse.idle) stopGenerationById(parse.id);
-  else notifier?.info('正在解析变量', 'GVU');
+  else notifier.info('正在解析变量', 'GVU');
 }
 
 /** 重新解析最新一楼：丢弃本楼原有的更新块，按上一楼的数据重新请求。 */
@@ -908,8 +926,8 @@ export async function parseLatest() {
   const parse = createParse(floor, split);
   state.parse = parse;
   await startParse(parse);
-  if (parse.idle) notifier?.info('本楼没有触发更新条例，变量不变', 'GVU');
-  else if (parse.updated) notifier?.success(`已重新解析第 ${floor} 楼的变量`, 'GVU');
+  if (parse.idle) notifier.info('本楼没有触发更新条例，变量不变', 'GVU');
+  else if (parse.updated) notifier.success(`已重新解析第 ${floor} 楼的变量`, 'GVU');
   await tavernContext().saveChat();
 }
 
@@ -1494,7 +1512,7 @@ export function guarded(name, handler) {
       await handler(...args);
     } catch (error) {
       logError(`${name}失败`, error);
-      notifier?.error(`${name}失败：${error.message}`, 'GVU');
+      notifier.error(`${name}失败：${error.message}`, 'GVU');
     }
   };
 }

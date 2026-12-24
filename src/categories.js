@@ -80,7 +80,8 @@ export function readCategories(book) {
 }
 
 /**
- * 把分类对上书中的条目：先按 uid，找不到时按标题；仍找不到的标为已失效，不自动删除。
+ * 把分类对上书中的条目：依次按 uid 和标题都一致、标题一致、uid 一致来对；仍找不到的标为已失效，不自动删除。
+ * 标题先于 uid：删掉条目后新建的条目会沿用空出来的 uid；uid 排在最后，条目改名后仍能对上。
  * 一个条目只属于一个分类，先出现的分类优先；没进任何分类的条目归入“未分类”。
  * @param {object[]} entries contentEntries 的结果
  * @returns {{groups: {名称: string, items: {ref: object, entry: object | null}[]}[], uncategorized: object[]}}
@@ -88,25 +89,16 @@ export function readCategories(book) {
 export function resolveCategories(entries, categories) {
   const claimed = new Set();
   const groups = categories.map(category => ({ 名称: category.名称, items: category.条目.map(ref => ({ ref, entry: null })) }));
-  // 先全部按 uid 对，再按标题对：按标题找到的条目不会抢走后面按 uid 指向它的分类
-  for (const group of groups) {
-    for (const item of group.items) {
-      if (item.ref.uid === null) continue;
-      const entry = entries.find(candidate => sameUid(candidate.uid, item.ref.uid));
-      if (entry && !claimed.has(entry)) {
-        item.entry = entry;
-        claimed.add(entry);
-      }
-    }
-  }
-  for (const group of groups) {
-    for (const item of group.items) {
-      if (item.entry || item.ref.标题 === '') continue;
-      const entry = entries.find(candidate => !claimed.has(candidate) && candidate.comment === item.ref.标题);
-      if (entry) {
-        item.entry = entry;
-        claimed.add(entry);
-      }
+  const uidMatches = (entry, ref) => ref.uid !== null && sameUid(entry.uid, ref.uid);
+  const titleMatches = (entry, ref) => ref.标题 !== '' && entry.comment === ref.标题;
+  // 每一轮都对完全部分类再进入下一轮，把握小的不会抢走把握大的
+  for (const matches of [(entry, ref) => uidMatches(entry, ref) && titleMatches(entry, ref), titleMatches, uidMatches]) {
+    for (const item of groups.flatMap(group => group.items)) {
+      if (item.entry) continue;
+      const entry = entries.find(candidate => !claimed.has(candidate) && matches(candidate, item.ref));
+      if (!entry) continue;
+      item.entry = entry;
+      claimed.add(entry);
     }
   }
   return { groups, uncategorized: entries.filter(entry => !claimed.has(entry)) };

@@ -198,7 +198,6 @@ test('删除：不能删空一个枝，也不能单独删动态枝的成员结�
   assert.deepEqual(Object.keys(read(removeAt(root, ['枝A']))), ['动态枝B', '叶5']);
   const single = removeAt(root, ['枝A', '叶1']);
   assert.equal(canRemove(single, ['枝A', '叶2']), false);
-  assert.equal(removeAt(single, ['枝A', '叶2']), single);
   assert.equal(canRemove(root, ['动态枝B', '*']), false);
   assert.equal(canRemove(root, []), false);
 });
@@ -209,8 +208,6 @@ test('枝与动态枝互转：子项变成成员结构，反之亦然，往返�
   assert.deepEqual(read(dynamic).枝A, { '*': { 叶1: 'int 0..100', 叶2: 'str <= 8' } });
   assert.deepEqual(read(toBranch(dynamic, ['枝A'])), read(root));
   assert.deepEqual(read(toBranch(root, ['动态枝B'])).动态枝B, { 叶3: 'str[] ≤10', 叶4: 'enum 甲|乙|丙' });
-  assert.deepEqual(read(toBranch(root, ['枝A'])), read(root));
-  assert.deepEqual(read(toDynamic(root, ['动态枝B'])), read(root));
 });
 
 test('动态枝的成员结构是叶或动态枝时，改为普通枝会收进“成员”字段', () => {

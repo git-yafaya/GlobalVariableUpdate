@@ -119,9 +119,9 @@ function show(level, message, title = 'GVU') {
   close.setAttribute('aria-label', '关闭');
   close.innerHTML = CLOSE_ICON;
   item.append(mark, body, close);
-  // 点提示框任意位置关闭（与酒馆的提示框一致）；选中文字时不关
-  item.addEventListener('click', () => {
-    if (!hostWindow.getSelection()?.toString()) dismiss(item);
+  // 点提示框任意位置关闭（与酒馆的提示框一致）；选中文字时只有点 × 才关
+  item.addEventListener('click', event => {
+    if (close.contains(event.target) || !hostWindow.getSelection()?.toString()) dismiss(item);
   });
   item.addEventListener('pointerenter', () => hostWindow.clearTimeout(item.gvuTimer));
   item.addEventListener('pointerleave', () => arm(item));

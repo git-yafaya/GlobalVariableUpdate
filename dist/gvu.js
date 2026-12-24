@@ -86,7 +86,7 @@ function errorText(error) {
   return (key ? text.replaceAll(key, "***") : text).slice(0, MAX_ERROR_LENGTH);
 }
 async function requestUpdate(generationId) {
-  const result = await generateRaw({
+  return await generateRaw({
     generation_id: generationId,
     user_input: "请输出更新块。",
     max_chat_history: HISTORY_FLOORS,
@@ -101,7 +101,6 @@ async function requestUpdate(generationId) {
       "user_input"
     ]
   });
-  return typeof result === "string" ? result : result?.content ?? "";
 }
 function listModels() {
   const { url, key } = readExtraModel();
@@ -558,7 +557,10 @@ var DATA_PAGE_CSS = `
 /* 数据树：层级靠缩进和左侧细线 */
 .dv { --dv-key: 34%; }
 .dv-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 36px; padding: 3px 8px 3px 14px; border-radius: var(--r); }
-.dv-row:hover { background: var(--hover); }
+.dv-row, .dv-tag { --chip: var(--hover); }
+/* 行的底色变深时，行内标签和分段控件的底色再深一级 */
+.dv-row:hover { background: var(--hover); --chip: color-mix(in oklab, var(--line), var(--line-strong) 35%); }
+.dv-row .seg { background: var(--chip); }
 .dv-key { flex: 0 0 var(--dv-key); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .dv-val { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; text-align: right; overflow-wrap: anywhere; }
 .dv-val .num { font-variant-numeric: tabular-nums; }
@@ -583,9 +585,9 @@ var DATA_PAGE_CSS = `
 
 /* 只读的标签与编辑中的标签 */
 .dv-tags { display: flex; flex-wrap: wrap; align-items: center; justify-content: inherit; gap: 4px; }
-.dv-tag { display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--hover); font-size: 0.92em; white-space: nowrap; }
-.dv-tag button { display: grid; place-items: center; width: 18px; height: 18px; margin-right: -4px; border: 0; border-radius: 4px; background: none; color: var(--faint); }
-.dv-tag button:hover:not(:disabled) { background: var(--line); color: var(--fg); }
+.dv-tag { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-height: 24px; padding: 1px 8px; border-radius: 6px; background: var(--chip); font-size: 0.92em; text-align: left; overflow-wrap: anywhere; }
+.dv-tag button { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-right: -4px; border: 0; border-radius: 4px; background: none; color: var(--faint); }
+.dv-tag button:hover:not(:disabled) { background: var(--line-strong); color: var(--fg); }
 .dv-tag-add { width: 76px; height: 24px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: 6px; background: none; color: var(--fg); font-size: 0.92em; }
 .dv-tag-add::placeholder { color: var(--faint); }
 .dv-tag-add:focus, .dv-tag-add:focus-visible { border-style: solid; border-color: var(--muted); outline: none; }
@@ -608,12 +610,12 @@ var DATA_PAGE_CSS = `
 .data-pending-row { display: flex; align-items: center; gap: 8px; }
 .data-pending-row .foot-info.is-err { color: var(--err); }
 .data-diff { max-height: 150px; overflow: auto; font-family: var(--mono); font-size: var(--fs-sub); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
-.data-diff-row { display: flex; gap: 10px; padding: 2px 0; white-space: nowrap; }
+.data-diff-row { display: flex; gap: 10px; padding: 2px 0; overflow-wrap: anywhere; }
 .data-diff-row .op { flex: none; width: 14px; text-align: center; }
 .data-diff-row .op.is-add { color: var(--ok); }
 .data-diff-row .op.is-del { color: var(--err); }
 .data-diff-row .op.is-mod { color: var(--warn); }
-.data-diff-row .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.data-diff-row .path { flex: none; max-width: 50%; color: var(--muted); }
 .data-diff-row .from { color: var(--faint); text-decoration: line-through; }
 .data-diff-row .to { color: var(--fg); }
 
@@ -630,7 +632,7 @@ var DATA_PAGE_CSS = `
 .is-phone .dv.is-edit .dv-val { justify-content: flex-end; text-align: right; }
 .is-phone .dv-row .dv-error { margin-left: 0; }
 
-/* 编辑：标题（和下方的范围、字数提示）在左，数字和开关在右；文字、文字列表、选项的标题在上，控件占满整行 */
+/* 编辑：标题（和下方的范围、字数提示）在左，数字和开关在右；文字、文字列表、选项，以及带 ⋯ 的数字成员标题在上，控件占满整行 */
 .is-phone .dv.is-edit .dv-key { flex: 1 1 0; min-width: 64px; max-width: none; display: flex; flex-direction: column; }
 .is-phone .dv.is-edit .dv-val { flex: none; }
 .is-phone .dv-key .dv-limit { line-height: 1.3; }
@@ -638,6 +640,7 @@ var DATA_PAGE_CSS = `
 .is-phone .dv.is-edit .dv-row.is-wide .dv-val { order: 3; flex: 1 0 100%; justify-content: flex-start; text-align: left; }
 .is-phone .dv.is-edit .dv-row.is-wide .dv-error { order: 4; }
 .is-phone .dv-row.is-wide .dv-text, .is-phone .dv-row.is-wide .dv-tags { flex: 1; max-width: none; min-width: 0; }
+.is-phone .dv-row.is-wide .dv-numfield, .is-phone .dv-row.is-wide .dv-numfield .input { flex: 1; }
 .is-phone .dv-row.is-wide .dv-val .dd { display: flex; width: 100%; }
 .is-phone .dv-row.is-wide .dv-val .dd-btn { flex: 1; }
 .is-phone .dv-row.is-wide .dv-val .seg { display: flex; width: 100%; }
@@ -647,8 +650,8 @@ var DATA_PAGE_CSS = `
 
 /* 标签：看起来 36px 高，删除叉和“添加”的点击区域是 44px */
 .is-phone .dv-tags { gap: 8px; }
-.is-phone .dv-tag { height: 36px; padding: 0 12px; border-radius: 10px; }
-.is-phone .dv-tag button { width: 40px; height: var(--tap); margin: -4px -8px -4px 0; border-radius: 10px; }
+.is-phone .dv-tag { min-height: 36px; padding: 6px 12px; border-radius: 10px; }
+.is-phone .dv-tag button { width: 40px; height: var(--tap); margin: -12px -8px -12px 0; border-radius: 10px; }
 .is-phone .dv-tag-add { flex: 1 1 120px; min-width: 120px; height: var(--tap); border-radius: 10px; }
 
 /* 分组标题：一级最大最粗，二级次之，更深的变小变淡；二级以下缩进并有细线 */
@@ -664,18 +667,18 @@ var DATA_PAGE_CSS = `
 .is-phone .dv-kids::before { display: none; }
 .is-phone .dv-kids .dv-kids { margin-left: 6px; padding-left: 10px; }
 .is-phone .dv-kids .dv-kids::before { display: block; }
-.is-phone .dv-kids > .dv-rows + .dv-rows, .is-phone .dv-kids > .dv-group + .dv-rows { margin-top: 10px; }
+.is-phone :is(.dv, .dv-kids) > .dv-rows + .dv-rows, .is-phone :is(.dv, .dv-kids) > .dv-group + .dv-rows { margin-top: 10px; }
 /* 源码：随内容长高，由页面滚动，不在框里另有滚动条 */
 .is-phone .data-source .textarea { min-height: 50dvh; resize: none; field-sizing: content; }
-/* 楼号：浮在内容第一行（分组标题或数据行）的右侧，与它垂直居中；源码另起一行 */
+/* 楼号：浮在开头分组标题的右侧，与它垂直居中；开头是数据行或源码时，内容另起一行 */
 .is-phone .data-floor { float: right; margin: 12px 0 0 12px; }
-.is-phone .data-floor + .data-source { clear: both; padding-top: 8px; }
+.is-phone .data-floor + .data-source, .is-phone .data-floor + .dv:has(> .dv-rows:first-child) { clear: both; padding-top: 8px; }
 
 /* 粗指针：触控目标至少 40px */
 @media (pointer: coarse) {
   .dv-step, .dv-revert, .dv-row > .dd > .icon-btn { width: 40px; height: 40px; }
   .dv-toggle { height: 40px; }
-  .dv-tag { height: 34px; }
+  .dv-tag { min-height: 34px; }
   .dv-tag button { width: 30px; height: 30px; }
   .dv-tag-add { height: 34px; }
 }
@@ -786,8 +789,13 @@ var PACKAGE_PAGE_CSS = `
 // src/ui/pages/schema-style.js
 var SCHEMA_PAGE_CSS = `
 /* 世界书名称可能很长：在标题栏和工具条里截断，完整名称见悬停提示 */
-.schema-book { display: flex; min-width: 0; max-width: 220px; }
+.schema-book { display: flex; flex-shrink: 100; min-width: 0; max-width: 220px; }
 .schema-book .badge { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
+/* 窗口较窄时先保住 ID 和按钮：世界书名称在 ID 列表里也有，“更多”只留图标 */
+@media (min-width: 721px) and (max-width: 1040px) {
+  .bar:has(.schema-modes) { gap: 6px; }
+  .schema-book, .bar:has(.schema-modes) .menu-text { display: none; }
+}
 .sv-mode[aria-pressed="true"] { background: var(--hover); color: var(--fg); }
 
 /* 表单在面板内登记，二次确认在面板之外居上；遮罩铺满窗口，点击面板以外也能取消表单。 */
@@ -852,7 +860,7 @@ button.sv-opt-name:hover, .sv-opt-x:hover:not(:disabled) { background: var(--lin
 .sv-opt-add.is-invalid { border-color: var(--err); }
 
 /* 手机端：编辑区的标题在上、控件占满宽度；触控尺寸和输入框字号见 style.js */
-.schema-modes { min-width: 0; max-width: 100%; overflow-x: auto; }
+.is-phone .schema-modes { min-width: 0; max-width: 100%; overflow-x: auto; }
 .is-phone .toolbar-end:has(.schema-modes) { flex-wrap: wrap; max-width: 100%; }
 /* 分组的 ⋯ 与卡片里各行的 ⋯ 对齐：让出卡片的边框和行的内边距 */
 .is-phone .sv .dv-head-acts { margin-right: calc(var(--row-x) + 1px); }
@@ -950,10 +958,11 @@ ${THEME_RULES}
 .gvu :focus { outline: none; }
 .gvu :focus-visible { outline: 2px solid var(--faint); outline-offset: 1px; }
 .gvu ::selection { background: var(--tint); color: var(--fg); }
-.gvu button, .gvu input, .gvu textarea { font: inherit; color: inherit; margin: 0; }
+/* 重置用 :where()，优先级为零，不压过组件自己的样式 */
+:where(.gvu) :where(button, input, textarea) { font: inherit; color: inherit; margin: 0; }
 .gvu button { cursor: pointer; }
 .gvu button:disabled { cursor: default; }
-.gvu h1, .gvu h2, .gvu h3, .gvu p { margin: 0; font: inherit; }
+:where(.gvu) :where(h1, h2, h3, p) { margin: 0; font: inherit; }
 .gvu-ico { flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .gvu .num { font-variant-numeric: tabular-nums; }
 .gvu .mono { font-family: var(--mono); font-size: 0.92em; }
@@ -987,7 +996,6 @@ ${THEME_RULES}
 .nav-item[aria-current="page"], .nav-item[aria-current="true"] { color: var(--fg); font-weight: 560; }
 .nav-item .meta { margin-left: auto; color: var(--faint); font-size: var(--fs-sub); font-weight: 400; }
 /* 二级项在一级项的文字列之下：连线对准一级图标的中线，选中背景从文字列左侧开始，文字与一级标签对齐 */
-/* 两个类名：要压过 .gvu button 的 margin: 0 */
 /* 变量下的 ID 列表：最多显示约 6 个，多了在列表内滚动 */
 /* 不显示滚动条，改为露出半行，提示下面还有 */
 .nav-subs { position: relative; flex: none; display: flex; flex-direction: column; gap: 1px; max-height: calc(6.5 * 31px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
@@ -999,6 +1007,10 @@ ${THEME_RULES}
 .bar { flex: none; display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }
 .bar.has-back { padding-left: 12px; gap: 6px; }
 .bar > .toolbar-start, .bar > .toolbar-end { display: contents; }
+/* 放不下时先缩书名和 ID，页名、按钮和分段控件不缩 */
+.bar > .toolbar-end > * { flex: none; }
+.bar > .toolbar-end > .data-id { flex: 0 1 auto; }
+.crumb:has(> :only-child), .crumb > .is-parent, .crumb > .sep { flex: none; }
 .crumb { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
 .crumb > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumb .sep { color: var(--faint); }
@@ -1067,12 +1079,13 @@ ${THEME_RULES}
 .pop-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 7px; background: none; color: var(--fg); text-align: left; }
 .pop-item:hover, .pop-item.is-active { background: var(--hover); }
 .pop-item[aria-selected="true"] { color: var(--accent); font-weight: 560; }
-.pop-item[aria-selected="true"]::after { content: ""; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.pop-item .hint { margin-left: auto; padding-left: 12px; color: var(--faint); font-size: var(--fs-sub); }
+.pop-item[aria-selected="true"]::after { content: ""; flex: none; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+/* 有右侧说明时圆点跟在名称后，说明仍靠右对齐 */
+.pop-item[aria-selected="true"]:has(.hint)::after { margin-left: 0; }
+.pop-item .hint { order: 1; margin-left: auto; padding-left: 12px; color: var(--faint); font-size: var(--fs-sub); }
 .pop-item.is-danger { color: var(--err); }
 .pop-item:disabled { opacity: 0.45; }
 .pop-sep { height: 1px; margin: 4px 6px; background: var(--line); }
-.pop-label { padding: 6px 10px 2px; color: var(--faint); font-size: var(--fs-sub); }
 
 /* 底部弹出（手机端的菜单） */
 .sheet-bg { position: absolute; inset: 0; z-index: 30; display: flex; align-items: flex-end; background: rgb(0 0 0 / 0.3); animation: gvu-fade var(--t-mid) ease both; }
@@ -1116,6 +1129,9 @@ ${THEME_RULES}
 .row + .row::before { content: ""; position: absolute; top: 0; left: var(--row-x); right: 0; border-top: 1px solid var(--line); }
 .row-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .row-label > :first-child { flex: none; }
+/* 标签是 ID 时可以很长：放不下时右侧内容换到下一行，再放不下 ID 自己换行 */
+.row-label:has(.mono) { flex: 1 1 auto; }
+.row-label:has(.mono) > :first-child { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .row-label .hint { color: var(--faint); font-size: var(--fs-sub); }
 .row-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .row.is-wide .row-ctl { flex: 0 1 340px; min-width: 0; }
@@ -1212,6 +1228,7 @@ ${THEME_RULES}
 .is-phone .section-title { margin-left: 4px; font-weight: 600; }
 .is-phone .row { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
 .is-phone .row-label { flex-wrap: wrap; row-gap: 2px; padding: 4px 0; }
+.is-phone .row-label:has(.mono) + * { margin-top: 4px; margin-bottom: 4px; }
 .is-phone .row.is-wide { padding-top: 10px; padding-bottom: 12px; }
 .is-phone .row.is-wide .row-label, .is-phone .row.is-wide .row-ctl { flex: 1 0 100%; }
 
@@ -1340,8 +1357,8 @@ ${text}`;
   close.setAttribute("aria-label", "关闭");
   close.innerHTML = CLOSE_ICON;
   item.append(mark2, body, close);
-  item.addEventListener("click", () => {
-    if (!hostWindow.getSelection()?.toString()) dismiss(item);
+  item.addEventListener("click", (event) => {
+    if (close.contains(event.target) || !hostWindow.getSelection()?.toString()) dismiss(item);
   });
   item.addEventListener("pointerenter", () => hostWindow.clearTimeout(item.gvuTimer));
   item.addEventListener("pointerleave", () => arm(item));
@@ -1367,7 +1384,7 @@ var COMMENT = /<!--[\s\S]*?-->/g;
 var TAG_NAME = "[A-Za-z\\u4e00-\\u9fff][\\w\\u4e00-\\u9fff-]*";
 var TAG_ATTRS = "(?:\\s[^<>\\n]*)?";
 var TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRS}>[^<>\\n]+</\\1>|</?${TAG_NAME}${TAG_ATTRS}/?>`, "g");
-var CODE_OR_PATCH = /(```[\s\S]*?```|(?<=<(?:GVU)?JSONPatch>)[\s\S]*?(?=<\/(?:GVU)?JSONPatch>))/i;
+var CODE_OR_PATCH = /(```[\s\S]*?```|(?<=<UpdateVariable>)[\s\S]*?(?=<\/UpdateVariable>)|(?<=<(?:GVU)?JSONPatch>)[\s\S]*?(?=<\/(?:GVU)?JSONPatch>))/i;
 var CODE_PATCH_OR_COMMENT = new RegExp(`(${CODE_OR_PATCH.source.slice(1, -1)}|<!--[\\s\\S]*?-->)`, "i");
 var HTML_TAGS = new Set(
   `a abbr audio b bdi bdo big blockquote body br button caption center cite code col colgroup dd del details dfn div dl dt
@@ -2504,7 +2521,7 @@ function checkOperation(schema, operation, data) {
     if (target2.node.kind !== "leaf" || !["int", "num"].includes(target2.node.type)) return { error: "delta 只能用于数值" };
     if (typeof current2 !== "number") return { error: "要累加的数据不存在" };
     if (typeof amount !== "number") return { error: "delta 的 value 应为数值" };
-    [op, value] = ["replace", current2 + amount];
+    [op, value] = ["replace", Number((current2 + amount).toPrecision(12))];
   }
   if (op === "replace" && valueAt(data, segments) === void 0) return { error: "要替换的数据不存在" };
   if (op === "add") {
@@ -2939,7 +2956,7 @@ var state = {
   /** 清理时只记下受影响的楼层和 ID，不保留数据副本，也不写入聊天。 */
   clearedIds: /* @__PURE__ */ new WeakMap()
 };
-var readInitVar = (text) => (globalThis.YAML ?? hostWindow.YAML).parse(substitudeMacros(text));
+var readInitVar = (text) => globalThis.YAML.parse(substitudeMacros(text));
 function readJsonOrYaml(text) {
   try {
     return JSON.parse(text);
@@ -2947,7 +2964,7 @@ function readJsonOrYaml(text) {
     const escaped = readEscapedJson(text);
     if (escaped !== void 0) return escaped;
     try {
-      return (globalThis.YAML ?? hostWindow.YAML).parse(text);
+      return globalThis.YAML.parse(text);
     } catch {
       throw jsonError;
     }
@@ -2973,13 +2990,13 @@ function flushRejections() {
   const lines = state.pendingRejections.splice(0);
   if (lines.length === 0) return;
   const rest = lines.length > MAX_REJECTION_LINES ? `；等共 ${lines.length} 条` : "";
-  notifier?.warning(lines.slice(0, MAX_REJECTION_LINES).join("；") + rest, "GVU 指令已撤销");
+  notifier.warning(lines.slice(0, MAX_REJECTION_LINES).join("；") + rest, "GVU 指令已撤销");
 }
 function report(problems) {
   for (const problem of problems) {
     if (state.reported.has(problem)) continue;
     state.reported.add(problem);
-    notifier?.warning(problem, "GVU");
+    notifier.warning(problem, "GVU");
     logWarn(problem);
   }
 }
@@ -3063,7 +3080,7 @@ function lastMessageId() {
 function readFloorVariables(messageId) {
   const cache = state.floorCache;
   if (cache?.has(messageId)) return cache.get(messageId);
-  const variables = getVariables({ type: "message", message_id: messageId }) ?? {};
+  const variables = getVariables({ type: "message", message_id: messageId });
   cache?.set(messageId, variables);
   return variables;
 }
@@ -3160,7 +3177,7 @@ function placeStatusPlaceholders(messageId, ids, batch) {
   }
   setChatMessages([update], { refresh: "affected" }).catch((error) => {
     logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
-    notifier?.error(`第 ${messageId} 楼的状态栏占位符添加失败`, "GVU");
+    notifier.error(`第 ${messageId} 楼的状态栏占位符添加失败`, "GVU");
   });
 }
 function stripPlaceholdersFromChat({ chat }) {
@@ -3189,7 +3206,8 @@ function isAssistantFloor(messageId) {
 }
 async function onGenerationAfterCommands(type, option2, dryRun) {
   if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
-  if (Object.keys(option2 ?? {}).length === 0 && (state.parse?.request || awaitsSettling(state.round))) return;
+  const byHelper = Object.keys(option2 ?? {}).length === 0;
+  if (byHelper && (state.parse && parseFloor(state.parse) >= 0 || awaitsSettling(state.round))) return;
   if (state.parse?.request) await state.parse.request;
   state.parse = null;
   state.round = null;
@@ -3197,15 +3215,15 @@ async function onGenerationAfterCommands(type, option2, dryRun) {
   const chatKey = currentChatKey();
   state.preparing = true;
   try {
-    await prepareRound(type, seq, chatKey);
+    await prepareRound(type, seq, chatKey, byHelper);
   } finally {
     if (seq === state.roundSeq && state.preparing) {
       state.preparing = false;
-      state.preparedAt = Date.now();
+      if (!byHelper) state.preparedAt = Date.now();
     }
   }
 }
-async function prepareRound(type, seq, chatKey) {
+async function prepareRound(type, seq, chatKey, byHelper) {
   const scan = await scanWorldbooks();
   if (seq !== state.roundSeq || currentChatKey() !== chatKey) return;
   const chat = tavern().chat;
@@ -3224,6 +3242,7 @@ async function prepareRound(type, seq, chatKey) {
     existing: new WeakSet(chat),
     settleOnFinish: type === "continue" && replacesLast,
     decls: active,
+    byHelper,
     ready: true
   };
   if (round.target) round.swipeId = chat[last].swipe_id ?? 0;
@@ -3264,8 +3283,10 @@ function activeDecls(decls, foreignFloor) {
 }
 var sameList = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var targetFloorOf = (round) => round.target ? tavern().chat.indexOf(round.target) : -1;
+var isCardReply = (round, messageId, type) => type === "extension" && round.byHelper && Boolean(isAssistantFloor(messageId)) && !tavern().chat[messageId].extra?.media?.length;
 function matchesRound(round, messageId, type) {
-  if (!round?.ready || NON_REPLY_TYPES.has(type) || round.chatKey !== currentChatKey()) return false;
+  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
+  if (NON_REPLY_TYPES.has(type) && !isCardReply(round, messageId, type)) return false;
   const message = tavern().chat[messageId];
   if (round.target) return message === round.target;
   return Boolean(message) && !round.existing.has(message);
@@ -3325,7 +3346,7 @@ function warnIfLaterFloorsDepend(messageId) {
   for (let floor = messageId + 1; floor <= lastMessageId(); floor += 1) {
     const variables = readFloorVariables(floor);
     if ([...state.decls.keys()].some((id) => ownRecord(variables, id))) {
-      notifier?.info(`第 ${messageId} 楼的 GVU 数据已按正文重新计算，之后楼层仍基于修改前的值；如需同步后续楼层，请使用“重演楼层”`, "GVU");
+      notifier.info(`第 ${messageId} 楼的 GVU 数据已按正文重新计算，之后楼层仍基于修改前的值；如需同步后续楼层，请使用“重演楼层”`, "GVU");
       return;
     }
   }
@@ -3410,6 +3431,7 @@ async function onMessageReceived(messageId, type) {
     ensureFloorConsistent(messageId);
   }
   renderDisplay(messageId);
+  if (type === "extension") await parseReply(messageId);
 }
 var isParsing = () => Boolean(state.parse?.request) && state.parse.chatKey === currentChatKey();
 var splitDecls = (decls) => new Map([...decls].filter(([, decl]) => decl.split));
@@ -3440,8 +3462,11 @@ function queueParse(messageId, decls) {
 }
 async function onReplyRendered(messageId, ...rest) {
   renderDisplay(messageId);
+  if (rest.length > 0) await parseReply(messageId);
+}
+async function parseReply(messageId) {
   const parse = state.parse;
-  if (rest.length === 0 || !parse || parse.request || parse.message !== tavern().chat[messageId]) return;
+  if (!parse || parse.request || parse.message !== tavern().chat[messageId]) return;
   const { message } = parse;
   if (!message.swipes || message.swipes[parse.swipeId] === message.mes) await tavern().saveChat();
   await startParse(parse);
@@ -3456,9 +3481,9 @@ function startParse(parse) {
     }
     const { floor, missing, failure } = result;
     if (floor >= 0) renderDisplay(floor);
-    if (floor < 0) notifier?.warning("回复已变化，本次变量解析作废", "GVU");
-    else if (parse.stopped && !parse.idle) notifier?.info("已停止变量解析", "GVU");
-    else if (missing.length > 0) notifier?.error(`第 ${floor} 楼的 ${missing.join("、")} 未更新：${failure}`, "GVU 变量解析失败");
+    if (floor < 0) notifier.warning("回复已变化，本次变量解析作废", "GVU");
+    else if (parse.stopped && !parse.idle) notifier.info("已停止变量解析", "GVU");
+    else if (missing.length > 0) notifier.error(`第 ${floor} 楼的 ${missing.join("、")} 未更新：${failure}`, "GVU 变量解析失败");
   }));
   return parse.request;
 }
@@ -3518,7 +3543,7 @@ function onPromptBuilt(_data, dryRun) {
   parse.building = false;
   parse.idle = parse.active.size === 0;
   if (parse.idle) stopGenerationById(parse.id);
-  else notifier?.info("正在解析变量", "GVU");
+  else notifier.info("正在解析变量", "GVU");
 }
 async function parseLatest() {
   await rescanIdle();
@@ -3529,8 +3554,8 @@ async function parseLatest() {
   const parse = createParse(floor, split);
   state.parse = parse;
   await startParse(parse);
-  if (parse.idle) notifier?.info("本楼没有触发更新条例，变量不变", "GVU");
-  else if (parse.updated) notifier?.success(`已重新解析第 ${floor} 楼的变量`, "GVU");
+  if (parse.idle) notifier.info("本楼没有触发更新条例，变量不变", "GVU");
+  else if (parse.updated) notifier.success(`已重新解析第 ${floor} 楼的变量`, "GVU");
   await tavern().saveChat();
 }
 async function readMentionedIds() {
@@ -3969,7 +3994,7 @@ function guarded(name, handler) {
       await handler(...args);
     } catch (error) {
       logError(`${name}失败`, error);
-      notifier?.error(`${name}失败：${error.message}`, "GVU");
+      notifier.error(`${name}失败：${error.message}`, "GVU");
     }
   };
 }
@@ -4017,8 +4042,8 @@ refreshChat();
 
 // src/ui/maintenance.js
 function notifyReplay({ floors }, single = false) {
-  if (floors === 0) notifier?.info(single ? "最新一楼不是 AI 回复" : "所选范围内没有 AI 回复", "GVU");
-  else notifier?.success(`已重算 ${floors} 个楼层`, "GVU");
+  if (floors === 0) notifier.info(single ? "最新一楼不是 AI 回复" : "所选范围内没有 AI 回复", "GVU");
+  else notifier.success(`已重算 ${floors} 个楼层`, "GVU");
 }
 async function reprocessLatest(confirm) {
   const last = lastMessageId();
@@ -4041,9 +4066,9 @@ async function parseAgain(confirm) {
 }
 async function reloadInit() {
   const { loaded, initialized, problems } = await reloadInitialData();
-  if (loaded.length === 0 && problems.length === 0) notifier?.info("当前聊天没有挂载 GVU 世界书", "GVU");
-  else if (initialized.length > 0) notifier?.success(`已初始化 ${initialized.join("、")}`, "GVU");
-  else if (problems.length === 0) notifier?.info(`${loaded.join("、")} 均已有数据`, "GVU");
+  if (loaded.length === 0 && problems.length === 0) notifier.info("当前聊天没有挂载 GVU 世界书", "GVU");
+  else if (initialized.length > 0) notifier.success(`已初始化 ${initialized.join("、")}`, "GVU");
+  else if (problems.length === 0) notifier.info(`${loaded.join("、")} 均已有数据`, "GVU");
 }
 async function clearOld(confirm) {
   const ok = await confirm({
@@ -4054,8 +4079,8 @@ async function clearOld(confirm) {
   });
   if (!ok) return;
   const { changed, keptFrom } = await clearOldFloors();
-  if (keptFrom === null) notifier?.info("有数据的楼层不足两个，无需清理", "GVU");
-  else notifier?.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, "GVU");
+  if (keptFrom === null) notifier.info("有数据的楼层不足两个，无需清理", "GVU");
+  else notifier.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, "GVU");
 }
 async function hostConfirm({ title, body = "" }) {
   const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = tavern();
@@ -4077,7 +4102,7 @@ function runMaintenance(task) {
       await task(...args);
     } catch (error) {
       logWarn("维护操作未完成", error);
-      notifier?.error(error.message, "GVU");
+      notifier.error(error.message, "GVU");
     }
   };
 }
@@ -4868,7 +4893,7 @@ function Menu({ label, icon = "more", text, title, items, align = "right" }) {
         onKeyDown: (event) => open2 && keys.onKeyDown(event),
         children: [
           /* @__PURE__ */ a3(Icon, { name: icon, size: text ? 15 : void 0 }),
-          text
+          text && /* @__PURE__ */ a3("span", { class: "menu-text", children: text })
         ]
       }
     ),
@@ -5082,6 +5107,20 @@ function useCollapsed(id) {
   };
   return { closed, toggle };
 }
+function useRowKeys() {
+  const keys = T2(/* @__PURE__ */ new Map());
+  const count = T2(0);
+  return {
+    keyOf: (name) => {
+      if (!keys.current.has(name)) keys.current.set(name, ++count.current);
+      return keys.current.get(name);
+    },
+    rename: (from, to) => {
+      keys.current.set(to, keys.current.get(from));
+      keys.current.delete(from);
+    }
+  };
+}
 function Group2({ segments, label, count = null, change = null, actions, title, fold, children }) {
   const path2 = pointer(segments);
   const open2 = !fold.closed.has(path2);
@@ -5155,7 +5194,7 @@ var SEGMENTED_MAX_OPTIONS = 4;
 var SEGMENTED_MAX_CHARS = 12;
 var LONG_TEXT = 40;
 var Limit = ({ info }) => info && /* @__PURE__ */ a3("span", { class: cx("dv-limit num", info.over && "is-over"), children: info.text });
-function NumberField({ leaf, value, onChange, label, disabled, limit }) {
+function NumberField({ leaf, value, onChange, label, disabled, invalid, limit }) {
   const [text, setText] = d2(String(value));
   const focused = T2(false);
   A2(() => {
@@ -5173,11 +5212,12 @@ function NumberField({ leaf, value, onChange, label, disabled, limit }) {
     /* @__PURE__ */ a3(
       "input",
       {
-        class: "input dv-num",
+        class: cx("input dv-num", invalid && "is-invalid"),
         type: "text",
         inputMode: nonNegative ? leaf.type === "int" ? "numeric" : "decimal" : void 0,
         value: text,
         "aria-label": label,
+        "aria-invalid": invalid ? "true" : void 0,
         disabled,
         onFocus: () => {
           focused.current = true;
@@ -5337,7 +5377,7 @@ function LeafRow({ label, leaf, segments, ctx, member }) {
   const error = ctx.errors[pointer(segments)];
   const limit = limitText(leaf, value);
   const phone = layout === "phone";
-  const wide = leaf.type === "str" || leaf.type === "str[]" || leaf.type === "enum";
+  const wide = ["str", "str[]", "enum"].includes(leaf.type) || member && ["int", "num"].includes(leaf.type);
   const key = renaming ? /* @__PURE__ */ a3(
     NameInput,
     {
@@ -5362,6 +5402,7 @@ function LeafRow({ label, leaf, segments, ctx, member }) {
         value,
         label,
         disabled: ctx.disabled,
+        invalid: Boolean(error),
         limit: phone ? null : limit,
         onChange: (next) => ctx.update((draft) => setValue(draft, segments, next))
       }
@@ -5376,6 +5417,11 @@ function NodeGroup({ label, node, segments, ctx, member }) {
   const [adding, setAdding] = d2(false);
   const value = valueAt2(ctx.draft.data, segments);
   const names = node.kind === "dynamic" ? Object.keys(value) : [];
+  const startAdding = () => {
+    const path2 = pointer(segments);
+    if (ctx.fold.closed.has(path2)) ctx.fold.toggle(path2);
+    setAdding(true);
+  };
   const title = renaming ? /* @__PURE__ */ a3(
     NameInput,
     {
@@ -5389,7 +5435,7 @@ function NodeGroup({ label, node, segments, ctx, member }) {
     }
   ) : void 0;
   const actions = /* @__PURE__ */ a3($2, { children: [
-    node.kind === "dynamic" && /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", icon: "plus", disabled: ctx.disabled || adding, onClick: () => setAdding(true), children: "添加" }),
+    node.kind === "dynamic" && /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", icon: "plus", disabled: ctx.disabled || adding, onClick: startAdding, children: "添加" }),
     member && !renaming && /* @__PURE__ */ a3(MemberMenu, { name: label, onRename: () => setRenaming(true), onRemove: member.onRemove })
   ] });
   const change = segments.length > 0 ? changeAt(ctx.schema, ctx.loaded, ctx.draft, segments) : null;
@@ -5425,6 +5471,7 @@ function Node({ label, node, segments, ctx, member }) {
   return /* @__PURE__ */ a3(NodeGroup, { label, node, segments, ctx, member });
 }
 function Children({ node, segments, ctx }) {
+  const rows = useRowKeys();
   if (node.kind === "branch") {
     const items2 = Object.entries(node.children).map(([key, child]) => [
       child.kind === "leaf",
@@ -5444,11 +5491,14 @@ function Children({ node, segments, ctx }) {
         ctx,
         member: {
           siblings: names.filter((other) => other !== name),
-          onRename: (next) => ctx.update((draft) => renameMember(draft, segments, name, next)),
+          onRename: (next) => {
+            rows.rename(name, next);
+            ctx.update((draft) => renameMember(draft, segments, name, next));
+          },
           onRemove: () => ctx.update((draft) => removeMember(draft, segments, name))
         }
       },
-      name
+      rows.keyOf(name)
     )
   ]);
   return /* @__PURE__ */ a3(Runs, { items });
@@ -5614,18 +5664,18 @@ function DataPage() {
     setSaveError(null);
     try {
       const { floor, adjusted } = await saveManualEdit(item.id, desired, page.snapshot, origins);
-      notifier?.success(`已保存到第 ${floor} 楼`, "GVU");
-      if (adjusted) notifier?.info("部分数值超出范围，已取边界", "GVU");
+      notifier.success(`已保存到第 ${floor} 楼`, "GVU");
+      if (adjusted) notifier.info("部分数值超出范围，已取边界", "GVU");
       await refresh();
     } catch (error) {
       if (error.stale) {
-        notifier?.warning(error.message, "GVU");
+        notifier.warning(error.message, "GVU");
         await refresh();
       } else {
         if (error.retrySnapshot) setLoad({ status: "ready", page: { ...page, snapshot: error.retrySnapshot } });
         logWarn("保存修改失败", error);
         setSaveError(error.message);
-        notifier?.error(error.message, "GVU");
+        notifier.error(error.message, "GVU");
       }
     } finally {
       setBusy(false);
@@ -5636,12 +5686,12 @@ function DataPage() {
     const ok = await confirm({ title: `清除 ${id} 的数据？`, body: `本聊天所有楼层中的 ${id} 数据将被删除，无法恢复。`, confirmLabel: "清除", danger: true });
     if (!ok) return;
     const { changed, saved } = await clearStoredIds([id], page.snapshot.chatKey);
-    if (saved) notifier?.success(`已清除 ${id}，共 ${changed} 条候选回复的数据`, "GVU");
-    else notifier?.warning(`已清除 ${id}，但聊天未能保存`, "GVU");
+    if (saved) notifier.success(`已清除 ${id}，共 ${changed} 条候选回复的数据`, "GVU");
+    else notifier.warning(`已清除 ${id}，但聊天未能保存`, "GVU");
   };
   const retryClear = async () => {
-    if (await retryClearSave(page.snapshot.chatKey)) notifier?.success("聊天已保存", "GVU");
-    else notifier?.error("聊天仍未保存成功，请稍后再试", "GVU");
+    if (await retryClearSave(page.snapshot.chatKey)) notifier.success("聊天已保存", "GVU");
+    else notifier.error("聊天仍未保存成功，请稍后再试", "GVU");
   };
   const menuItems = [
     { label: "重新处理变量", icon: "refresh", disabled: busy, onSelect: run(() => reprocessLatest(confirm)) },
@@ -5752,6 +5802,28 @@ function DataPage() {
   );
 }
 
+// src/ui/clipboard.js
+async function copyText(text, root) {
+  try {
+    await hostWindow.navigator.clipboard.writeText(text);
+  } catch (cause) {
+    const previous = root.activeElement;
+    const area = hostDocument.createElement("textarea");
+    area.className = "sr";
+    area.value = text;
+    area.readOnly = true;
+    root.querySelector(".gvu").append(area);
+    try {
+      area.focus();
+      area.select();
+      if (!hostDocument.execCommand("copy")) throw new Error("浏览器不允许复制", { cause });
+    } finally {
+      area.remove();
+      previous?.focus();
+    }
+  }
+}
+
 // src/ui/pages/debug.jsx
 var UNKNOWN = "未知";
 var tauriHost = () => usesManagedChat() ? "TauriTavern（托管聊天）" : "TauriTavern";
@@ -5803,26 +5875,6 @@ function reportText(versions, info, entries2) {
   }
   return lines.join("\n");
 }
-function copyBySelection(text, container) {
-  const area = hostDocument.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.style.cssText = "position: absolute; left: -9999px; opacity: 0;";
-  container.append(area);
-  area.focus();
-  area.select();
-  const copied = hostDocument.execCommand("copy");
-  area.remove();
-  return copied;
-}
-async function copyText(text, container) {
-  try {
-    await hostWindow.navigator.clipboard.writeText(text);
-  } catch (error) {
-    if (copyBySelection(text, container)) return;
-    throw new Error("浏览器不允许复制", { cause: error });
-  }
-}
 function BlockRows({ info }) {
   if (info.floor < 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "还没有 AI 回复" });
   if (info.blocks.length === 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "这一楼没有 GVU 更新块" });
@@ -5855,11 +5907,11 @@ function DebugPage() {
   }, []);
   const copy = async () => {
     try {
-      await copyText(reportText(versions, info, entries2), root.querySelector(".gvu"));
-      notifier?.success("已复制调试报告", "GVU");
+      await copyText(reportText(versions, info, entries2), root);
+      notifier.success("已复制调试报告", "GVU");
     } catch (error) {
       logWarn("复制调试报告失败", error);
-      notifier?.error(`复制失败：${error.message}`, "GVU");
+      notifier.error(`复制失败：${error.message}`, "GVU");
     }
   };
   const actions = /* @__PURE__ */ a3($2, { children: [
@@ -6116,15 +6168,12 @@ async function writeRegexes(location, scripts) {
     return;
   }
   if (location.类型 === "预设") {
-    const presetManager = ctx.getPresetManager(location.api);
-    if (!presetManager) throw new Error(`找不到 ${location.api} 的预设管理`);
-    await presetManager.writePresetExtensionField({ name: location.目标, path: "regex_scripts", value: scripts });
+    await ctx.getPresetManager(location.api).writePresetExtensionField({ name: location.目标, path: "regex_scripts", value: scripts });
     return;
   }
-  const host = hostWindow.SillyTavern.getContext();
-  const index = host.characters.findIndex((character) => character.avatar === location.avatar);
+  const index = ctx.characters.findIndex((character) => character.avatar === location.avatar);
   if (index < 0) throw new Error(`找不到角色“${location.目标}”`);
-  await host.writeExtensionField(index, "regex_scripts", scripts);
+  await ctx.writeExtensionField(index, "regex_scripts", scripts);
 }
 async function postJson(url, body) {
   const response = await hostWindow.fetch(url, { method: "POST", headers: st().getRequestHeaders(), body: JSON.stringify(body) });
@@ -6147,7 +6196,6 @@ async function loadRegexes(location, getSettings = readSettings) {
   const saved = await getSettings();
   if (location.类型 === "全局") return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
   const keys = PRESET_SETTING_KEYS[location.api];
-  if (!keys) throw new Error(`无法从服务器读回 ${location.api} 的预设`);
   const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
   if (index < 0) throw new Error(`服务器上没有预设“${location.目标}”`);
   const preset = saved[keys[0]][index];
@@ -6290,7 +6338,7 @@ function toPlan(bookItems, regexItems, regexBaseline) {
   };
 }
 var mark = (item, 状态, 错误 = null) => Object.assign(item, { 状态, 错误 });
-async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
+async function refreshWorldbookCache(name, saved) {
   const worldInfo = await worldInfoModule();
   if (isTauriTavern()) {
     if (!saved || !worldInfo.worldInfoCache.has(name)) return;
@@ -6299,10 +6347,8 @@ async function refreshWorldbookCache(name, saved, onlyOpenEditor = false) {
     if (worldInfo.worldInfoCache?.has(name)) worldInfo.worldInfoCache.set(name, structuredClone(saved));
   } else worldInfo.worldInfoCache?.delete(name);
   markWorldbookChanged();
-  if (onlyOpenEditor || isTauriTavern()) {
-    const selected = hostDocument.getElementById("world_editor_select")?.selectedOptions[0];
-    if (!selected?.value || selected.text !== name) return;
-  }
+  const selected = hostDocument.getElementById("world_editor_select")?.selectedOptions[0];
+  if (!selected?.value || selected.text !== name) return;
   st().reloadWorldInfoEditor?.(name);
 }
 async function hasUnsavedEdits(name, server) {
@@ -6328,7 +6374,7 @@ async function refreshWorldbookList(names) {
 }
 async function refreshWorldbookPage(plan, name, saved) {
   try {
-    const notice = await refreshWorldbookCache(name, saved, true);
+    const notice = await refreshWorldbookCache(name, saved);
     if (notice) plan.notices.add(notice);
   } catch (error) {
     plan.notices.add(`世界书“${name}”的页面缓存未能刷新，请刷新页面后再编辑它：${error.message}`);
@@ -6441,10 +6487,6 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
   const before = structuredClone(scripts);
   const writing = [];
   for (const item of items) {
-    if (!item.名称) {
-      mark(item, "未写入", "没有可用的新名称");
-      continue;
-    }
     const expected = expectedRegex(item);
     const found = locateRegex(scripts, item, expected);
     if (found.error) {
@@ -7193,7 +7235,7 @@ function PackFlow({ onExit }) {
     packingSources().then(
       (result) => {
         if (!alive) return;
-        for (const error of result.errors) notifier?.warning(error, "GVU");
+        for (const error of result.errors) notifier.warning(error, "GVU");
         setSource(result);
       },
       (error) => alive && setFailure(error.message)
@@ -7235,7 +7277,7 @@ function PackFlow({ onExit }) {
       }
       downloadBlob(result.fileName, result.blob);
       writePref(PREF_AUTHOR, author);
-      if (!isTauriTavern()) notifier?.success(`已导出 ${result.fileName}`, "GVU");
+      if (!isTauriTavern()) notifier.success(`已导出 ${result.fileName}`, "GVU");
     } finally {
       setExporting(false);
     }
@@ -7316,7 +7358,7 @@ function PackagePage() {
     busy.current = on;
     setLeaveGuard(
       on ? async () => {
-        notifier?.info("正在导入，请稍候", "GVU");
+        notifier.info("正在导入，请稍候", "GVU");
         return false;
       } : null
     );
@@ -7832,10 +7874,7 @@ function canRemove(root, path2) {
   const parent = nodeAt(root, path2.slice(0, -1));
   return parent.kind === "branch" && Object.keys(parent.children).length > 1;
 }
-function removeAt(root, path2) {
-  if (!canRemove(root, path2)) return root;
-  return updateAt(root, path2.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).filter(([key]) => key !== path2.at(-1))));
-}
+var removeAt = (root, path2) => updateAt(root, path2.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).filter(([key]) => key !== path2.at(-1))));
 function renameAt(root, path2, to) {
   return updateAt(root, path2.slice(0, -1), (parent) => withChildren(parent, childEntries(parent).map(([key, child]) => [key === path2.at(-1) ? to : key, child])));
 }
@@ -7855,11 +7894,8 @@ function canMove(root, path2, delta) {
   const position = (node) => Object.keys(nodeAt(node, path2.slice(0, -1)).children ?? {}).indexOf(name);
   return position(root) >= 0 && position(moveAt(root, path2, delta)) === position(root) + delta;
 }
-var toDynamic = (root, path2) => updateAt(root, path2, (node) => node.kind === "branch" ? { kind: "dynamic", item: node } : node);
-var toBranch = (root, path2) => updateAt(root, path2, (node) => {
-  if (node.kind !== "dynamic") return node;
-  return { kind: "branch", children: node.item.kind === "branch" ? node.item.children : { [MEMBER_NAME]: node.item } };
-});
+var toDynamic = (root, path2) => updateAt(root, path2, (node) => ({ kind: "dynamic", item: node }));
+var toBranch = (root, path2) => updateAt(root, path2, ({ item }) => ({ kind: "branch", children: item.kind === "branch" ? item.children : { [MEMBER_NAME]: item } }));
 function structureJson(node) {
   if (node.kind === "leaf") return node.source ?? formatLeaf(node);
   if (node.kind === "dynamic") return { [MEMBER]: structureJson(node.item) };
@@ -7888,7 +7924,6 @@ function NameField({ value, siblings, label, autoFocus = false, report: report2,
   const input = T2(null);
   const layer = T2(null);
   const cancelled = T2(false);
-  const done = T2(false);
   const name = text.trim();
   const error = name === value ? null : fieldNameError(name, siblings);
   useProblem(report2, error);
@@ -7905,14 +7940,14 @@ function NameField({ value, siblings, label, autoFocus = false, report: report2,
   }, []);
   const finish = () => {
     unlisten();
-    if (done.current || error && !cancelled.current) return;
+    if (error && !cancelled.current) return;
     if (cancelled.current || name === value) {
       cancelled.current = false;
       setText(value);
       onCancel?.();
       return;
     }
-    done.current = true;
+    setText(name);
     onCommit(name);
   };
   return /* @__PURE__ */ a3("span", { class: "sv-name", children: [
@@ -8058,7 +8093,10 @@ function LeafEditor({ node, path: path2, place, fresh, ctx }) {
         label: "名称",
         autoFocus: fresh,
         report: ctx.report,
-        onCommit: (name) => ctx.restructure(renameAt(ctx.root, path2, name), pointer([...path2.slice(0, -1), name]))
+        onCommit: (name) => {
+          place.onRenamed(name);
+          ctx.restructure(renameAt(ctx.root, path2, name), pointer([...path2.slice(0, -1), name]));
+        }
       }
     ) }),
     /* @__PURE__ */ a3(Field2, { label: "类型", children: /* @__PURE__ */ a3(Dropdown, { label: "类型", options: LEAF_TYPES, value: node.type, onChange: (type) => set(changeLeafType(node, type)) }) }),
@@ -8107,7 +8145,10 @@ function Branch({ name, node, path: path2, place, ctx }) {
       label: `${name} 的新名称`,
       autoFocus: true,
       report: ctx.report,
-      onCommit: (next) => ctx.restructure(renameAt(ctx.root, path2, next)),
+      onCommit: (next) => {
+        place.onRenamed(next);
+        ctx.restructure(renameAt(ctx.root, path2, next));
+      },
       onCancel: () => ctx.setRenaming(null)
     }
   ) : void 0;
@@ -8147,12 +8188,14 @@ function Member({ node, path: path2, ctx }) {
   return /* @__PURE__ */ a3(Branch, { name: MEMBER_NAME, node, path: path2, place: null, ctx });
 }
 function Body({ node, path: path2, ctx }) {
+  const rows = useRowKeys();
   if (node.kind === "dynamic") return /* @__PURE__ */ a3(Member, { node: node.item, path: [...path2, MEMBER], ctx });
   const names = Object.keys(node.children);
-  const items = names.map((name, index) => {
+  const items = names.map((name) => {
     const child = node.children[name];
-    const props = { name, node: child, path: [...path2, name], place: { index, count: names.length, siblings: names.filter((other) => other !== name) }, ctx };
-    return child.kind === "leaf" ? [true, /* @__PURE__ */ a3(LeafRow2, { ...props }, name)] : [false, /* @__PURE__ */ a3(Branch, { ...props }, name)];
+    const key = rows.keyOf(name);
+    const props = { name, node: child, path: [...path2, name], place: { siblings: names.filter((other) => other !== name), onRenamed: (next) => rows.rename(name, next) }, ctx };
+    return child.kind === "leaf" ? [true, /* @__PURE__ */ a3(LeafRow2, { ...props }, key)] : [false, /* @__PURE__ */ a3(Branch, { ...props }, key)];
   });
   return /* @__PURE__ */ a3($2, { children: [
     /* @__PURE__ */ a3(Runs, { items }),
@@ -8383,26 +8426,6 @@ function BookDialog({ saveAs, item, structureText: structureText2, initTexts, fi
     }
   );
 }
-async function copyJson(text, root) {
-  try {
-    await hostWindow.navigator.clipboard.writeText(text);
-  } catch (cause) {
-    const previous = root.activeElement;
-    const area = hostDocument.createElement("textarea");
-    area.className = "sr";
-    area.value = text;
-    area.readOnly = true;
-    root.querySelector(".gvu").append(area);
-    try {
-      area.focus();
-      area.select();
-      if (!hostDocument.execCommand("copy")) throw new Error("未能写入剪贴板", { cause });
-    } finally {
-      area.remove();
-      previous?.focus();
-    }
-  }
-}
 function TransferMenu(props) {
   const { item, structureText: structureText2, initTexts, problem, busy } = props;
   const { root, layout } = usePanel();
@@ -8412,19 +8435,19 @@ function TransferMenu(props) {
     try {
       const result = problem ? { ok: false, error: problem } : makeSchemaExport(item.id, structureText2, initTexts, checkDeclaration);
       if (!result.ok) {
-        notifier?.error(result.error, "GVU");
+        notifier.error(result.error, "GVU");
         return;
       }
       if (copy) {
-        await copyJson(JSON.stringify(result.value, null, 2), root);
-        notifier?.success("已复制", "GVU");
+        await copyText(JSON.stringify(result.value, null, 2), root);
+        notifier.success("已复制", "GVU");
       } else {
         downloadJson(packageFileName(item.id), result.value);
       }
     } catch (error) {
       const label = copy ? "复制失败" : "导出失败";
       logWarn(label, error);
-      notifier?.error(`${label}：${error.message}`, "GVU");
+      notifier.error(`${label}：${error.message}`, "GVU");
     }
   };
   const items = [
@@ -8504,7 +8527,7 @@ function SchemaPage() {
       setLoad({ status: "ready", page: page2 });
     } catch (error) {
       logWarn("读取结构条目失败", error);
-      if (keepItem) notifier?.warning(`结构列表刷新失败：${error.message}`, "GVU");
+      if (keepItem) notifier.warning(`结构列表刷新失败：${error.message}`, "GVU");
       else setLoad({ status: "error", message: error.message });
     }
   };
@@ -8546,13 +8569,13 @@ function SchemaPage() {
   };
   const fail = (error, label, record2) => {
     if (error.stale) {
-      notifier?.warning(error.message, "GVU");
+      notifier.warning(error.message, "GVU");
       setStale(error.message);
       return;
     }
     logWarn(label, error);
     record2?.(error.message);
-    notifier?.error(error.message, "GVU");
+    notifier.error(error.message, "GVU");
   };
   const target2 = () => ({ worldbook: item.worldbook, id: item.id, structureUid: item.structure.uid });
   const confirmStructureChange = async () => {
@@ -8589,8 +8612,8 @@ function SchemaPage() {
         })
       );
       if (!result) return false;
-      notifier?.success(`已保存到世界书“${destination.worldbook}”`, "GVU");
-      if (result.notice) notifier?.warning(result.notice, "GVU");
+      notifier.success(`已保存到世界书“${destination.worldbook}”`, "GVU");
+      if (result.notice) notifier.warning(result.notice, "GVU");
       if (same) await refresh();
       else await reload(dirty ? item : null);
       return true;
@@ -8618,8 +8641,8 @@ function SchemaPage() {
         { ...target2(), baselineStructure: item.structure.content },
         saved.ok ? JSON.stringify(saved.decl.defaultData, null, 2) : "{}"
       );
-      notifier?.success(`已保存到世界书“${item.worldbook}”`, "GVU");
-      if (notice2) notifier?.warning(notice2, "GVU");
+      notifier.success(`已保存到世界书“${item.worldbook}”`, "GVU");
+      if (notice2) notifier.warning(notice2, "GVU");
       await refresh();
       setView(initView(0));
     } catch (error) {
@@ -8696,7 +8719,7 @@ function SchemaPage() {
   return /* @__PURE__ */ a3(
     Page,
     {
-      crumb: layout === "desk" ? ["结构", item.id] : ["结构"],
+      crumb: ["结构"],
       lead: layout === "phone" && picker,
       badge: layout === "desk" && book,
       actions: /* @__PURE__ */ a3($2, { children: [
@@ -9034,24 +9057,15 @@ function readCategories(book) {
 function resolveCategories(entries2, categories) {
   const claimed = /* @__PURE__ */ new Set();
   const groups = categories.map((category) => ({ 名称: category.名称, items: category.条目.map((ref) => ({ ref, entry: null })) }));
-  for (const group of groups) {
-    for (const item of group.items) {
-      if (item.ref.uid === null) continue;
-      const entry = entries2.find((candidate) => sameUid(candidate.uid, item.ref.uid));
-      if (entry && !claimed.has(entry)) {
-        item.entry = entry;
-        claimed.add(entry);
-      }
-    }
-  }
-  for (const group of groups) {
-    for (const item of group.items) {
-      if (item.entry || item.ref.标题 === "") continue;
-      const entry = entries2.find((candidate) => !claimed.has(candidate) && candidate.comment === item.ref.标题);
-      if (entry) {
-        item.entry = entry;
-        claimed.add(entry);
-      }
+  const uidMatches = (entry, ref) => ref.uid !== null && sameUid(entry.uid, ref.uid);
+  const titleMatches = (entry, ref) => ref.标题 !== "" && entry.comment === ref.标题;
+  for (const matches of [(entry, ref) => uidMatches(entry, ref) && titleMatches(entry, ref), titleMatches, uidMatches]) {
+    for (const item of groups.flatMap((group) => group.items)) {
+      if (item.entry) continue;
+      const entry = entries2.find((candidate) => !claimed.has(candidate) && matches(candidate, item.ref));
+      if (!entry) continue;
+      item.entry = entry;
+      claimed.add(entry);
     }
   }
   return { groups, uncategorized: entries2.filter((entry) => !claimed.has(entry)) };
@@ -9273,13 +9287,13 @@ function WorldbookPage() {
   };
   const fail = (error, label, record2) => {
     if (error.stale) {
-      notifier?.warning(error.message, "GVU");
+      notifier.warning(error.message, "GVU");
       setStale(error.message);
       return;
     }
     logWarn(label, error);
     record2?.(error.message);
-    notifier?.error(error.message, "GVU");
+    notifier.error(error.message, "GVU");
   };
   const showDisable = (disableByUid) => setLoad((current2) => current2.status === "ready" ? { ...current2, book: withDisable(current2.book, disableByUid) } : current2);
   const toggle = async (list, enabled) => {
@@ -9294,12 +9308,12 @@ function WorldbookPage() {
     try {
       const result = await setEntriesEnabled(name, targets, enabled);
       if (pendingWrites.current === 1 && shown()) setLoad({ status: "ready", book: result.book });
-      if (result.notice) notifier?.warning(result.notice, "GVU");
+      if (result.notice) notifier.warning(result.notice, "GVU");
     } catch (error) {
       if (shown()) {
         showDisable(before);
         fail(error, "开关世界书条目失败");
-      } else notifier?.error(`世界书“${name}”开关失败：${error.message}`, "GVU");
+      } else notifier.error(`世界书“${name}”开关失败：${error.message}`, "GVU");
     } finally {
       pendingWrites.current -= 1;
     }
@@ -9315,7 +9329,7 @@ function WorldbookPage() {
       if (name === null) return null;
       const problem = checkCategoryName(name, categories, exceptIndex);
       if (!problem) return name.trim();
-      notifier?.warning(problem, "GVU");
+      notifier.warning(problem, "GVU");
     }
   };
   const create = async () => {
@@ -9348,8 +9362,8 @@ function WorldbookPage() {
       setLoad({ status: "ready", book: result.book });
       setBase(baseOf(result.book));
       setDraft(null);
-      notifier?.success(`已保存到世界书“${selected}”`, "GVU");
-      if (result.notice) notifier?.warning(result.notice, "GVU");
+      notifier.success(`已保存到世界书“${selected}”`, "GVU");
+      if (result.notice) notifier.warning(result.notice, "GVU");
     } catch (error) {
       fail(error, "保存条目分类失败", setSaveError);
     } finally {
@@ -9659,7 +9673,7 @@ function SideNav({ pages, page, subNav, navigate }) {
   ] });
 }
 function Dialog({ dialog, finish }) {
-  const { pushLayer } = usePanel();
+  const { pushLayer, root } = usePanel();
   const confirmRef = T2(null);
   const cancelRef = T2(null);
   const inputRef = T2(null);
@@ -9667,10 +9681,14 @@ function Dialog({ dialog, finish }) {
   const cancel = () => finish(dialog.input ? null : false);
   const accept = () => finish(dialog.input ? text : true);
   A2(() => {
+    const previous = root.activeElement;
     const pop = pushLayer(cancel);
     if (dialog.input) inputRef.current?.select();
     else (dialog.danger ? cancelRef : confirmRef).current?.focus();
-    return pop;
+    return () => {
+      pop();
+      (previous?.isConnected ? previous : root.querySelector(".panel")).focus();
+    };
   }, []);
   return /* @__PURE__ */ a3("div", { class: "dialog-bg", onClick: (event) => event.target === event.currentTarget && cancel(), children: /* @__PURE__ */ a3("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "gvu-dialog-title", "aria-describedby": "gvu-dialog-body", children: [
     /* @__PURE__ */ a3("h2", { class: "dialog-title", id: "gvu-dialog-title", children: dialog.title }),
@@ -9704,6 +9722,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
   const [route, setRoute] = d2(() => ({ page: pageOf(pages, initial.page ?? readPref(PREF_PAGE, "data")).id, params: initial.params ?? {} }));
   const [subNav, setSubNav] = d2(null);
   const [dialog, setDialog] = d2(null);
+  const dialogSeq = T2(0);
   const [themePref, setThemePrefState] = d2(() => readPref(PREF_THEME, "auto"));
   const theme = w2(() => resolveTheme(themePref), [themePref]);
   const [still, setStillState] = d2(() => readPref(PREF_REDUCE_MOTION, false) === true);
@@ -9723,8 +9742,9 @@ function Panel({ initial, root, layers, onClosed, expose }) {
       (error) => logWarn("读取 ID 列表失败", error)
     );
   }, [layout]);
-  const confirm = (options) => new Promise((resolve) => setDialog({ ...options, input: null, resolve }));
-  const ask = ({ value = "", type = "text", label, ...options }) => new Promise((resolve) => setDialog({ ...options, input: { value, type, label }, resolve }));
+  const showDialog = (options) => new Promise((resolve) => setDialog({ ...options, key: ++dialogSeq.current, resolve }));
+  const confirm = (options) => showDialog({ ...options, input: null });
+  const ask = ({ value = "", type = "text", label, ...options }) => showDialog({ ...options, input: { value, type, label } });
   const finishDialog = (result) => {
     dialog?.resolve(result);
     setDialog(null);
@@ -9807,7 +9827,7 @@ function Panel({ initial, root, layers, onClosed, expose }) {
         }
       ) })
     ] }),
-    dialog && /* @__PURE__ */ a3(Dialog, { dialog, finish: finishDialog })
+    dialog && /* @__PURE__ */ a3(Dialog, { dialog, finish: finishDialog }, dialog.key)
   ] }) }) });
 }
 
@@ -9851,6 +9871,7 @@ function openPanel(initial = {}) {
   };
   const onKeyDown = (event) => {
     if (isInHostDialog(event)) return;
+    if (!event.composedPath().includes(host)) event.stopPropagation();
     if (event.key === "Tab") trapTab(event);
     if (event.key !== "Escape" || event.isComposing) return;
     event.stopPropagation();
@@ -9885,6 +9906,7 @@ function openPanel(initial = {}) {
   };
   hostDocument.addEventListener("keydown", onKeyDown, true);
   hostDocument.addEventListener("focusin", onFocusIn, true);
+  host.addEventListener("keydown", (event) => event.stopPropagation());
   host.addEventListener("dragover", blockDrop);
   host.addEventListener("drop", blockDrop);
   let removeBackHandler;

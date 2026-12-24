@@ -203,18 +203,18 @@ export function DataPage() {
     setSaveError(null);
     try {
       const { floor, adjusted } = await saveManualEdit(item.id, desired, page.snapshot, origins);
-      notifier?.success(`已保存到第 ${floor} 楼`, 'GVU');
-      if (adjusted) notifier?.info('部分数值超出范围，已取边界', 'GVU');
+      notifier.success(`已保存到第 ${floor} 楼`, 'GVU');
+      if (adjusted) notifier.info('部分数值超出范围，已取边界', 'GVU');
       await refresh();
     } catch (error) {
       if (error.stale) {
-        notifier?.warning(error.message, 'GVU');
+        notifier.warning(error.message, 'GVU');
         await refresh();
       } else {
         if (error.retrySnapshot) setLoad({ status: 'ready', page: { ...page, snapshot: error.retrySnapshot } });
         logWarn('保存修改失败', error);
         setSaveError(error.message);
-        notifier?.error(error.message, 'GVU');
+        notifier.error(error.message, 'GVU');
       }
     } finally {
       setBusy(false);
@@ -226,13 +226,13 @@ export function DataPage() {
     const ok = await confirm({ title: `清除 ${id} 的数据？`, body: `本聊天所有楼层中的 ${id} 数据将被删除，无法恢复。`, confirmLabel: '清除', danger: true });
     if (!ok) return;
     const { changed, saved } = await clearStoredIds([id], page.snapshot.chatKey);
-    if (saved) notifier?.success(`已清除 ${id}，共 ${changed} 条候选回复的数据`, 'GVU');
-    else notifier?.warning(`已清除 ${id}，但聊天未能保存`, 'GVU');
+    if (saved) notifier.success(`已清除 ${id}，共 ${changed} 条候选回复的数据`, 'GVU');
+    else notifier.warning(`已清除 ${id}，但聊天未能保存`, 'GVU');
   };
 
   const retryClear = async () => {
-    if (await retryClearSave(page.snapshot.chatKey)) notifier?.success('聊天已保存', 'GVU');
-    else notifier?.error('聊天仍未保存成功，请稍后再试', 'GVU');
+    if (await retryClearSave(page.snapshot.chatKey)) notifier.success('聊天已保存', 'GVU');
+    else notifier.error('聊天仍未保存成功，请稍后再试', 'GVU');
   };
 
   const menuItems = [

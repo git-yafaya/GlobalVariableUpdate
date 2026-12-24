@@ -19,7 +19,7 @@ import {
   stepValue,
   valueAt,
 } from './draft.js';
-import { Group, Runs, useCollapsed } from './tree.jsx';
+import { Group, Runs, useCollapsed, useRowKeys } from './tree.jsx';
 
 // 枚举选项不多且都短时用分段控件，否则用下拉
 const SEGMENTED_MAX_OPTIONS = 4;
@@ -43,7 +43,7 @@ const LONG_TEXT = 40;
 const Limit = ({ info }) => info && <span class={cx('dv-limit num', info.over && 'is-over')}>{info.text}</span>;
 
 /** 数字框：可输入、两侧步进，失焦时越界取边界；输入的不是数字时原样记下，由校验报错。 */
-function NumberField({ leaf, value, onChange, label, disabled, limit }) {
+function NumberField({ leaf, value, onChange, label, disabled, invalid, limit }) {
   const [text, setText] = useState(String(value));
   const focused = useRef(false);
   useEffect(() => {
@@ -62,11 +62,12 @@ function NumberField({ leaf, value, onChange, label, disabled, limit }) {
         <Icon name="minus" size={14} />
       </button>
       <input
-        class="input dv-num"
+        class={cx('input dv-num', invalid && 'is-invalid')}
         type="text"
         inputMode={nonNegative ? (leaf.type === 'int' ? 'numeric' : 'decimal') : undefined}
         value={text}
         aria-label={label}
+        aria-invalid={invalid ? 'true' : undefined}
         disabled={disabled}
         onFocus={() => {
           focused.current = true;
@@ -252,8 +253,8 @@ function LeafRow({ label, leaf, segments, ctx, member }) {
   const error = ctx.errors[pointer(segments)];
   const limit = limitText(leaf, value);
   const phone = layout === 'phone';
-  // 手机端文字、文字列表、选项的控件占满整行，标题在上
-  const wide = leaf.type === 'str' || leaf.type === 'str[]' || leaf.type === 'enum';
+  // 手机端文字、文字列表、选项的控件占满整行，标题在上；数字成员多出 ⋯，一行放不下，也这样排
+  const wide = ['str', 'str[]', 'enum'].includes(leaf.type) || (member && ['int', 'num'].includes(leaf.type));
   const key = renaming ? (
     <NameInput
       initial={label}
@@ -279,6 +280,7 @@ function LeafRow({ label, leaf, segments, ctx, member }) {
           value={value}
           label={label}
           disabled={ctx.disabled}
+          invalid={Boolean(error)}
           limit={phone ? null : limit}
           onChange={next => ctx.update(draft => setValue(draft, segments, next))}
         />
@@ -298,6 +300,11 @@ function NodeGroup({ label, node, segments, ctx, member }) {
   const [adding, setAdding] = useState(false);
   const value = valueAt(ctx.draft.data, segments);
   const names = node.kind === 'dynamic' ? Object.keys(value) : [];
+  const startAdding = () => {
+    const path = pointer(segments);
+    if (ctx.fold.closed.has(path)) ctx.fold.toggle(path);
+    setAdding(true);
+  };
   const title = renaming ? (
     <NameInput
       initial={label}
@@ -312,7 +319,7 @@ function NodeGroup({ label, node, segments, ctx, member }) {
   const actions = (
     <>
       {node.kind === 'dynamic' && (
-        <Button kind="ghost" size="sm" icon="plus" disabled={ctx.disabled || adding} onClick={() => setAdding(true)}>
+        <Button kind="ghost" size="sm" icon="plus" disabled={ctx.disabled || adding} onClick={startAdding}>
           添加
         </Button>
       )}
@@ -357,6 +364,7 @@ function Node({ label, node, segments, ctx, member }) {
 
 /** 枝的子项，或动态枝的各成员。 */
 function Children({ node, segments, ctx }) {
+  const rows = useRowKeys();
   if (node.kind === 'branch') {
     const items = Object.entries(node.children).map(([key, child]) => [
       child.kind === 'leaf',
@@ -368,14 +376,17 @@ function Children({ node, segments, ctx }) {
   const items = names.map(name => [
     node.item.kind === 'leaf',
     <Node
-      key={name}
+      key={rows.keyOf(name)}
       label={name}
       node={node.item}
       segments={[...segments, name]}
       ctx={ctx}
       member={{
         siblings: names.filter(other => other !== name),
-        onRename: next => ctx.update(draft => renameMember(draft, segments, name, next)),
+        onRename: next => {
+          rows.rename(name, next);
+          ctx.update(draft => renameMember(draft, segments, name, next));
+        },
         onRemove: () => ctx.update(draft => removeMember(draft, segments, name)),
       }}
     />,

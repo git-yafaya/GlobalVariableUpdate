@@ -8,7 +8,10 @@ export const DATA_PAGE_CSS = `
 /* 数据树：层级靠缩进和左侧细线 */
 .dv { --dv-key: 34%; }
 .dv-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 36px; padding: 3px 8px 3px 14px; border-radius: var(--r); }
-.dv-row:hover { background: var(--hover); }
+.dv-row, .dv-tag { --chip: var(--hover); }
+/* 行的底色变深时，行内标签和分段控件的底色再深一级 */
+.dv-row:hover { background: var(--hover); --chip: color-mix(in oklab, var(--line), var(--line-strong) 35%); }
+.dv-row .seg { background: var(--chip); }
 .dv-key { flex: 0 0 var(--dv-key); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .dv-val { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; text-align: right; overflow-wrap: anywhere; }
 .dv-val .num { font-variant-numeric: tabular-nums; }
@@ -33,9 +36,9 @@ export const DATA_PAGE_CSS = `
 
 /* 只读的标签与编辑中的标签 */
 .dv-tags { display: flex; flex-wrap: wrap; align-items: center; justify-content: inherit; gap: 4px; }
-.dv-tag { display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--hover); font-size: 0.92em; white-space: nowrap; }
-.dv-tag button { display: grid; place-items: center; width: 18px; height: 18px; margin-right: -4px; border: 0; border-radius: 4px; background: none; color: var(--faint); }
-.dv-tag button:hover:not(:disabled) { background: var(--line); color: var(--fg); }
+.dv-tag { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-height: 24px; padding: 1px 8px; border-radius: 6px; background: var(--chip); font-size: 0.92em; text-align: left; overflow-wrap: anywhere; }
+.dv-tag button { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-right: -4px; border: 0; border-radius: 4px; background: none; color: var(--faint); }
+.dv-tag button:hover:not(:disabled) { background: var(--line-strong); color: var(--fg); }
 .dv-tag-add { width: 76px; height: 24px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: 6px; background: none; color: var(--fg); font-size: 0.92em; }
 .dv-tag-add::placeholder { color: var(--faint); }
 .dv-tag-add:focus, .dv-tag-add:focus-visible { border-style: solid; border-color: var(--muted); outline: none; }
@@ -58,12 +61,12 @@ export const DATA_PAGE_CSS = `
 .data-pending-row { display: flex; align-items: center; gap: 8px; }
 .data-pending-row .foot-info.is-err { color: var(--err); }
 .data-diff { max-height: 150px; overflow: auto; font-family: var(--mono); font-size: var(--fs-sub); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
-.data-diff-row { display: flex; gap: 10px; padding: 2px 0; white-space: nowrap; }
+.data-diff-row { display: flex; gap: 10px; padding: 2px 0; overflow-wrap: anywhere; }
 .data-diff-row .op { flex: none; width: 14px; text-align: center; }
 .data-diff-row .op.is-add { color: var(--ok); }
 .data-diff-row .op.is-del { color: var(--err); }
 .data-diff-row .op.is-mod { color: var(--warn); }
-.data-diff-row .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.data-diff-row .path { flex: none; max-width: 50%; color: var(--muted); }
 .data-diff-row .from { color: var(--faint); text-decoration: line-through; }
 .data-diff-row .to { color: var(--fg); }
 
@@ -80,7 +83,7 @@ export const DATA_PAGE_CSS = `
 .is-phone .dv.is-edit .dv-val { justify-content: flex-end; text-align: right; }
 .is-phone .dv-row .dv-error { margin-left: 0; }
 
-/* 编辑：标题（和下方的范围、字数提示）在左，数字和开关在右；文字、文字列表、选项的标题在上，控件占满整行 */
+/* 编辑：标题（和下方的范围、字数提示）在左，数字和开关在右；文字、文字列表、选项，以及带 ⋯ 的数字成员标题在上，控件占满整行 */
 .is-phone .dv.is-edit .dv-key { flex: 1 1 0; min-width: 64px; max-width: none; display: flex; flex-direction: column; }
 .is-phone .dv.is-edit .dv-val { flex: none; }
 .is-phone .dv-key .dv-limit { line-height: 1.3; }
@@ -88,6 +91,7 @@ export const DATA_PAGE_CSS = `
 .is-phone .dv.is-edit .dv-row.is-wide .dv-val { order: 3; flex: 1 0 100%; justify-content: flex-start; text-align: left; }
 .is-phone .dv.is-edit .dv-row.is-wide .dv-error { order: 4; }
 .is-phone .dv-row.is-wide .dv-text, .is-phone .dv-row.is-wide .dv-tags { flex: 1; max-width: none; min-width: 0; }
+.is-phone .dv-row.is-wide .dv-numfield, .is-phone .dv-row.is-wide .dv-numfield .input { flex: 1; }
 .is-phone .dv-row.is-wide .dv-val .dd { display: flex; width: 100%; }
 .is-phone .dv-row.is-wide .dv-val .dd-btn { flex: 1; }
 .is-phone .dv-row.is-wide .dv-val .seg { display: flex; width: 100%; }
@@ -97,8 +101,8 @@ export const DATA_PAGE_CSS = `
 
 /* 标签：看起来 36px 高，删除叉和“添加”的点击区域是 44px */
 .is-phone .dv-tags { gap: 8px; }
-.is-phone .dv-tag { height: 36px; padding: 0 12px; border-radius: 10px; }
-.is-phone .dv-tag button { width: 40px; height: var(--tap); margin: -4px -8px -4px 0; border-radius: 10px; }
+.is-phone .dv-tag { min-height: 36px; padding: 6px 12px; border-radius: 10px; }
+.is-phone .dv-tag button { width: 40px; height: var(--tap); margin: -12px -8px -12px 0; border-radius: 10px; }
 .is-phone .dv-tag-add { flex: 1 1 120px; min-width: 120px; height: var(--tap); border-radius: 10px; }
 
 /* 分组标题：一级最大最粗，二级次之，更深的变小变淡；二级以下缩进并有细线 */
@@ -114,18 +118,18 @@ export const DATA_PAGE_CSS = `
 .is-phone .dv-kids::before { display: none; }
 .is-phone .dv-kids .dv-kids { margin-left: 6px; padding-left: 10px; }
 .is-phone .dv-kids .dv-kids::before { display: block; }
-.is-phone .dv-kids > .dv-rows + .dv-rows, .is-phone .dv-kids > .dv-group + .dv-rows { margin-top: 10px; }
+.is-phone :is(.dv, .dv-kids) > .dv-rows + .dv-rows, .is-phone :is(.dv, .dv-kids) > .dv-group + .dv-rows { margin-top: 10px; }
 /* 源码：随内容长高，由页面滚动，不在框里另有滚动条 */
 .is-phone .data-source .textarea { min-height: 50dvh; resize: none; field-sizing: content; }
-/* 楼号：浮在内容第一行（分组标题或数据行）的右侧，与它垂直居中；源码另起一行 */
+/* 楼号：浮在开头分组标题的右侧，与它垂直居中；开头是数据行或源码时，内容另起一行 */
 .is-phone .data-floor { float: right; margin: 12px 0 0 12px; }
-.is-phone .data-floor + .data-source { clear: both; padding-top: 8px; }
+.is-phone .data-floor + .data-source, .is-phone .data-floor + .dv:has(> .dv-rows:first-child) { clear: both; padding-top: 8px; }
 
 /* 粗指针：触控目标至少 40px */
 @media (pointer: coarse) {
   .dv-step, .dv-revert, .dv-row > .dd > .icon-btn { width: 40px; height: 40px; }
   .dv-toggle { height: 40px; }
-  .dv-tag { height: 34px; }
+  .dv-tag { min-height: 34px; }
   .dv-tag button { width: 30px; height: 30px; }
   .dv-tag-add { height: 34px; }
 }

@@ -90,7 +90,7 @@ test('有多条分类条目时用排在最前的一条，并报告重复数', ()
   assert.deepEqual(readCategories(bookOf(entry(1, '世界观'))), { entry: null, duplicates: 0, categories: [], error: null });
 });
 
-test('先按 uid 对上条目，找不到再按标题，仍找不到的标为已失效；一个条目只属于一个分类', () => {
+test('uid 和标题都一致的先对上，再按标题，最后按 uid，仍找不到的标为已失效；一个条目只属于一个分类', () => {
   const entries = [entry(1, '酒馆'), entry(2, '城门'), entry(3, '林晚'), entry(4, '旧条目')];
   const categories = [
     { 名称: '地点', 条目: [{ uid: 1, 标题: '酒馆' }, { uid: 99, 标题: '城门' }, { uid: 98, 标题: '已删除' }] },
@@ -101,6 +101,13 @@ test('先按 uid 对上条目，找不到再按标题，仍找不到的标为已
   assert.deepEqual(groups[0].items.map(item => item.entry?.uid ?? null), [1, 2, null]);
   assert.deepEqual(groups[1].items.map(item => item.entry?.uid ?? null), [null, 4, 3]);
   assert.deepEqual(uncategorized, []);
+});
+
+test('uid 被别的条目占用时仍按标题对上：删掉后新建、复制后删原件都不会认错', () => {
+  const entries = [entry(0, '新条目'), entry(1, '酒馆')];
+  const { groups, uncategorized } = resolveCategories(entries, [{ 名称: '地点', 条目: [{ uid: 0, 标题: '酒馆' }] }]);
+  assert.equal(groups[0].items[0].entry, entries[1]);
+  assert.deepEqual(uncategorized, [entries[0]]);
 });
 
 test('标题匹配不会抢走后面按 uid 指向它的分类', () => {

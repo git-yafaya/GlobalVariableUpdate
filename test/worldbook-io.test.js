@@ -15,14 +15,14 @@ after(() => rmSync(tavernRoot, { recursive: true }));
 const env = {};
 function reset() {
   worldInfo.worldInfoCache.clear();
-  Object.assign(env, { books: {}, requests: [], ignoreWrites: false, editorReloads: [] });
+  Object.assign(env, { books: {}, requests: [], ignoreWrites: false, editorReloads: [], editing: '书' });
 }
 reset();
 
 const reply = value => ({ ok: true, json: async () => structuredClone(value) });
 Object.assign(globalThis, {
   window: globalThis,
-  document: { baseURI: pathToFileURL(`${tavernRoot}/`).href, body: { dataset: {} }, querySelector: () => null, getElementById: () => null },
+  document: { baseURI: pathToFileURL(`${tavernRoot}/`).href, body: { dataset: {} }, querySelector: () => null, getElementById: () => ({ selectedOptions: [{ value: '0', text: env.editing }] }) },
   fetch: async (url, { body }) => {
     const data = JSON.parse(body);
     env.requests.push(url);
@@ -62,6 +62,9 @@ test('批量开关条目：只改各条目的 disable，写后读回并刷新缓
   assert.deepEqual(book, env.books.书);
   assert.deepEqual(worldInfo.worldInfoCache.get('书'), env.books.书);
   assert.deepEqual(env.editorReloads, ['书']);
+  env.editing = '别的书';
+  await io.setEntriesEnabled('书', [{ uid: 0, comment: '世界观' }], true);
+  assert.deepEqual(env.editorReloads, ['书'], '编辑器开着别的书时不切过来');
   assert.equal(env.requests.includes('/api/settings/get'), false);
 });
 

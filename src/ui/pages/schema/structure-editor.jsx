@@ -5,7 +5,7 @@ import { usePanel } from '../../context.js';
 import { Icon } from '../../icons.jsx';
 import { Dropdown, Menu, cx } from '../../kit.jsx';
 import { pointer } from '../data/draft.js';
-import { Group, Runs, useCollapsed } from '../data/tree.jsx';
+import { Group, Runs, useCollapsed, useRowKeys } from '../data/tree.jsx';
 import {
   LEAF_TYPES,
   MEMBER,
@@ -53,7 +53,7 @@ function Field({ label, error, children }) {
 
 /**
  * 名称输入框（叶的编辑区和枝改名共用）：输入时就地检查，回车或失焦时名称有效且有改动就提交；Esc 或没改动则放弃；
- * 名称有误时留着错误提示，等用户改正或按 Esc。提交后条目的路径变了，所在的行会重新挂载，所以只提交一次。
+ * 名称有误时留着错误提示，等用户改正或按 Esc。
  */
 function NameField({ value, siblings, label, autoFocus = false, report, onCommit, onCancel }) {
   const { pushLayer } = usePanel();
@@ -61,7 +61,6 @@ function NameField({ value, siblings, label, autoFocus = false, report, onCommit
   const input = useRef(null);
   const layer = useRef(null);
   const cancelled = useRef(false);
-  const done = useRef(false);
   const name = text.trim();
   const error = name === value ? null : fieldNameError(name, siblings);
   useProblem(report, error);
@@ -78,14 +77,14 @@ function NameField({ value, siblings, label, autoFocus = false, report, onCommit
   }, []);
   const finish = () => {
     unlisten();
-    if (done.current || (error && !cancelled.current)) return;
+    if (error && !cancelled.current) return;
     if (cancelled.current || name === value) {
       cancelled.current = false;
       setText(value);
       onCancel?.();
       return;
     }
-    done.current = true;
+    setText(name);
     onCommit(name);
   };
   return (
@@ -258,7 +257,10 @@ function LeafEditor({ node, path, place, fresh, ctx }) {
             label="名称"
             autoFocus={fresh}
             report={ctx.report}
-            onCommit={name => ctx.restructure(renameAt(ctx.root, path, name), pointer([...path.slice(0, -1), name]))}
+            onCommit={name => {
+              place.onRenamed(name);
+              ctx.restructure(renameAt(ctx.root, path, name), pointer([...path.slice(0, -1), name]));
+            }}
           />
         </Field>
       )}
@@ -297,7 +299,7 @@ function FieldMenu({ name, node, path, place, onRename, ctx }) {
 
 /**
  * 一个叶行：点击在下方展开编辑区，同一时间只展开一个。
- * @param {{name: string, node: object, path: string[], place: {index: number, count: number, siblings: string[]} | null, ctx: object}} props
+ * @param {{name: string, node: object, path: string[], place: {siblings: string[], onRenamed: (name: string) => void} | null, ctx: object}} props
  */
 function LeafRow({ name, node, path, place, ctx }) {
   const key = pointer(path);
@@ -326,7 +328,10 @@ function Branch({ name, node, path, place, ctx }) {
         label={`${name} 的新名称`}
         autoFocus
         report={ctx.report}
-        onCommit={next => ctx.restructure(renameAt(ctx.root, path, next))}
+        onCommit={next => {
+          place.onRenamed(next);
+          ctx.restructure(renameAt(ctx.root, path, next));
+        }}
         onCancel={() => ctx.setRenaming(null)}
       />
     ) : undefined;
@@ -378,12 +383,14 @@ function Member({ node, path, ctx }) {
 
 /** 枝的内容：逐项列出子项，底部是“添加”；动态枝的内容是它的成员结构。 */
 function Body({ node, path, ctx }) {
+  const rows = useRowKeys();
   if (node.kind === 'dynamic') return <Member node={node.item} path={[...path, MEMBER]} ctx={ctx} />;
   const names = Object.keys(node.children);
-  const items = names.map((name, index) => {
+  const items = names.map(name => {
     const child = node.children[name];
-    const props = { name, node: child, path: [...path, name], place: { index, count: names.length, siblings: names.filter(other => other !== name) }, ctx };
-    return child.kind === 'leaf' ? [true, <LeafRow key={name} {...props} />] : [false, <Branch key={name} {...props} />];
+    const key = rows.keyOf(name);
+    const props = { name, node: child, path: [...path, name], place: { siblings: names.filter(other => other !== name), onRenamed: next => rows.rename(name, next) }, ctx };
+    return child.kind === 'leaf' ? [true, <LeafRow key={key} {...props} />] : [false, <Branch key={key} {...props} />];
   });
   return (
     <>

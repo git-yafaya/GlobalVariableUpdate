@@ -61,6 +61,8 @@ export function openPanel(initial = {}) {
   const onKeyDown = event => {
     // 酒馆自己的弹窗在面板之上，按键交给它
     if (isInHostDialog(event)) return;
+    // 焦点所在的元素刚被移除时，按键会落在酒馆页面上
+    if (!event.composedPath().includes(host)) event.stopPropagation();
     if (event.key === 'Tab') trapTab(event);
     if (event.key !== 'Escape' || event.isComposing) return;
     event.stopPropagation();
@@ -97,6 +99,8 @@ export function openPanel(initial = {}) {
   };
   hostDocument.addEventListener('keydown', onKeyDown, true);
   hostDocument.addEventListener('focusin', onFocusIn, true);
+  // 酒馆在 document 上监听快捷键（如左右方向键切换候选、重新生成），面板里的按键不能传上去
+  host.addEventListener('keydown', event => event.stopPropagation());
   host.addEventListener('dragover', blockDrop);
   host.addEventListener('drop', blockDrop);
 

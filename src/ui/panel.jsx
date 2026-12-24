@@ -219,7 +219,7 @@ function SideNav({ pages, page, subNav, navigate }) {
  * 带 input 时是询问框：确定返回输入的文字，取消返回 null。
  */
 function Dialog({ dialog, finish }) {
-  const { pushLayer } = usePanel();
+  const { pushLayer, root } = usePanel();
   const confirmRef = useRef(null);
   const cancelRef = useRef(null);
   const inputRef = useRef(null);
@@ -227,10 +227,14 @@ function Dialog({ dialog, finish }) {
   const cancel = () => finish(dialog.input ? null : false);
   const accept = () => finish(dialog.input ? text : true);
   useEffect(() => {
+    const previous = root.activeElement;
     const pop = pushLayer(cancel);
     if (dialog.input) inputRef.current?.select();
     else (dialog.danger ? cancelRef : confirmRef).current?.focus();
-    return pop;
+    return () => {
+      pop();
+      (previous?.isConnected ? previous : root.querySelector('.panel')).focus();
+    };
   }, []);
   return (
     <div class="dialog-bg" onClick={event => event.target === event.currentTarget && cancel()}>
@@ -282,6 +286,7 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
   const [route, setRoute] = useState(() => ({ page: pageOf(pages, initial.page ?? readPref(PREF_PAGE, 'data')).id, params: initial.params ?? {} }));
   const [subNav, setSubNav] = useState(null);
   const [dialog, setDialog] = useState(null);
+  const dialogSeq = useRef(0);
   const [themePref, setThemePrefState] = useState(() => readPref(PREF_THEME, 'auto'));
   const theme = useMemo(() => resolveTheme(themePref), [themePref]);
   const [still, setStillState] = useState(() => readPref(PREF_REDUCE_MOTION, false) === true);
@@ -304,8 +309,10 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
     );
   }, [layout]);
 
-  const confirm = options => new Promise(resolve => setDialog({ ...options, input: null, resolve }));
-  const ask = ({ value = '', type = 'text', label, ...options }) => new Promise(resolve => setDialog({ ...options, input: { value, type, label }, resolve }));
+  // 每次弹框各有 key：连着弹两次时第二个重新挂载，Esc 和焦点重新登记
+  const showDialog = options => new Promise(resolve => setDialog({ ...options, key: ++dialogSeq.current, resolve }));
+  const confirm = options => showDialog({ ...options, input: null });
+  const ask = ({ value = '', type = 'text', label, ...options }) => showDialog({ ...options, input: { value, type, label } });
   const finishDialog = result => {
     dialog?.resolve(result);
     setDialog(null);
@@ -402,7 +409,7 @@ export function Panel({ initial, root, layers, onClosed, expose }) {
               </div>
             )}
           </div>
-          {dialog && <Dialog dialog={dialog} finish={finishDialog} />}
+          {dialog && <Dialog key={dialog.key} dialog={dialog} finish={finishDialog} />}
         </div>
       </div>
     </PanelContext.Provider>

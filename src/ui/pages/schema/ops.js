@@ -150,10 +150,9 @@ export function canRemove(root, path) {
   return parent.kind === 'branch' && Object.keys(parent.children).length > 1;
 }
 
-export function removeAt(root, path) {
-  if (!canRemove(root, path)) return root;
-  return updateAt(root, path.slice(0, -1), parent => withChildren(parent, childEntries(parent).filter(([key]) => key !== path.at(-1))));
-}
+/** 删除字段；能否删除由 canRemove 判断。 */
+export const removeAt = (root, path) =>
+  updateAt(root, path.slice(0, -1), parent => withChildren(parent, childEntries(parent).filter(([key]) => key !== path.at(-1))));
 
 /** 改名，位置不变。 */
 export function renameAt(root, path, to) {
@@ -181,14 +180,11 @@ export function canMove(root, path, delta) {
 }
 
 /** 普通枝改为动态枝：原来的子项变成成员结构。 */
-export const toDynamic = (root, path) => updateAt(root, path, node => (node.kind === 'branch' ? { kind: 'dynamic', item: node } : node));
+export const toDynamic = (root, path) => updateAt(root, path, node => ({ kind: 'dynamic', item: node }));
 
 /** 动态枝改为普通枝：成员结构的子项变成枝的子项；成员结构不是枝时，把它收进一个名为“成员”的字段。 */
 export const toBranch = (root, path) =>
-  updateAt(root, path, node => {
-    if (node.kind !== 'dynamic') return node;
-    return { kind: 'branch', children: node.item.kind === 'branch' ? node.item.children : { [MEMBER_NAME]: node.item } };
-  });
+  updateAt(root, path, ({ item }) => ({ kind: 'branch', children: item.kind === 'branch' ? item.children : { [MEMBER_NAME]: item } }));
 
 /** 结构 → 条目里的 JSON：叶沿用解析时的写法，新改的叶按规范写法。 */
 function structureJson(node) {

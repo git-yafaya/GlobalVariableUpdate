@@ -91,7 +91,7 @@ export function PackFlow({ onExit }) {
     packingSources().then(
       result => {
         if (!alive) return;
-        for (const error of result.errors) notifier?.warning(error, 'GVU');
+        for (const error of result.errors) notifier.warning(error, 'GVU');
         setSource(result);
       },
       error => alive && setFailure(error.message),
@@ -139,7 +139,7 @@ export function PackFlow({ onExit }) {
       downloadBlob(result.fileName, result.blob);
       writePref(PREF_AUTHOR, author);
       // TauriTavern 接管下载后还有系统保存对话框，最终结果由宿主提示。
-      if (!isTauriTavern()) notifier?.success(`已导出 ${result.fileName}`, 'GVU');
+      if (!isTauriTavern()) notifier.success(`已导出 ${result.fileName}`, 'GVU');
     } finally {
       setExporting(false);
     }

@@ -174,14 +174,6 @@ const INSTRUMENTS = {
     const f = hz(midi);
     return synth(0.6, t => (Math.sin(TAU * f * t) + Math.sin(TAU * f * 4 * t) * 0.3 * Math.exp(-t * 30)) * Math.exp(-t * 9) * 0.6);
   },
-  boing: midi => {
-    const f = hz(midi);
-    let phase = 0;
-    return synth(0.35, t => {
-      phase += (TAU * f * (0.75 + 0.5 * Math.min(1, t / 0.12))) / SR;
-      return Math.sin(phase) * Math.exp(-t * 9) * 0.6;
-    });
-  },
   // 音效
   riser: dur => {
     const bp = svf('bp', 2);
@@ -475,14 +467,14 @@ function promoMusic() {
   const { at } = PROMO;
   const mix = createMix(PROMO.beats);
   arrangeBed(mix, PROMO, PROMO_STYLES);
-  // 走路的脚步：每半拍一个木琴音
-  for (let b = 0; b < 4; b += 0.5) mix.play('marimba', b, [b % 1 ? 67 : 72], { bus: 'fx', gain: 0.18, pan: -0.6 + b * 0.3 });
-  chime(mix, at.titleIn, [72, 76, 79, 84]);
-  for (const b of at.titleHops) mix.play('boing', b - 0.5, [72], { bus: 'fx', gain: 0.35 });
-  // 跳向角色卡的四跳：音阶上行，同时卡上的 stat_data 闪一下
-  PROMO.clawd.filter(key => key[3] === 'hop').forEach((key, i) => mix.play('marimba', key[0], [[72, 76, 79, 84][i]], { bus: 'fx', gain: 0.35, send: 0.2 }));
-  for (const b of at.mvuFlash) mix.play('blip', b, [88], { bus: 'fx', gain: 0.5 });
-  mix.play('pop', at.question, [], { bus: 'fx', gain: 0.5 });
+  // 世界书滑进来：每半拍一个木琴音，从左移到右
+  for (let b = 0; b < at.bookIn; b += 0.5) mix.play('marimba', b, [b % 1 ? 67 : 72], { bus: 'fx', gain: 0.18, pan: -0.6 + b * 0.3 });
+  chime(mix, at.bookIn, [72, 76, 79, 84]);
+  // 三张卡上的 stat_data 依次闪一下，音阶上行
+  at.mvuFlash.forEach((b, i) => {
+    mix.play('marimba', b, [[72, 76, 79][i]], { bus: 'fx', gain: 0.35, send: 0.2 });
+    mix.play('blip', b, [88], { bus: 'fx', gain: 0.5 });
+  });
   for (let i = 0; i < 6; i++) mix.play('bell', at.bookGlow + i * 0.125, [PENTA[i + 2] + 12], { bus: 'fx', gain: 0.12, pan: i % 2 ? 0.5 : -0.5, send: 0.5 });
   mix.play('riser', at.drop - 4, [sec(4)], { bus: 'fx', gain: 0.45, send: 0.2 });
   for (let b = at.drop - 2; b < at.drop; b += 0.25) mix.play('snare', b, [], { bus: 'drums', gain: 0.2 + (b - at.drop + 2) * 0.2 });
@@ -500,15 +492,16 @@ function promoMusic() {
   mix.play('bell', at.bothWrite, [88], { bus: 'fx', gain: 0.35, pan: 0.6, send: 0.4 });
   mix.play('whoosh', at.bothWrite + 3.5, [sec(1), true], { bus: 'fx', gain: 0.35 });
   at.beams.forEach((b, i) => mix.play('bell', b, [[84, 88, 91][i]], { bus: 'fx', gain: 0.32, pan: [-0.6, 0, 0.6][i], send: 0.45 }));
-  at.shareHops.forEach((b, i) => mix.play('boing', b - 0.5, [[72, 74, 76, 79][i]], { bus: 'fx', gain: 0.3 }));
-  for (let b = at.themes[0][0] - 1; b < at.themes[0][0]; b += 0.25) mix.play('snare', b, [], { bus: 'drums', gain: 0.35 });
-  mix.play('whoosh', at.themes[0][0] - 1, [sec(1), true], { bus: 'fx', gain: 0.4 });
-  for (const [b] of at.themes) {
+  for (let b = at.views[0][0] - 1; b < at.views[0][0]; b += 0.25) mix.play('snare', b, [], { bus: 'drums', gain: 0.35 });
+  mix.play('whoosh', at.views[0][0] - 1, [sec(1), true], { bus: 'fx', gain: 0.4 });
+  for (const b of [at.groupOn, at.parseOn]) chime(mix, b, [79, 84, 88], 0.25, 0.08);
+  for (let b = at.modelFrom; b < at.modelTo; b += 0.25) mix.play('blip', b, [86], { bus: 'fx', gain: 0.35 });
+  for (const [b] of at.views) {
     mix.play('hat', b, [true], { bus: 'drums', gain: 0.4, send: 0.3 });
     mix.play('whoosh', b - 0.25, [sec(0.4), true], { bus: 'fx', gain: 0.25 });
   }
   finalChord(mix, at.finalChord, CHORDS.C);
-  at.waves.forEach((b, i) => mix.play('kalimba', b, [[84, 79, 84][i]], { bus: 'fx', gain: 0.3, send: 0.3 }));
+  at.outroGlow.forEach((b, i) => mix.play('kalimba', b, [[84, 79, 84][i]], { bus: 'fx', gain: 0.3, send: 0.3 }));
   return master(mix, { drums: 0.95, duck: 0.8, keys: 0.8, fx: 0.85, verb: 1 });
 }
 

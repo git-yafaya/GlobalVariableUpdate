@@ -1,14 +1,12 @@
 // 视频自己的元素：纸面背景、两种字幕、光标、点击波纹、高亮框和按键提示。
-// 配色只定种子色（纸、墨、宣传片的 Clawd 橙、教程的青绿），其余都用 color-mix 推导。
-import { CLAWD_COLOR } from './clawd.jsx';
+// 配色只定种子色（纸、墨、青绿），其余都用 color-mix 推导。
 
 export const PAPER = '#F3EEE4';
 export const INK = '#2B2621';
-export const ACCENT = CLAWD_COLOR;
-// 教程的强调色：避开酒馆默认的橙色，高亮框压在界面上才看得清
+// 强调色：避开酒馆默认的橙色，高亮框压在界面上才看得清
 export const GUIDE = '#3C9483';
 export const mix = (a, b, pct) => `color-mix(in oklab, ${a} ${pct}%, ${b})`;
-const ACCENT_TEXT = mix(ACCENT, INK, 78);
+const GUIDE_TEXT = mix(GUIDE, INK, 78);
 const FONT = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif';
 
 /** 世界最底层的纸面：点阵随镜头移动，平移时能看出在动。 */
@@ -48,7 +46,7 @@ export function Caption({ name, text, visible }) {
           whiteSpace: 'nowrap',
         }}
       >
-        <strong style={{ color: ACCENT_TEXT, fontWeight: 750 }}>{name}</strong>
+        <strong style={{ color: GUIDE_TEXT, fontWeight: 750 }}>{name}</strong>
         <span style={{ width: 6, height: 6, borderRadius: 3, background: mix(INK, PAPER, 35) }} />
         <span>{text}</span>
       </div>

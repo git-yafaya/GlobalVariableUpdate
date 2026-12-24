@@ -76,44 +76,15 @@ export const toScreen = (point, cam) => ({ x: (point.x - cam.x) * cam.z + W / 2,
 /** 世界层的变换：先移到画面中心，再缩放，再把机位中心移到原点。 */
 export const worldTransform = cam => `translate(${W / 2}px, ${H / 2}px) scale(${cam.z}) translate(${-cam.x}px, ${-cam.y}px)`;
 
-/**
- * 沿关键帧移动：keys 为 [拍, x, y, 方式?]，方式写在到达的关键帧上。
- * walk 匀速走，hop 小跳（高 70），jump 大跳（高 260）；返回位置、离地高度和是否在走。
- */
-export function travel(f, keys) {
+/** 沿关键帧滑动：keys 为 [拍, x, y]，相邻两个之间缓入缓出。 */
+export function glide(f, keys) {
   const beat = f / BEAT;
-  if (beat <= keys[0][0]) return { x: keys[0][1], y: keys[0][2], lift: 0, walking: false, airborne: false };
-  for (let i = 0; i < keys.length - 1; i++) {
-    const [b0, x0, y0] = keys[i];
-    const [b1, x1, y1, mode] = keys[i + 1];
-    if (beat >= b1) continue;
-    const p = (beat - b0) / (b1 - b0);
-    if (!mode) return { x: x0, y: y0, lift: 0, walking: false, airborne: false };
-    if (mode === 'walk') return { x: lerp(x0, x1, p), y: lerp(y0, y1, p), lift: 0, walking: true, airborne: false };
-    const height = mode === 'jump' ? 260 : 70;
-    const e = mode === 'jump' ? easeInOut(p) : p;
-    return { x: lerp(x0, x1, e), y: lerp(y0, y1, e), lift: Math.sin(Math.PI * p) * height, walking: false, airborne: true };
-  }
-  const last = keys.at(-1);
-  return { x: last[1], y: last[2], lift: 0, walking: false, airborne: false };
-}
-
-/** 原地跳：每个落地拍之前半拍起跳，返回离地高度。 */
-export function hopLift(f, beats, height = 46) {
-  for (const b of beats) {
-    const p = progress(f, frameOf(b - 0.5), BEAT / 2);
-    if (p > 0 && p < 1) return Math.sin(Math.PI * p) * height;
-  }
-  return 0;
-}
-
-/** 落地压扁：落地后几帧内纵向压扁再弹回，返回纵向缩放。 */
-export function landSquash(f, beats) {
-  for (const b of beats) {
-    const p = progress(f, frameOf(b), 8);
-    if (p > 0 && p < 1) return 1 - 0.14 * Math.sin(Math.PI * p);
-  }
-  return 1;
+  const next = keys.findIndex(key => beat < key[0]);
+  if (next === -1) return { x: keys.at(-1)[1], y: keys.at(-1)[2] };
+  const [b0, x0, y0] = keys[next - 1];
+  const [b1, x1, y1] = keys[next];
+  const p = easeInOut((beat - b0) / (b1 - b0));
+  return { x: lerp(x0, x1, p), y: lerp(y0, y1, p) };
 }
 
 /** 逐字出现：在 [from, to) 两拍内把 total 个字匀速打出，返回已出现的字数。 */

@@ -43,8 +43,8 @@ for (const [name, video] of Object.entries({ PROMO, TUTORIAL, FEATURES })) {
   });
 }
 
-test('PROMO：Clawd 的每次移动落地在整拍上', () => {
-  const keys = PROMO.clawd;
+test('PROMO：世界书每次移动都在整拍上起止', () => {
+  const keys = PROMO.book;
   keys.forEach((key, i) => {
     assert.ok(isBeat(key[0]), `第 ${i} 个关键帧 ${key[0]}`);
     if (i > 0) assert.ok(key[0] > keys[i - 1][0]);

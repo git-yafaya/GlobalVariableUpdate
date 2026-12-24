@@ -58,6 +58,31 @@ export const REPLY2 = '*两人沿着溪流走了半日，午后到了灰石镇�
 export const USER3 = '再买把伞吧，看着要变天了。';
 export const REPLY4 = '*艾琳挑了一把油纸伞，又付出二十五枚金币。*\n“看这云，明天怕是要下雨。”';
 
+/** 面板世界书页里的条目：先是两个分类，再是未分类。off 为片中打开整组之前的状态。 */
+export const BOOK_GROUPS = [
+  {
+    name: '沿途见闻',
+    entries: [
+      { title: '溪谷村', keys: '溪谷村、村子' },
+      { title: '灰石镇', keys: '灰石镇、杂货铺' },
+      { title: '王都', keys: '王都、北门' },
+    ],
+  },
+  {
+    name: '突发事件',
+    off: true,
+    entries: [
+      { title: '山路塌方', keys: '山口、山路' },
+      { title: '夜里的狼群', keys: '露营、过夜' },
+    ],
+  },
+  { name: '未分类', entries: [{ title: '旅途基调', constant: true }] },
+];
+export const OTHER_BOOK = '四季天气';
+
+/** 模型解析页填写的接口。 */
+export const PARSE_API = { url: 'https://api.example.com/v1', key: 'demo-key-0000', model: 'demo-model-mini' };
+
 /** 补丁写成更新块的各行，格式与作者协议一致。 */
 export function updateBlock(id, ops) {
   const lines = ops.map((op, index) => {

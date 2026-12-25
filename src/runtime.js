@@ -1,5 +1,5 @@
 // GVU 运行时：在酒馆助手脚本中扫描世界书、初始化数据、结算更新块并显示数据。不向提示词附加任何内容，发给模型的内容都由世界书决定。
-import { logError, logWarn } from './debug-log.js';
+import { logError, logWarn, readableReason } from './debug-log.js';
 import { errorText, readExtraModel, requestUpdate } from './extra-model.js';
 import { hostWindow, isTauriTavern, markWorldbookChanged, tavern as tavernContext, usesManagedChat, worldbookRevision } from './host.js';
 import { notifier } from './toast.js';
@@ -1512,7 +1512,7 @@ export function guarded(name, handler) {
       await handler(...args);
     } catch (error) {
       logError(`${name}失败`, error);
-      notifier.error(`${name}失败：${error.message}`, 'GVU');
+      notifier.error(`${name}失败：${readableReason(error)}`, 'GVU');
     }
   };
 }

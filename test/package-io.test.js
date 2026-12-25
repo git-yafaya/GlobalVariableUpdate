@@ -1079,3 +1079,22 @@ test('保存读入草稿：写后结构的 UID、标题种类、ID 或正文被�
     assert.equal(env.books.书.entries[1].content, '{"a":2}');
   }
 });
+
+test('服务器返回的设置缺少内容时停止导入：说明原因，附上返回的字段名，不写入', async t => {
+  const pkg = demoPackage();
+  const location = { 类型: '全局' };
+  const preview = await io.buildPreview(pkg, location);
+  const plan = io.toPlan(preview.books, preview.regexes, preview.baseline);
+  const original = globalThis.fetch;
+  let response;
+  t.mock.method(globalThis, 'fetch', (url, init) => (url === '/api/settings/get' ? reply(response) : original(url, init)));
+  // 缺少名单时也要停下：当成没有世界书会直接覆盖同名的书
+  for (response of [{ world_names: [] }, { settings: '{}' }, { result: 'ok' }]) {
+    await assert.rejects(io.recheckTargets(preview, plan), error => /设置不完整/.test(error.message) && error.cause === `返回的字段：${Object.keys(response)[0]}`);
+    await assert.rejects(io.checkSettings(), /设置不完整/);
+  }
+  assert.deepEqual(env.books, {});
+  assert.deepEqual(env.extensionSettings.regex, []);
+  response = { settings: '{}', world_names: [] };
+  await io.checkSettings();
+});

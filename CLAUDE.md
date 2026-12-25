@@ -28,10 +28,11 @@ GlobalVarUpdate（简称 GVU，全局世界书变量更新）是一个酒馆助�
 - `src/host.js`：酒馆主页面的窗口和文档。
 - `src/tidy.js`：整理 AI 回复的排版（字面 `\n` 转为换行、HTML 注释单独成行、标签各占一行），收到回复后、结算前由 `runtime.js` 按设置页的开关调用。
 - `src/toast.js`：GVU 自己的提示框（页面底部正中，带“GVU”标记，配色跟随面板主题），各处提示都用它的 `notifier`，不用酒馆的 toastr。
-- `src/debug-log.js`：本次载入以来的警告和错误，供调试页查看；各处的警告和错误都经它输出到控制台。
+- `src/debug-log.js`：警告和错误的记录，供调试页查看；各处的警告和错误都经它输出到控制台。已知的原始错误在这里换成中文说明（`HINTS`）；最近 50 条另存于主页面的 `sessionStorage`，刷新后显示为上次的记录。
+- `src/health-check.js`：调试页的“检查”：读取运行环境（版本、第三方扩展、浏览器），逐项核对版本、酒馆设置、全局世界书和 GVU 结构，只读取不写入。
 - `src/index.js`：打包入口。
 - `src/ui/`：面板（Preact + Shadow DOM）。`entry.js` 是魔法棒入口和脚本按钮，`mount.jsx` 挂载面板并管键盘与焦点，`panel.jsx` 是外壳和 `Page` 框架，`kit.jsx` 是公共组件，`style.js`、`themes.js` 是样式和六套主题，`noel-style.js` 是圣诞主题的外框配色和装饰，`clipboard.js` 是调试页和结构页共用的复制；`pages/` 下是变量、GVU 包、世界书、模型解析、结构、调试、设置七页（结构页和调试页在设置中打开），结构页的可视编辑在 `pages/schema/`，各页样式在 `pages/*-style.js`；手机端的公共样式集中在 `style.js` 的“手机端”一段。
-- `test/`：`node --test`，覆盖 core、package、package-io、categories、worldbook-io、runtime、tidy、数据页草稿和主题对比度。
+- `test/`：`node --test`，覆盖 core、package、package-io、categories、worldbook-io、runtime、debug-log、tidy、数据页草稿和主题对比度。
 - `video/`：宣传片（放在 README 开头）、新手教程和全功能讲解三支视频的 Remotion 工程，有自己的 `package.json` 和测试。宣传片的界面按 `src/ui/` 的真实样式重画；后两支的界面是真实截屏：`capture/` 用临时数据目录启动一个酒馆，装上酒馆助手和本仓库已提交的 `dist/gvu.js`，按流程（`tutorial.js`、`features.js`）操作一遍并截屏，位置记在 `src/capture/`，面板界面改动并提交后重跑 `npm run capture` 再渲染（可只截一支，如 `npm run capture -- <SillyTavern 目录> features`）。镜头和动作的拍号集中在 `src/timeline.js` 和 `src/timeline-features.js`，配乐由 `scripts/music.js` 合成；截图、渲染结果和配乐不提交。
 - `build.mjs`：用 esbuild 从 `src/index.js` 按 import 打包（含 Preact 和 `fast-json-patch`），生成 `dist/gvu.js`，同时生成供玩家导入的两份酒馆助手脚本 `dist/GlobalVarUpdate-latest.json`（默认安装，地址为 `@latest`）和 `dist/GlobalVarUpdate-v<次版本>.json`（地址为次版本范围，如 `@0.1`），均不提交，由用户自行发布。`dist/` 下只提交 `gvu.js`：安装地址经 jsDelivr 读取最新标签中的它，改了 `src/` 须重新构建并一并提交。
 
@@ -71,6 +72,7 @@ node dev-server.mjs   # 在 127.0.0.1:8765 提供 dist/，供酒馆开发脚本�
 - 圣诞主题“圣诞冬青”（0.8.1）：奶油白内容区、松绿外框、莓红强调，有积雪、彩灯、圣诞树和飘雪（用户否决过装饰不明显的暗绿初版；两色交界要有渐变，但不能把边缘糊掉，现为清晰圆角加两侧大面积渐变）。已在临时数据目录的本地酒馆截图检查电脑端和手机端（模拟尺寸）；真机和 Safari 未实测。
 - 宏读不到数据（2026-12-24 玩家反馈，0.8.1 修复）：角色卡用较新的 MVU、又没装提示词模板时，MVU 只往玩家楼层写自己的键，`{{format_message_variable::ID}}` 停在那一楼读成 `null`；现于玩家消息显示时和每次生成前补写，没有变量的楼层不写（设计草稿第六节“宏读到的楼层”）。同时修复：新建候选时 GVU 使角色卡的 `stat_data` 读成 `null`；没有开场白的聊天第一轮没有初始变量。已用真实的 MVU（`008f155`）在临时酒馆实测，装与不装提示词模板各一遍；群聊、TauriTavern 未实测。本机酒馆装有提示词模板，会掩盖这类问题，测提示词须另起只装酒馆助手的酒馆。
 - 0.8.2（2026-12-24 发布）：全项目审查后的修复，共 35 条。面板内的按键不再传给酒馆；角色卡的 MVU 也开额外模型解析时，独立模型解析照常发起；同层卡（用酒馆助手 `generate` 取正文、`createChatMessages` 写入）的回复照常结算和解析，带媒体的插入消息除外；世界书分类依次按 uid 加标题、标题、uid 对条目。331 个测试通过；已在临时酒馆实测电脑端和手机端（模拟尺寸），并用真实的 MVU（`008f155`）与 0.8.1 对照；真机、Safari、TauriTavern、群聊、真实模型未实测。
+- 未发布（2026-12-26）：调试页新增“检查”、错误说明、上次的记录，报告补充第三方扩展和浏览器；`/api/settings/get` 的响应缺少 `settings` 或 `world_names` 时停止导入并提示（玩家报错 `"undefined" is not valid JSON`，玩家反馈与一个管理预设的扩展有关，扩展名称和机制待核实）。337 个测试通过；已在装有柏宝箱的临时酒馆用伪造的不完整响应实测电脑端和手机端（模拟尺寸）；真机、Safari、TauriTavern 未实测。
 - 设计草稿第十三节已在本地酒馆逐项实测（2026-12-03）。未能实测：一次生成多个候选（所用接口只支持 n=1）、文本补全的提示词（所用接口为对话补全）。仍有一次未复现的异常（编辑楼层后没有重新结算）：2026-12-04 审查认为最可能的原因是脚本载入时不核对最后一楼，已改为载入时与打开聊天相同处理，待在酒馆中实测。
 - 远程仓库为 GitHub 上的 `git-yafaya/GlobalVariableUpdate`（公开；仓库名与项目名不同，属有意为之）。2026-12-03 首次推送 main，推送前已从全部历史中清除 `examples/`。
 

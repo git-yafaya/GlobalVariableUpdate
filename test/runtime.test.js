@@ -1789,3 +1789,31 @@ test('重新解析最新一楼：丢弃本楼原有的更新，按上一楼的�
   env.books.书 = entriesOf('aaa');
   await assert.rejects(env.runtime.parseLatest(), /\[gvu_update\]/);
 });
+
+test('调试页的检查：逐项给出结果，版本过旧、设置不完整、结构有误各自报出，一项出错不影响其他项', async t => {
+  await setup();
+  const { runChecks } = await import('../src/health-check.js');
+  const environment = { tavern: '1.18.0', helper: '4.13.1', extensions: [], browser: '' };
+  const hostFetch = globalThis.fetch;
+  const respondSettings = settings =>
+    t.mock.method(globalThis, 'fetch', (url, init) => (url === '/api/settings/get' ? { ok: true, json: async () => settings } : hostFetch(url, init)));
+  const statesOf = async env => Object.fromEntries((await runChecks(env)).map(check => [check.name, check.state]));
+
+  respondSettings({ settings: '{}', world_names: ['书'] });
+  assert.deepEqual(await statesOf(environment), { SillyTavern: 'ok', 酒馆助手: 'ok', 酒馆设置: 'ok', 全局世界书: 'ok', 'GVU 结构': 'ok' });
+  assert.deepEqual(await statesOf({ ...environment, tavern: '1.17.9', helper: null }), { SillyTavern: 'err', 酒馆助手: 'warn', 酒馆设置: 'ok', 全局世界书: 'ok', 'GVU 结构': 'ok' });
+
+  const env = await setup();
+  const freshFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, init) => (url === '/api/settings/get' ? { ok: true, json: async () => ({ world_names: ['书'] }) } : freshFetch(url, init)));
+  env.books.坏书 = [{ name: '[GSchema_bbb] 结构', content: '{' }];
+  env.failingBooks.add('书');
+  const checks = await runChecks({ ...environment, tavern: null });
+  assert.deepEqual(checks.map(check => check.state), ['warn', 'ok', 'err', 'err', 'err']);
+  assert.deepEqual(checks[2].lines, ['酒馆返回的设置不完整，请停用其他扩展后重试', '返回的字段：world_names']);
+  assert.match(checks[3].lines[0], /“书”读取失败/);
+  assert.ok(checks[4].lines.some(line => line.startsWith('bbb（坏书）')));
+
+  env.books = {};
+  assert.deepEqual((await runChecks(environment)).slice(3).map(check => check.state), ['warn', 'warn']);
+});

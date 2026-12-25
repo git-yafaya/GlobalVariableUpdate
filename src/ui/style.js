@@ -275,6 +275,7 @@ ${THEME_RULES}
 .toolbar.has-back { padding-left: 8px; }
 .toolbar-start { flex: 1 1 80px; display: flex; align-items: center; gap: 4px; min-width: 0; }
 .toolbar-end { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 2px; margin-left: auto; }
+.toolbar-end > .btn + .btn { margin-left: 6px; }
 .toolbar .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.12em; font-weight: 650; }
 .toolbar .data-id { flex: 0 1 auto; max-width: 100%; }
 .toolbar .data-id .dd-btn { width: 100%; gap: 4px; padding-right: 6px; }

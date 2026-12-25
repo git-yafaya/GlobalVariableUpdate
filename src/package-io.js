@@ -113,13 +113,36 @@ function settingsForRound() {
   return () => (response ??= readSettings());
 }
 
+/** 设置缺少需要的字段：原版 SillyTavern 不会这样，多为其他扩展或改版酒馆改动了响应。只附字段名，不带设置内容。 */
+const incompleteSettings = saved =>
+  new Error('酒馆返回的设置不完整，请停用其他扩展后重试', { cause: `返回的字段：${Object.keys(Object(saved)).join('、') || '无'}` });
+
+function globalRegexesIn(saved) {
+  if (typeof saved?.settings !== 'string') throw incompleteSettings(saved);
+  return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
+}
+
+/** 缺少名单时不能当成没有世界书：同名的书会被直接覆盖。 */
+function worldNamesIn(saved) {
+  if (!Array.isArray(saved?.world_names)) throw incompleteSettings(saved);
+  return saved.world_names;
+}
+
+/** 读取服务器上的设置，核对 GVU 用到的内容是否齐全；不齐全时抛出原因。 */
+export async function checkSettings() {
+  const saved = await readSettings();
+  globalRegexesIn(saved);
+  worldNamesIn(saved);
+}
+
 /** 用于核对和写入的正则列表，一律以服务器上的为准。 */
 async function loadRegexes(location, getSettings = readSettings) {
   if (location.类型 === '角色') return fetchCharacterRegexes(location.avatar);
   const saved = await getSettings();
-  if (location.类型 === '全局') return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
+  if (location.类型 === '全局') return globalRegexesIn(saved);
   const keys = PRESET_SETTING_KEYS[location.api];
-  const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
+  if (!Array.isArray(saved?.[keys[1]])) throw incompleteSettings(saved);
+  const index = saved[keys[1]].indexOf(location.目标);
   if (index < 0) throw new Error(`服务器上没有预设“${location.目标}”`);
   const preset = saved[keys[0]][index];
   const scripts = (typeof preset === 'string' ? JSON.parse(preset) : preset)?.extensions?.regex_scripts;
@@ -185,8 +208,7 @@ export function removeRecord(packageName) {
 
 /** 服务器上的世界书名单；SillyTavern 刷新名单失败时不会报错，因此自己读取。 */
 export async function serverWorldNames(getSettings = readSettings) {
-  const saved = await getSettings();
-  return Array.isArray(saved.world_names) ? saved.world_names : [];
+  return worldNamesIn(await getSettings());
 }
 
 export const readBook = name => postJson('/api/worldinfo/get', { name });

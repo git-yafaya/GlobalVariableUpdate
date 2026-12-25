@@ -5,43 +5,6 @@ var __export = (target2, all) => {
     __defProp(target2, name, { get: all[name], enumerable: true });
 };
 
-// src/debug-log.js
-var MAX_ENTRIES = 200;
-var entries = [];
-var listeners = /* @__PURE__ */ new Set();
-var describe = (detail) => {
-  if (detail === void 0 || detail === null) return null;
-  if (detail instanceof Error) return detail.stack ?? detail.message;
-  if (typeof detail === "string") return detail;
-  try {
-    return JSON.stringify(detail);
-  } catch {
-    return String(detail);
-  }
-};
-function record(level, message, detail) {
-  entries.push({ time: Date.now(), level, message, detail: describe(detail) });
-  if (entries.length > MAX_ENTRIES) entries.shift();
-  for (const listener of listeners) listener();
-}
-function logWarn(message, detail) {
-  console.warn(`[GVU] ${message}`, ...detail === void 0 ? [] : [detail]);
-  record("warn", message, detail);
-}
-function logError(message, detail) {
-  console.error(`[GVU] ${message}`, ...detail === void 0 ? [] : [detail]);
-  record("error", message, detail);
-}
-var debugEntries = () => [...entries];
-function clearDebugLog() {
-  entries.length = 0;
-  for (const listener of listeners) listener();
-}
-function onDebugLog(listener) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
 // src/host.js
 var hostWindow = window.parent ?? window;
 var hostDocument = hostWindow.document;
@@ -55,6 +18,100 @@ function importHostModule(path2) {
 var worldbookRevision = 0;
 function markWorldbookChanged() {
   worldbookRevision += 1;
+}
+
+// src/debug-log.js
+var MAX_ENTRIES = 200;
+var STORAGE_KEY = "gvu_debug_log";
+var MAX_STORED_ENTRIES = 50;
+var MAX_STORED_DETAIL = 4e3;
+var HINTS = [
+  [/^(ctx|context)\.\w+ is not a function/, "SillyTavern 版本过旧，请更新到 1.18.0 或以上版本"],
+  [/dynamically imported module|^Importing a module script failed/i, "酒馆的模块未能载入，请刷新页面后重试"],
+  [/^(TypeError: )?(Failed to fetch|NetworkError|Load failed)/i, "网络请求失败，请确认酒馆仍在运行、网络正常后重试"],
+  [/^(\/api\/\S+|服务器) ?返回 40[13]$/, "酒馆拒绝了请求，请刷新页面，必要时重新登录"],
+  [/^(\/api\/\S+|服务器) ?返回 413$/, "内容超过酒馆服务器允许的大小"],
+  [/^(\/api\/\S+|服务器) ?返回 5\d\d$/, "酒馆服务器出错，请查看酒馆后台窗口中的报错"],
+  [/^Unexpected token|^Unexpected end of JSON|^"[^]*" is not valid JSON|^JSON Parse error|^JSON\.parse:/, "收到的内容不是有效的 JSON，可能被其他扩展或网络代理改动，请停用其他扩展后重试"]
+];
+var hintFor = (reason) => HINTS.find(([pattern]) => pattern.test(reason ?? ""))?.[1] ?? null;
+var readableReason = (error) => hintFor(error.message) ?? error.message;
+var entries = [];
+var previous = loadStored();
+var storing = false;
+var listeners = /* @__PURE__ */ new Set();
+var notify = () => {
+  for (const listener of listeners) listener();
+};
+function loadStored() {
+  try {
+    const stored = JSON.parse(hostWindow.sessionStorage?.getItem(STORAGE_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored : [];
+  } catch (error) {
+    console.warn("[GVU] 读取上次的调试记录失败", error);
+    return [];
+  }
+}
+function storeSoon() {
+  if (storing) return;
+  storing = true;
+  queueMicrotask(() => {
+    storing = false;
+    const recent = entries.slice(-MAX_STORED_ENTRIES).map((entry) => ({ ...entry, detail: entry.detail?.slice(0, MAX_STORED_DETAIL) ?? null }));
+    try {
+      if (recent.length > 0) hostWindow.sessionStorage?.setItem(STORAGE_KEY, JSON.stringify(recent));
+    } catch (error) {
+      console.warn("[GVU] 保存调试记录失败", error);
+    }
+  });
+}
+var isError = (detail) => typeof detail?.message === "string";
+function describe(detail) {
+  if (detail === void 0 || detail === null) return null;
+  if (typeof detail === "string") return detail;
+  if (isError(detail)) {
+    const stack2 = detail.stack ?? "";
+    const text = stack2.includes(detail.message) ? stack2 : `${detail.name ?? "Error"}: ${detail.message}
+${stack2}`.trim();
+    return typeof detail.cause === "string" ? `${detail.cause}
+${text}` : text;
+  }
+  try {
+    return JSON.stringify(detail);
+  } catch {
+    return String(detail);
+  }
+}
+function record(level, message, detail) {
+  const reason = typeof detail === "string" ? detail : isError(detail) ? detail.message : null;
+  entries.push({ time: Date.now(), level, message, reason, detail: describe(detail) });
+  if (entries.length > MAX_ENTRIES) entries.shift();
+  storeSoon();
+  notify();
+}
+function logWarn(message, detail) {
+  console.warn(`[GVU] ${message}`, ...detail === void 0 ? [] : [detail]);
+  record("warn", message, detail);
+}
+function logError(message, detail) {
+  console.error(`[GVU] ${message}`, ...detail === void 0 ? [] : [detail]);
+  record("error", message, detail);
+}
+var debugEntries = () => [...entries];
+var previousDebugEntries = () => [...previous];
+function clearDebugLog() {
+  entries.length = 0;
+  previous = [];
+  try {
+    hostWindow.sessionStorage?.removeItem(STORAGE_KEY);
+  } catch (error) {
+    console.warn("[GVU] 清除调试记录失败", error);
+  }
+  notify();
+}
+function onDebugLog(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }
 
 // src/extra-model.js
@@ -691,7 +748,16 @@ var DEBUG_PAGE_CSS = `
 .dbg-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dbg-time { font-size: var(--fs-sub); }
 .dbg-detail { flex-basis: 100%; max-height: 140px; overflow: auto; margin: 0; padding: 8px 10px; border-radius: var(--r); background: var(--sunken); color: var(--muted); font-size: var(--fs-sub); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbg-more { flex-basis: 100%; }
+.dbg-more summary { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--fs-sub); cursor: pointer; list-style: none; }
+.dbg-more summary::-webkit-details-marker { display: none; }
+.dbg-more summary:hover { color: var(--fg); }
+.dbg-more summary .gvu-ico { transform: rotate(-90deg); }
+.dbg-more[open] summary .gvu-ico { transform: none; }
+.dbg-more[open] .dbg-detail { margin-top: 6px; }
+.is-phone .dbg-more summary { min-height: var(--tap); }
 .dbg-acts { display: flex; justify-content: flex-end; margin-top: 8px; }
+.dbg-acts + .section { margin-top: var(--gap-section); }
 .section > .banner { margin-top: 8px; }
 `;
 
@@ -1188,6 +1254,7 @@ ${THEME_RULES}
 .toolbar.has-back { padding-left: 8px; }
 .toolbar-start { flex: 1 1 80px; display: flex; align-items: center; gap: 4px; min-width: 0; }
 .toolbar-end { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 2px; margin-left: auto; }
+.toolbar-end > .btn + .btn { margin-left: 6px; }
 .toolbar .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.12em; font-weight: 650; }
 .toolbar .data-id { flex: 0 1 auto; max-width: 100%; }
 .toolbar .data-id .dd-btn { width: 100%; gap: 4px; padding-right: 6px; }
@@ -3492,7 +3559,7 @@ async function runParse(parse) {
   let failure = null;
   const start = parseFloor(parse);
   if (start >= 0) withFloorCache(() => resetToParent(start, parse.decls));
-  for (let attempt = 0; attempt < PARSE_ATTEMPTS && parseFloor(parse) >= 0; attempt += 1) {
+  for (let attempt2 = 0; attempt2 < PARSE_ATTEMPTS && parseFloor(parse) >= 0; attempt2 += 1) {
     parse.id = `gvu-parse-${Date.now()}-${++state.parseSeq}`;
     parse.building = true;
     parse.active = /* @__PURE__ */ new Set();
@@ -3505,7 +3572,7 @@ async function runParse(parse) {
     } catch (error) {
       if (parse.idle || parse.stopped) break;
       failure = errorText(error);
-      logWarn(`变量解析请求失败（第 ${attempt + 1} 次）：${failure}`);
+      logWarn(`变量解析请求失败（第 ${attempt2 + 1} 次）：${failure}`);
     } finally {
       parse.building = false;
     }
@@ -3620,7 +3687,7 @@ async function readSavedChat([url, body]) {
 async function saveClearedChat(chatKey, locator, ids) {
   const context = tavern();
   let lastError = null;
-  for (let attempt = 0; attempt < CLEAR_SAVE_ATTEMPTS; attempt += 1) {
+  for (let attempt2 = 0; attempt2 < CLEAR_SAVE_ATTEMPTS; attempt2 += 1) {
     if (currentChatKey() !== chatKey) break;
     try {
       await context.saveChat();
@@ -3994,7 +4061,7 @@ function guarded(name, handler) {
       await handler(...args);
     } catch (error) {
       logError(`${name}失败`, error);
-      notifier.error(`${name}失败：${error.message}`, "GVU");
+      notifier.error(`${name}失败：${readableReason(error)}`, "GVU");
     }
   };
 }
@@ -4057,12 +4124,12 @@ async function replayFrom(start, confirm) {
   notifyReplay(await replayFloors(start));
 }
 async function parseAgain(confirm) {
-  const ok = await confirm({
+  const ok2 = await confirm({
     title: "重新解析变量？",
     body: `将丢弃第 ${lastMessageId()} 楼现有的 GVU 更新，并重新请求模型解析。`,
     confirmLabel: "解析"
   });
-  if (ok) await parseLatest();
+  if (ok2) await parseLatest();
 }
 async function reloadInit() {
   const { loaded, initialized, problems } = await reloadInitialData();
@@ -4071,13 +4138,13 @@ async function reloadInit() {
   else if (problems.length === 0) notifier.info(`${loaded.join("、")} 均已有数据`, "GVU");
 }
 async function clearOld(confirm) {
-  const ok = await confirm({
+  const ok2 = await confirm({
     title: "清理旧楼层？",
     body: "删除较早楼层的 GVU 数据，仅保留最近两层。需要时可按正文重建。",
     confirmLabel: "清理",
     danger: true
   });
-  if (!ok) return;
+  if (!ok2) return;
   const { changed, keptFrom } = await clearOldFloors();
   if (keptFrom === null) notifier.info("有数据的楼层不足两个，无需清理", "GVU");
   else notifier.success(`已清理第 ${keptFrom} 楼之前 ${changed} 条候选回复的 GVU 数据`, "GVU");
@@ -5683,8 +5750,8 @@ function DataPage() {
   };
   const clearId = async () => {
     const id = item.id;
-    const ok = await confirm({ title: `清除 ${id} 的数据？`, body: `本聊天所有楼层中的 ${id} 数据将被删除，无法恢复。`, confirmLabel: "清除", danger: true });
-    if (!ok) return;
+    const ok2 = await confirm({ title: `清除 ${id} 的数据？`, body: `本聊天所有楼层中的 ${id} 数据将被删除，无法恢复。`, confirmLabel: "清除", danger: true });
+    if (!ok2) return;
     const { changed, saved } = await clearStoredIds([id], page.snapshot.chatKey);
     if (saved) notifier.success(`已清除 ${id}，共 ${changed} 条候选回复的数据`, "GVU");
     else notifier.warning(`已清除 ${id}，但聊天未能保存`, "GVU");
@@ -5800,140 +5867,6 @@ function DataPage() {
       ]
     }
   );
-}
-
-// src/ui/clipboard.js
-async function copyText(text, root) {
-  try {
-    await hostWindow.navigator.clipboard.writeText(text);
-  } catch (cause) {
-    const previous = root.activeElement;
-    const area = hostDocument.createElement("textarea");
-    area.className = "sr";
-    area.value = text;
-    area.readOnly = true;
-    root.querySelector(".gvu").append(area);
-    try {
-      area.focus();
-      area.select();
-      if (!hostDocument.execCommand("copy")) throw new Error("浏览器不允许复制", { cause });
-    } finally {
-      area.remove();
-      previous?.focus();
-    }
-  }
-}
-
-// src/ui/pages/debug.jsx
-var UNKNOWN = "未知";
-var tauriHost = () => usesManagedChat() ? "TauriTavern（托管聊天）" : "TauriTavern";
-async function hostVersions() {
-  const read = async (getter) => {
-    try {
-      return await getter?.() || UNKNOWN;
-    } catch (error) {
-      logWarn("读取版本失败", error);
-      return UNKNOWN;
-    }
-  };
-  const [tavern2, helper] = await Promise.all([read(globalThis.getTavernVersion), read(globalThis.getTavernHelperVersion)]);
-  return { tavern: tavern2, helper };
-}
-function readInfo() {
-  try {
-    return readDebugInfo();
-  } catch (error) {
-    logWarn("读取调试信息失败", error);
-    return { chat: false, error: error.message };
-  }
-}
-var timeOf = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
-var levelLabel = (level) => level === "error" ? "错误" : "警告";
-var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
-var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
-var rejectionLine = ({ path: path2, reason }) => path2 && !reason.startsWith(path2) ? `${path2}：${reason}` : reason;
-function reportText(versions, info, entries2) {
-  const lines = [`GVU ${"0.8.2"} · SillyTavern ${versions?.tavern ?? UNKNOWN} · 酒馆助手 ${versions?.helper ?? UNKNOWN}`, ""];
-  if (isTauriTavern()) lines.splice(1, 0, `运行环境：${tauriHost()}`);
-  if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
-  else {
-    lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
-    if (info.problems.length > 0) lines.push("", "结构问题：", ...info.problems.map((problem) => `- ${problem}`));
-    lines.push("", info.floor >= 0 ? `第 ${info.floor} 楼的更新块：` : "还没有 AI 回复");
-    if (info.floor >= 0 && info.blocks.length === 0) lines.push("- 无");
-    for (const block of info.blocks) {
-      lines.push(`- ${block.id}：${blockState(block)}`);
-      if (block.error) lines.push(`  ${block.error}`);
-      lines.push(...problemLines(block).map((line) => `  ${line}`));
-    }
-  }
-  lines.push("", "警告与错误：");
-  if (entries2.length === 0) lines.push("- 无");
-  for (const entry of entries2) {
-    lines.push(`- [${timeOf(entry.time)}] ${levelLabel(entry.level)}：${entry.message}`);
-    if (entry.detail) lines.push(...entry.detail.split("\n").map((line) => `    ${line}`));
-  }
-  return lines.join("\n");
-}
-function BlockRows({ info }) {
-  if (info.floor < 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "还没有 AI 回复" });
-  if (info.blocks.length === 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "这一楼没有 GVU 更新块" });
-  return /* @__PURE__ */ a3(Group, { children: info.blocks.map((block, index) => /* @__PURE__ */ a3("div", { class: "row", children: [
-    /* @__PURE__ */ a3("span", { class: "row-label", children: /* @__PURE__ */ a3("span", { class: "mono", children: block.id }) }),
-    /* @__PURE__ */ a3(Badge, { kind: block.error ? "err" : problemLines(block).length > 0 ? "warn" : "ok", children: blockState(block) }),
-    (block.error || problemLines(block).length > 0) && /* @__PURE__ */ a3("ul", { class: "dbg-lines", children: block.error ? /* @__PURE__ */ a3("li", { children: block.error }) : problemLines(block).map((line, index2) => /* @__PURE__ */ a3("li", { children: line }, index2)) })
-  ] }, index)) });
-}
-function LogRows({ entries: entries2 }) {
-  if (entries2.length === 0) return /* @__PURE__ */ a3(Empty, { icon: "ok", title: "没有警告或错误" });
-  return /* @__PURE__ */ a3($2, { children: [
-    /* @__PURE__ */ a3(Group, { children: entries2.map((entry, index) => ({ entry, index })).reverse().map(({ entry, index }) => /* @__PURE__ */ a3("div", { class: "row", children: [
-      /* @__PURE__ */ a3(Badge, { kind: entry.level === "error" ? "err" : "warn", children: levelLabel(entry.level) }),
-      /* @__PURE__ */ a3("span", { class: "dbg-msg", children: entry.message }),
-      /* @__PURE__ */ a3("span", { class: "muted num dbg-time", children: timeOf(entry.time) }),
-      entry.detail && /* @__PURE__ */ a3("pre", { class: "dbg-detail mono", children: entry.detail })
-    ] }, index)) }),
-    /* @__PURE__ */ a3("div", { class: "dbg-acts", children: /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", onClick: clearDebugLog, children: "清空" }) })
-  ] });
-}
-function DebugPage() {
-  const { root } = usePanel();
-  const [versions, setVersions] = d2(null);
-  const [info, setInfo] = d2(readInfo);
-  const [entries2, setEntries] = d2(debugEntries);
-  A2(() => {
-    hostVersions().then(setVersions);
-    return onDebugLog(() => setEntries(debugEntries()));
-  }, []);
-  const copy = async () => {
-    try {
-      await copyText(reportText(versions, info, entries2), root);
-      notifier.success("已复制调试报告", "GVU");
-    } catch (error) {
-      logWarn("复制调试报告失败", error);
-      notifier.error(`复制失败：${error.message}`, "GVU");
-    }
-  };
-  const actions = /* @__PURE__ */ a3($2, { children: [
-    /* @__PURE__ */ a3(Button, { kind: "ghost", icon: "refresh", onClick: () => setInfo(readInfo()), children: "刷新" }),
-    /* @__PURE__ */ a3(Button, { icon: "copy", onClick: copy, children: "复制报告" })
-  ] });
-  return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
-    /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
-      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.8.2" }) }),
-      isTauriTavern() && /* @__PURE__ */ a3(Row, { label: "运行环境", children: /* @__PURE__ */ a3("span", { children: tauriHost() }) }),
-      /* @__PURE__ */ a3(Row, { label: isTauriTavern() ? "SillyTavern 前端" : "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.tavern ?? "…" }) }),
-      /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: versions?.helper ?? "…" }) })
-    ] }) }),
-    info.chat ? /* @__PURE__ */ a3($2, { children: [
-      /* @__PURE__ */ a3(Section, { title: "已挂载的 ID", children: [
-        info.ids.length > 0 ? /* @__PURE__ */ a3(Group, { children: info.ids.map(({ id, worldbook }) => /* @__PURE__ */ a3(Row, { label: /* @__PURE__ */ a3("span", { class: "mono", children: id }), children: /* @__PURE__ */ a3("span", { class: "muted", children: worldbook }) }, id)) }) : /* @__PURE__ */ a3(Empty, { icon: "book", title: info.ready ? "当前聊天没有挂载 GVU 世界书" : "世界书尚未读取完成" }),
-        info.problems.map((problem) => /* @__PURE__ */ a3(Banner, { kind: "warn", children: problem }, problem))
-      ] }),
-      /* @__PURE__ */ a3(Section, { title: info.floor >= 0 ? `第 ${info.floor} 楼的更新块` : "最新一楼的更新块", children: /* @__PURE__ */ a3(BlockRows, { info }) })
-    ] }) : /* @__PURE__ */ a3(Section, { title: "聊天", children: /* @__PURE__ */ a3(Empty, { icon: info.error ? "warn" : "db", title: info.error ? `读取失败：${info.error}` : "当前没有打开的聊天" }) }),
-    /* @__PURE__ */ a3(Section, { title: "警告与错误", children: /* @__PURE__ */ a3(LogRows, { entries: entries2 }) })
-  ] });
 }
 
 // src/package.js
@@ -6191,12 +6124,27 @@ function settingsForRound() {
   let response;
   return () => response ??= readSettings();
 }
+var incompleteSettings = (saved) => new Error("酒馆返回的设置不完整，请停用其他扩展后重试", { cause: `返回的字段：${Object.keys(Object(saved)).join("、") || "无"}` });
+function globalRegexesIn(saved) {
+  if (typeof saved?.settings !== "string") throw incompleteSettings(saved);
+  return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
+}
+function worldNamesIn(saved) {
+  if (!Array.isArray(saved?.world_names)) throw incompleteSettings(saved);
+  return saved.world_names;
+}
+async function checkSettings() {
+  const saved = await readSettings();
+  globalRegexesIn(saved);
+  worldNamesIn(saved);
+}
 async function loadRegexes(location, getSettings = readSettings) {
   if (location.类型 === "角色") return fetchCharacterRegexes(location.avatar);
   const saved = await getSettings();
-  if (location.类型 === "全局") return persistentRegexes(JSON.parse(saved.settings)?.extension_settings?.regex ?? []);
+  if (location.类型 === "全局") return globalRegexesIn(saved);
   const keys = PRESET_SETTING_KEYS[location.api];
-  const index = saved[keys[1]]?.indexOf(location.目标) ?? -1;
+  if (!Array.isArray(saved?.[keys[1]])) throw incompleteSettings(saved);
+  const index = saved[keys[1]].indexOf(location.目标);
   if (index < 0) throw new Error(`服务器上没有预设“${location.目标}”`);
   const preset = saved[keys[0]][index];
   const scripts = (typeof preset === "string" ? JSON.parse(preset) : preset)?.extensions?.regex_scripts;
@@ -6246,8 +6194,7 @@ function removeRecord(packageName) {
   );
 }
 async function serverWorldNames(getSettings = readSettings) {
-  const saved = await getSettings();
-  return Array.isArray(saved.world_names) ? saved.world_names : [];
+  return worldNamesIn(await getSettings());
 }
 var readBook = (name) => postJson("/api/worldinfo/get", { name });
 var worldInfoModule = () => importHostModule("scripts/world-info.js");
@@ -6546,9 +6493,9 @@ async function writePending(pkg, plan, location, onProgress = () => {
     if (await writeBook(book, getNames)) checkingBooks.push(book);
     else onProgress(++done, total);
   }
-  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
+  for (let attempt2 = 0; attempt2 < SAVE_CHECK_ATTEMPTS; attempt2 += 1) {
     const after = settingsForRound();
-    if (checkingBooks.length || attempt === 0 && books.length) {
+    if (checkingBooks.length || attempt2 === 0 && books.length) {
       try {
         await refreshWorldbookList(await serverWorldNames(after));
       } catch (error) {
@@ -6557,11 +6504,11 @@ async function writePending(pkg, plan, location, onProgress = () => {
     }
     const delayedBooks = [];
     for (const book of checkingBooks) {
-      if (await checkBook(pkg, plan, book, after, attempt === 0)) delayedBooks.push(book);
+      if (await checkBook(pkg, plan, book, after, attempt2 === 0)) delayedBooks.push(book);
       else onProgress(++done, total);
     }
     checkingBooks = delayedBooks;
-    if (group && !await checkRegexGroup(pkg, plan, location, group, after, attempt + 1 === SAVE_CHECK_ATTEMPTS)) group = null;
+    if (group && !await checkRegexGroup(pkg, plan, location, group, after, attempt2 + 1 === SAVE_CHECK_ATTEMPTS)) group = null;
     if (!checkingBooks.length && !group) break;
     await sleep(checkingBooks.length ? PENDING_SAVE_WAIT_MS : SAVE_CHECK_INTERVAL_MS);
   }
@@ -6743,6 +6690,345 @@ function downloadBlob(fileName, blob) {
   hostWindow.setTimeout(() => hostWindow.URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
 }
 
+// src/update-check.js
+var NOTICE_URL = "https://github.com/git-yafaya/GlobalVariableUpdate/blob/main/NOTICE.md";
+var REPO = "git-yafaya/GlobalVariableUpdate";
+var HOSTS = ["cdn.jsdelivr.net", "testingcf.jsdelivr.net"];
+var TIMEOUT_MS = 8e3;
+var DOWNLOAD_TIMEOUT_MS = 6e4;
+var VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+var BANNER = /^\/\/ GlobalVarUpdate（GVU）(\d+\.\d+\.\d+)：/;
+var INSTALL_REF = /(\/gh\/git-yafaya\/GlobalVariableUpdate@)([^/'"`]+)(?=\/dist\/gvu\.js)/g;
+var NUMERIC_REF = /^\d+(\.\d+){0,2}$/;
+var SCRIPT_TYPES = ["global", "preset", "character"];
+var PENDING_KEY = "gvu_pending_update";
+function compareVersions(a4, b) {
+  const pa = String(a4).match(VERSION)?.slice(1).map(Number);
+  const pb = String(b).match(VERSION)?.slice(1).map(Number);
+  if (!pa || !pb) throw new Error(`无法比较版本号 ${a4} 与 ${b}`);
+  for (let i3 = 0; i3 < 3; i3++) if (pa[i3] !== pb[i3]) return pa[i3] - pb[i3];
+  return 0;
+}
+async function request(url, { cache, timeout, read }, fetchImpl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetchImpl(url, { cache, signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await read(response);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function readFrom(host, fetchImpl) {
+  const { version } = await request(
+    `https://${host}/gh/${REPO}@latest/package.json`,
+    { cache: "no-store", timeout: TIMEOUT_MS, read: (response) => response.json() },
+    fetchImpl
+  );
+  if (!VERSION.test(String(version))) throw new Error("版本号格式不对");
+  return version;
+}
+async function checkForUpdate(current2, fetchImpl = globalThis.fetch) {
+  let lastError;
+  for (const host of HOSTS) {
+    try {
+      const latest = await readFrom(host, fetchImpl);
+      return { latest, newer: compareVersions(latest, current2) > 0 };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+function retarget(text, latest) {
+  const refs = [...text.matchAll(INSTALL_REF)].map((match) => match[2]);
+  if (refs.length === 0 || !refs.every((ref) => ref === "latest" || NUMERIC_REF.test(ref))) return null;
+  return text.replace(INSTALL_REF, (_3, head, ref) => head + (ref === "latest" ? ref : latest.split(".").slice(0, ref.split(".").length).join(".")));
+}
+function findOwnScript() {
+  const id = getScriptId();
+  for (const type of SCRIPT_TYPES) {
+    const script = getScriptTrees({ type }).flatMap((tree) => tree.scripts ?? [tree]).find((entry) => entry.id === id);
+    if (script) return { type, script };
+  }
+  return null;
+}
+function canUpdate(latest, loadedUrl = import.meta.url) {
+  const own = retarget(loadedUrl, latest) && findOwnScript();
+  return Boolean(own && retarget(own.script.content, latest));
+}
+async function installUpdate(latest, { loadedUrl = import.meta.url, fetchImpl = globalThis.fetch, session = hostWindow.sessionStorage, reload = () => reloadIframe() } = {}) {
+  const url = retarget(loadedUrl, latest);
+  const code = await request(url, { cache: "reload", timeout: DOWNLOAD_TIMEOUT_MS, read: (response) => response.text() }, fetchImpl);
+  const version = code.match(BANNER)?.[1];
+  if (!version) throw new Error("下载的文件不是 GVU 脚本");
+  if (compareVersions(version, latest) < 0) return false;
+  const { type, script } = findOwnScript();
+  const content = retarget(script.content, latest);
+  session.setItem(PENDING_KEY, latest);
+  if (content === script.content) {
+    reload();
+    return true;
+  }
+  const rewrite = (entry) => entry.id === script.id ? { ...entry, content } : entry;
+  updateScriptTreesWith((trees) => trees.map((tree) => tree.scripts ? { ...tree, scripts: tree.scripts.map(rewrite) } : rewrite(tree)), { type });
+  return true;
+}
+function takeUpdateResult(current2, session = hostWindow.sessionStorage) {
+  const target2 = session.getItem(PENDING_KEY);
+  if (!target2) return null;
+  session.removeItem(PENDING_KEY);
+  return compareVersions(current2, target2) >= 0 ? "updated" : "stale";
+}
+
+// src/health-check.js
+var MIN_TAVERN_VERSION = "1.18.0";
+var THIRD_PARTY = "third-party/";
+async function attempt(name, read) {
+  try {
+    return await read() || null;
+  } catch (error) {
+    logWarn(`读取${name}失败`, error);
+    return null;
+  }
+}
+async function enabledExtensions() {
+  const { extensionNames } = await importHostModule("scripts/extensions.js");
+  const disabled = tavern().extensionSettings.disabledExtensions ?? [];
+  return extensionNames.filter((name) => name.startsWith(THIRD_PARTY) && !disabled.includes(name)).map((name) => name.slice(THIRD_PARTY.length));
+}
+async function readEnvironment() {
+  const [tavernVersion, helper, extensions] = await Promise.all([
+    attempt("酒馆版本", () => globalThis.getTavernVersion?.()),
+    attempt("酒馆助手版本", () => globalThis.getTavernHelperVersion?.()),
+    attempt("扩展名单", enabledExtensions)
+  ]);
+  return { tavern: tavernVersion, helper, extensions, browser: hostWindow.navigator.userAgent };
+}
+var ok = (text) => ({ state: "ok", text, lines: [] });
+var warn = (...lines) => ({ state: "warn", text: "", lines });
+var fail = (...lines) => ({ state: "err", text: "", lines });
+var failWith = (error) => {
+  const original = typeof error.cause === "string" ? error.cause : hintFor(error.message) && error.message;
+  return fail(readableReason(error), ...original ? [original] : []);
+};
+function checkTavern(version) {
+  const number = version?.match(/\d+\.\d+\.\d+/)?.[0];
+  if (!number) return warn(`无法识别版本，请确认 SillyTavern 为 ${MIN_TAVERN_VERSION} 或以上版本`);
+  if (compareVersions(number, MIN_TAVERN_VERSION) < 0) return fail(`${number} 版本过旧，请更新到 ${MIN_TAVERN_VERSION} 或以上版本`);
+  return ok(version);
+}
+async function checkBooks() {
+  const names = mountedWorldbooks().map((book) => book.name);
+  if (names.length === 0) return warn("没有开启全局世界书，请在酒馆的世界书面板中开启");
+  const results = await Promise.all(
+    names.map(async (name) => {
+      try {
+        const book = await readBook(name);
+        return book?.entries && typeof book.entries === "object" ? null : `“${name}”的内容不完整`;
+      } catch (error) {
+        return `“${name}”读取失败：${readableReason(error)}`;
+      }
+    })
+  );
+  const problems = results.filter(Boolean);
+  return problems.length > 0 ? fail(...problems) : ok(`${names.length} 本`);
+}
+async function checkStructures() {
+  const { items, failed } = await readSchemaPage();
+  const problems = [
+    ...failed.map((name) => `世界书“${name}”读取失败`),
+    ...items.filter((item) => item.error).map((item) => `${item.id}（${item.worldbook}）：${item.error}`),
+    ...items.filter((item) => item.shadowedBy).map((item) => `${item.id}（${item.worldbook}）：与“${item.shadowedBy}”中的 ID 重复，未加载`)
+  ];
+  if (problems.length > 0) return fail(...problems);
+  return items.length > 0 ? ok(`${items.length} 个 ID`) : warn("开启的全局世界书中没有 GVU 结构条目");
+}
+async function runChecks(environment) {
+  const checks = [
+    ["SillyTavern", () => checkTavern(environment.tavern)],
+    ["酒馆助手", () => environment.helper ? ok(environment.helper) : warn("无法读取版本，请将酒馆助手更新到最新版本")],
+    ["酒馆设置", async () => {
+      await checkSettings();
+      return ok("");
+    }],
+    ["全局世界书", checkBooks],
+    ["GVU 结构", checkStructures]
+  ];
+  return Promise.all(
+    checks.map(async ([name, check]) => {
+      try {
+        return { name, ...await check() };
+      } catch (error) {
+        return { name, ...failWith(error) };
+      }
+    })
+  );
+}
+
+// src/ui/clipboard.js
+async function copyText(text, root) {
+  try {
+    await hostWindow.navigator.clipboard.writeText(text);
+  } catch (cause) {
+    const previous2 = root.activeElement;
+    const area = hostDocument.createElement("textarea");
+    area.className = "sr";
+    area.value = text;
+    area.readOnly = true;
+    root.querySelector(".gvu").append(area);
+    try {
+      area.focus();
+      area.select();
+      if (!hostDocument.execCommand("copy")) throw new Error("浏览器不允许复制", { cause });
+    } finally {
+      area.remove();
+      previous2?.focus();
+    }
+  }
+}
+
+// src/ui/pages/debug.jsx
+var UNKNOWN = "未知";
+var tauriHost = () => usesManagedChat() ? "TauriTavern（托管聊天）" : "TauriTavern";
+function readInfo() {
+  try {
+    return readDebugInfo();
+  } catch (error) {
+    logWarn("读取调试信息失败", error);
+    return { chat: false, error: error.message };
+  }
+}
+var timeOf = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
+var dateTimeOf = (time) => new Date(time).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+var levelLabel = (level) => level === "error" ? "错误" : "警告";
+var CHECK_LABELS = { ok: "正常", warn: "注意", err: "异常" };
+var explanationOf = (entry) => hintFor(entry.reason) ?? entry.reason;
+var blockState = (block) => block.error ? "未结算" : `执行 ${block.applied} 条${block.rejected.length > 0 ? `，撤销 ${block.rejected.length} 条` : ""}${block.ignored.length > 0 ? `，忽略 ${block.ignored.length} 处` : ""}`;
+var problemLines = (block) => [...block.rejected.map(rejectionLine), ...block.ignored.map((reason) => `忽略 ${reason}`)];
+var rejectionLine = ({ path: path2, reason }) => path2 && !reason.startsWith(path2) ? `${path2}：${reason}` : reason;
+var entryLines = (entries2, time) => entries2.length === 0 ? ["- 无"] : entries2.flatMap((entry) => {
+  const hint = hintFor(entry.reason);
+  return [
+    `- [${time(entry.time)}] ${levelLabel(entry.level)}：${entry.message}`,
+    ...hint ? [`    说明：${hint}`] : [],
+    ...entry.detail ? entry.detail.split("\n").map((line) => `    ${line}`) : []
+  ];
+});
+function reportText({ environment, checks, info, entries: entries2, previous: previous2 }) {
+  const extensions = environment?.extensions;
+  const lines = [
+    `GVU ${"0.8.2"} · SillyTavern ${environment?.tavern ?? UNKNOWN} · 酒馆助手 ${environment?.helper ?? UNKNOWN}`,
+    ...isTauriTavern() ? [`运行环境：${tauriHost()}`] : [],
+    `浏览器：${environment?.browser ?? UNKNOWN}`,
+    `已启用的第三方扩展：${extensions ? extensions.join("、") || "无" : UNKNOWN}`,
+    "",
+    "检查：",
+    ...checks ? checks.flatMap((check) => [`- ${check.name}：${CHECK_LABELS[check.state]}${check.text && `（${check.text}）`}`, ...check.lines.map((line) => `  ${line}`)]) : ["- 未检查"],
+    ""
+  ];
+  if (!info.chat) lines.push(info.error ? `读取失败：${info.error}` : "当前没有打开的聊天");
+  else {
+    lines.push("已挂载的 ID：", ...info.ids.length > 0 ? info.ids.map(({ id, worldbook }) => `- ${id}（${worldbook}）`) : ["- 无"]);
+    if (info.problems.length > 0) lines.push("", "结构问题：", ...info.problems.map((problem) => `- ${problem}`));
+    lines.push("", info.floor >= 0 ? `第 ${info.floor} 楼的更新块：` : "还没有 AI 回复");
+    if (info.floor >= 0 && info.blocks.length === 0) lines.push("- 无");
+    for (const block of info.blocks) {
+      lines.push(`- ${block.id}：${blockState(block)}`);
+      if (block.error) lines.push(`  ${block.error}`);
+      lines.push(...problemLines(block).map((line) => `  ${line}`));
+    }
+  }
+  lines.push("", "警告与错误：", ...entryLines(entries2, timeOf));
+  if (previous2.length > 0) lines.push("", "上次载入时的警告与错误：", ...entryLines(previous2, dateTimeOf));
+  return lines.join("\n");
+}
+var CheckRows = ({ checks }) => /* @__PURE__ */ a3(Group, { children: checks.map((check) => /* @__PURE__ */ a3("div", { class: "row", children: [
+  /* @__PURE__ */ a3("span", { class: "row-label", children: /* @__PURE__ */ a3("span", { children: check.name }) }),
+  check.text && /* @__PURE__ */ a3("span", { class: "muted num", children: check.text }),
+  /* @__PURE__ */ a3(Badge, { kind: check.state, children: CHECK_LABELS[check.state] }),
+  check.lines.length > 0 && /* @__PURE__ */ a3("ul", { class: "dbg-lines", children: check.lines.map((line) => /* @__PURE__ */ a3("li", { children: line }, line)) })
+] }, check.name)) });
+function BlockRows({ info }) {
+  if (info.floor < 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "还没有 AI 回复" });
+  if (info.blocks.length === 0) return /* @__PURE__ */ a3(Empty, { icon: "file", title: "这一楼没有 GVU 更新块" });
+  return /* @__PURE__ */ a3(Group, { children: info.blocks.map((block, index) => /* @__PURE__ */ a3("div", { class: "row", children: [
+    /* @__PURE__ */ a3("span", { class: "row-label", children: /* @__PURE__ */ a3("span", { class: "mono", children: block.id }) }),
+    /* @__PURE__ */ a3(Badge, { kind: block.error ? "err" : problemLines(block).length > 0 ? "warn" : "ok", children: blockState(block) }),
+    (block.error || problemLines(block).length > 0) && /* @__PURE__ */ a3("ul", { class: "dbg-lines", children: block.error ? /* @__PURE__ */ a3("li", { children: block.error }) : problemLines(block).map((line, index2) => /* @__PURE__ */ a3("li", { children: line }, index2)) })
+  ] }, index)) });
+}
+var LogRows = ({ entries: entries2, time }) => /* @__PURE__ */ a3(Group, { children: entries2.map((entry, index) => ({ entry, index, explanation: explanationOf(entry) })).reverse().map(({ entry, index, explanation }) => /* @__PURE__ */ a3("div", { class: "row", children: [
+  /* @__PURE__ */ a3(Badge, { kind: entry.level === "error" ? "err" : "warn", children: levelLabel(entry.level) }),
+  /* @__PURE__ */ a3("span", { class: "dbg-msg", children: entry.message }),
+  /* @__PURE__ */ a3("span", { class: "muted num dbg-time", children: time(entry.time) }),
+  explanation && /* @__PURE__ */ a3("div", { class: "dbg-lines", children: explanation }),
+  entry.detail && entry.detail !== explanation && /* @__PURE__ */ a3("details", { class: "dbg-more", children: [
+    /* @__PURE__ */ a3("summary", { children: [
+      /* @__PURE__ */ a3(Icon, { name: "chev", size: 14 }),
+      "详情"
+    ] }),
+    /* @__PURE__ */ a3("pre", { class: "dbg-detail mono", children: entry.detail })
+  ] })
+] }, index)) });
+function DebugPage() {
+  const { root } = usePanel();
+  const [environment, setEnvironment] = d2(null);
+  const [checks, setChecks] = d2(null);
+  const [checking, setChecking] = d2(false);
+  const [info, setInfo] = d2(readInfo);
+  const [entries2, setEntries] = d2(debugEntries);
+  const [previous2, setPrevious] = d2(previousDebugEntries);
+  A2(() => {
+    readEnvironment().then(setEnvironment);
+    return onDebugLog(() => {
+      setEntries(debugEntries());
+      setPrevious(previousDebugEntries());
+    });
+  }, []);
+  const check = async () => {
+    setChecking(true);
+    const latest = await readEnvironment();
+    setEnvironment(latest);
+    setChecks(await runChecks(latest));
+    setInfo(readInfo());
+    setChecking(false);
+  };
+  const copy = async () => {
+    try {
+      await copyText(reportText({ environment, checks, info, entries: entries2, previous: previous2 }), root);
+      notifier.success("已复制调试报告", "GVU");
+    } catch (error) {
+      logWarn("复制调试报告失败", error);
+      notifier.error(`复制失败：${error.message}`, "GVU");
+    }
+  };
+  const actions = /* @__PURE__ */ a3($2, { children: [
+    /* @__PURE__ */ a3(Button, { icon: "check", disabled: checking, onClick: check, children: checking ? "检查中" : "检查" }),
+    /* @__PURE__ */ a3(Button, { icon: "copy", disabled: checking, onClick: copy, children: "复制报告" })
+  ] });
+  return /* @__PURE__ */ a3(Page, { crumb: ["调试"], actions, children: [
+    checks && /* @__PURE__ */ a3(Section, { title: "检查结果", children: /* @__PURE__ */ a3(CheckRows, { checks }) }),
+    (entries2.length > 0 || previous2.length === 0) && /* @__PURE__ */ a3(Section, { title: "警告与错误", children: entries2.length > 0 ? /* @__PURE__ */ a3(LogRows, { entries: entries2, time: timeOf }) : /* @__PURE__ */ a3(Empty, { icon: "ok", title: "没有警告或错误" }) }),
+    previous2.length > 0 && /* @__PURE__ */ a3(Section, { title: "上次载入时的警告与错误", children: /* @__PURE__ */ a3(LogRows, { entries: previous2, time: dateTimeOf }) }),
+    entries2.length + previous2.length > 0 && /* @__PURE__ */ a3("div", { class: "dbg-acts", children: /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", onClick: clearDebugLog, children: "清空记录" }) }),
+    info.chat ? /* @__PURE__ */ a3($2, { children: [
+      /* @__PURE__ */ a3(Section, { title: info.floor >= 0 ? `第 ${info.floor} 楼的更新块` : "最新一楼的更新块", children: /* @__PURE__ */ a3(BlockRows, { info }) }),
+      /* @__PURE__ */ a3(Section, { title: "已挂载的 ID", children: [
+        info.ids.length > 0 ? /* @__PURE__ */ a3(Group, { children: info.ids.map(({ id, worldbook }) => /* @__PURE__ */ a3(Row, { label: /* @__PURE__ */ a3("span", { class: "mono", children: id }), children: /* @__PURE__ */ a3("span", { class: "muted", children: worldbook }) }, id)) }) : /* @__PURE__ */ a3(Empty, { icon: "book", title: info.ready ? "当前聊天没有挂载 GVU 世界书" : "世界书尚未读取完成" }),
+        info.problems.map((problem) => /* @__PURE__ */ a3(Banner, { kind: "warn", children: problem }, problem))
+      ] })
+    ] }) : /* @__PURE__ */ a3(Section, { title: "聊天", children: /* @__PURE__ */ a3(Empty, { icon: info.error ? "warn" : "db", title: info.error ? `读取失败：${info.error}` : "当前没有打开的聊天" }) }),
+    /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.8.2" }) }),
+      isTauriTavern() && /* @__PURE__ */ a3(Row, { label: "运行环境", children: /* @__PURE__ */ a3("span", { children: tauriHost() }) }),
+      /* @__PURE__ */ a3(Row, { label: isTauriTavern() ? "SillyTavern 前端" : "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: environment ? environment.tavern ?? UNKNOWN : "…" }) }),
+      /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: environment ? environment.helper ?? UNKNOWN : "…" }) })
+    ] }) })
+  ] });
+}
+
 // src/ui/pages/package/parts.jsx
 function Step({ step, children }) {
   const ref = T2(null);
@@ -6803,7 +7089,7 @@ function LocationCards({ locations, value, onChange, disabled }) {
     key
   )) });
 }
-function ReviewItem({ icon, name, warn, subs, side, raw }) {
+function ReviewItem({ icon, name, warn: warn2, subs, side, raw }) {
   const [open2, setOpen] = d2(false);
   const text = w2(() => open2 ? JSON.stringify(raw, null, 2) : "", [open2, raw]);
   const shownSubs = subs.filter(Boolean);
@@ -6812,7 +7098,7 @@ function ReviewItem({ icon, name, warn, subs, side, raw }) {
       /* @__PURE__ */ a3(Icon, { name: icon, class: "pk-item-icon" }),
       /* @__PURE__ */ a3("div", { class: "pk-item-text", children: [
         /* @__PURE__ */ a3("div", { class: "pk-item-name", children: [
-          warn && /* @__PURE__ */ a3("span", { class: "pk-dot", "aria-hidden": "true" }),
+          warn2 && /* @__PURE__ */ a3("span", { class: "pk-dot", "aria-hidden": "true" }),
           name
         ] }),
         shownSubs.length > 0 && /* @__PURE__ */ a3("div", { class: "pk-item-sub", children: shownSubs })
@@ -6933,7 +7219,7 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
     setNotice(message);
     setPhase("review");
   };
-  const fail = (list) => {
+  const fail2 = (list) => {
     setErrors(list);
     setPhase("error");
   };
@@ -6943,14 +7229,14 @@ function ImportFlow({ file, onPick, onExit, onBusy }) {
       const result = await readPackageFile(file);
       if (!isLatest(number)) return;
       if (!result.ok) {
-        fail(result.errors);
+        fail2(result.errors);
         return;
       }
       try {
         const next = await buildPreview(result.pkg, defaultLocation(result.pkg));
         if (isLatest(number)) adopt(next, null);
       } catch (error) {
-        if (isLatest(number)) fail([`读取导入目标失败：${error.message}`]);
+        if (isLatest(number)) fail2([`读取导入目标失败：${error.message}`]);
       }
     })();
     return () => {
@@ -7143,8 +7429,8 @@ function InstalledView({ onImport, onCreate }) {
     };
   }, []);
   const remove = guarded("移除记录", async (name) => {
-    const ok = await confirm({ title: `从记录中移除“${name}”？`, body: "世界书和正则不会被删除。", confirmLabel: "移除", danger: true });
-    if (!ok) return;
+    const ok2 = await confirm({ title: `从记录中移除“${name}”？`, body: "世界书和正则不会被删除。", confirmLabel: "移除", danger: true });
+    if (!ok2) return;
     removeRecord(name);
     setCards((list) => list.filter((card) => card.name !== name));
   });
@@ -7587,7 +7873,7 @@ async function writeAndConfirm(worldbook, { book, save }, isSaved, { readBack = 
   if (postError) throw new Error(`写入失败：${postError.message}`);
   throw new Error("未能确认写入：可能被世界书编辑器中尚未保存的修改覆盖，请重新读取后再试");
 }
-function appendEntries(book, template, comment, texts, previous) {
+function appendEntries(book, template, comment, texts, previous2) {
   let nextUid = 0;
   let nextIndex = 0;
   for (const [key, entry] of Object.entries(book.entries)) {
@@ -7597,7 +7883,7 @@ function appendEntries(book, template, comment, texts, previous) {
   }
   return texts.map((content, index) => {
     const entry = { ...structuredClone(template), uid: nextUid + index, displayIndex: nextIndex + index, comment, content, disable: true };
-    if (previous && previous.displayIndex == null) delete entry.displayIndex;
+    if (previous2 && previous2.displayIndex == null) delete entry.displayIndex;
     book.entries[entry.uid] = entry;
     return entry;
   });
@@ -8567,7 +8853,7 @@ function SchemaPage() {
     setView(STRUCTURE_VIEW);
     return true;
   };
-  const fail = (error, label, record2) => {
+  const fail2 = (error, label, record2) => {
     if (error.stale) {
       notifier.warning(error.message, "GVU");
       setStale(error.message);
@@ -8618,7 +8904,7 @@ function SchemaPage() {
       else await reload(dirty ? item : null);
       return true;
     } catch (error) {
-      if (same) fail(error, "保存结构页的条目失败", setSaveError);
+      if (same) fail2(error, "保存结构页的条目失败", setSaveError);
       else logWarn("另存结构页的条目失败", error);
       if (fromDialog) throw error;
       return false;
@@ -8646,7 +8932,7 @@ function SchemaPage() {
       await refresh();
       setView(initView(0));
     } catch (error) {
-      fail(error, "新建初始变量条目失败");
+      fail2(error, "新建初始变量条目失败");
     } finally {
       setBusy(false);
     }
@@ -8772,98 +9058,6 @@ function SchemaPage() {
       ]
     }
   );
-}
-
-// src/update-check.js
-var NOTICE_URL = "https://github.com/git-yafaya/GlobalVariableUpdate/blob/main/NOTICE.md";
-var REPO = "git-yafaya/GlobalVariableUpdate";
-var HOSTS = ["cdn.jsdelivr.net", "testingcf.jsdelivr.net"];
-var TIMEOUT_MS = 8e3;
-var DOWNLOAD_TIMEOUT_MS = 6e4;
-var VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
-var BANNER = /^\/\/ GlobalVarUpdate（GVU）(\d+\.\d+\.\d+)：/;
-var INSTALL_REF = /(\/gh\/git-yafaya\/GlobalVariableUpdate@)([^/'"`]+)(?=\/dist\/gvu\.js)/g;
-var NUMERIC_REF = /^\d+(\.\d+){0,2}$/;
-var SCRIPT_TYPES = ["global", "preset", "character"];
-var PENDING_KEY = "gvu_pending_update";
-function compareVersions(a4, b) {
-  const pa = String(a4).match(VERSION)?.slice(1).map(Number);
-  const pb = String(b).match(VERSION)?.slice(1).map(Number);
-  if (!pa || !pb) throw new Error(`无法比较版本号 ${a4} 与 ${b}`);
-  for (let i3 = 0; i3 < 3; i3++) if (pa[i3] !== pb[i3]) return pa[i3] - pb[i3];
-  return 0;
-}
-async function request(url, { cache, timeout, read }, fetchImpl) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
-  try {
-    const response = await fetchImpl(url, { cache, signal: controller.signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await read(response);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function readFrom(host, fetchImpl) {
-  const { version } = await request(
-    `https://${host}/gh/${REPO}@latest/package.json`,
-    { cache: "no-store", timeout: TIMEOUT_MS, read: (response) => response.json() },
-    fetchImpl
-  );
-  if (!VERSION.test(String(version))) throw new Error("版本号格式不对");
-  return version;
-}
-async function checkForUpdate(current2, fetchImpl = globalThis.fetch) {
-  let lastError;
-  for (const host of HOSTS) {
-    try {
-      const latest = await readFrom(host, fetchImpl);
-      return { latest, newer: compareVersions(latest, current2) > 0 };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError;
-}
-function retarget(text, latest) {
-  const refs = [...text.matchAll(INSTALL_REF)].map((match) => match[2]);
-  if (refs.length === 0 || !refs.every((ref) => ref === "latest" || NUMERIC_REF.test(ref))) return null;
-  return text.replace(INSTALL_REF, (_3, head, ref) => head + (ref === "latest" ? ref : latest.split(".").slice(0, ref.split(".").length).join(".")));
-}
-function findOwnScript() {
-  const id = getScriptId();
-  for (const type of SCRIPT_TYPES) {
-    const script = getScriptTrees({ type }).flatMap((tree) => tree.scripts ?? [tree]).find((entry) => entry.id === id);
-    if (script) return { type, script };
-  }
-  return null;
-}
-function canUpdate(latest, loadedUrl = import.meta.url) {
-  const own = retarget(loadedUrl, latest) && findOwnScript();
-  return Boolean(own && retarget(own.script.content, latest));
-}
-async function installUpdate(latest, { loadedUrl = import.meta.url, fetchImpl = globalThis.fetch, session = hostWindow.sessionStorage, reload = () => reloadIframe() } = {}) {
-  const url = retarget(loadedUrl, latest);
-  const code = await request(url, { cache: "reload", timeout: DOWNLOAD_TIMEOUT_MS, read: (response) => response.text() }, fetchImpl);
-  const version = code.match(BANNER)?.[1];
-  if (!version) throw new Error("下载的文件不是 GVU 脚本");
-  if (compareVersions(version, latest) < 0) return false;
-  const { type, script } = findOwnScript();
-  const content = retarget(script.content, latest);
-  session.setItem(PENDING_KEY, latest);
-  if (content === script.content) {
-    reload();
-    return true;
-  }
-  const rewrite = (entry) => entry.id === script.id ? { ...entry, content } : entry;
-  updateScriptTreesWith((trees) => trees.map((tree) => tree.scripts ? { ...tree, scripts: tree.scripts.map(rewrite) } : rewrite(tree)), { type });
-  return true;
-}
-function takeUpdateResult(current2, session = hostWindow.sessionStorage) {
-  const target2 = session.getItem(PENDING_KEY);
-  if (!target2) return null;
-  session.removeItem(PENDING_KEY);
-  return compareVersions(current2, target2) >= 0 ? "updated" : "stale";
 }
 
 // src/ui/pages/settings.jsx
@@ -9285,7 +9479,7 @@ function WorldbookPage() {
     if (keep === selected) await read(selected);
     else setSelected(keep);
   };
-  const fail = (error, label, record2) => {
+  const fail2 = (error, label, record2) => {
     if (error.stale) {
       notifier.warning(error.message, "GVU");
       setStale(error.message);
@@ -9312,7 +9506,7 @@ function WorldbookPage() {
     } catch (error) {
       if (shown()) {
         showDisable(before);
-        fail(error, "开关世界书条目失败");
+        fail2(error, "开关世界书条目失败");
       } else notifier.error(`世界书“${name}”开关失败：${error.message}`, "GVU");
     } finally {
       pendingWrites.current -= 1;
@@ -9343,13 +9537,13 @@ function WorldbookPage() {
   };
   const remove = async (index) => {
     const count = groups[index].items.filter((item) => item.entry).length;
-    const ok = await confirm({
+    const ok2 = await confirm({
       title: `删除分类“${categories[index].名称}”？`,
       body: count ? `其中的 ${count} 个条目回到“未分类”，条目本身和开关状态不变。` : "条目本身不受影响。",
       confirmLabel: "删除",
       danger: true
     });
-    if (ok) edit(removeCategory(categories, index));
+    if (ok2) edit(removeCategory(categories, index));
   };
   const move = (entry, to) => edit(moveEntry(categories, entries2, entry, to));
   const save = async () => {
@@ -9365,7 +9559,7 @@ function WorldbookPage() {
       notifier.success(`已保存到世界书“${selected}”`, "GVU");
       if (result.notice) notifier.warning(result.notice, "GVU");
     } catch (error) {
-      fail(error, "保存条目分类失败", setSaveError);
+      fail2(error, "保存条目分类失败", setSaveError);
     } finally {
       setBusy(false);
     }
@@ -9681,13 +9875,13 @@ function Dialog({ dialog, finish }) {
   const cancel = () => finish(dialog.input ? null : false);
   const accept = () => finish(dialog.input ? text : true);
   A2(() => {
-    const previous = root.activeElement;
+    const previous2 = root.activeElement;
     const pop = pushLayer(cancel);
     if (dialog.input) inputRef.current?.select();
     else (dialog.danger ? cancelRef : confirmRef).current?.focus();
     return () => {
       pop();
-      (previous?.isConnected ? previous : root.querySelector(".panel")).focus();
+      (previous2?.isConnected ? previous2 : root.querySelector(".panel")).focus();
     };
   }, []);
   return /* @__PURE__ */ a3("div", { class: "dialog-bg", onClick: (event) => event.target === event.currentTarget && cancel(), children: /* @__PURE__ */ a3("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "gvu-dialog-title", "aria-describedby": "gvu-dialog-body", children: [

@@ -80,7 +80,7 @@ Click "GVU 面板" in the magic wand menu to open the panel (the interface is in
 | 世界书 (Worldbooks) | Lists the enabled global worldbooks; sort entries into categories and turn them on or off by category or one by one. Toggles change the worldbook itself, so they apply to every chat that uses it |
 | 模型解析 (Model parsing) | Turn on the separate model for updates and set its API URL, key, and model; left blank, it uses SillyTavern's main model |
 | 结构 (Structure) | For worldbook authors, shown after turning it on in 设置 (Settings): edit each ID's structure and initial variables visually or as source, and save them back to the worldbook; you can also save them to another worldbook, or import, copy, and export them as JSON |
-| 调试 (Debug) | Shown after turning it on in 设置 (Settings): versions, mounted IDs, how each update block in the latest reply was applied, and warnings and errors; can be copied as a report |
+| 调试 (Debug) | Shown after turning it on in 设置 (Settings): checks the SillyTavern version, settings, worldbooks and GVU structures; lists warnings and errors (the previous ones stay available after a refresh), how each update block in the latest reply was applied, and mounted IDs; can be copied as a report |
 | 设置 (Settings) | Choose a theme, reduce motion, configure the data display under replies and the script buttons above the input box, turn on the structure and debug pages, and check for updates next to the version number and install them from there |
 
 By default, a "GVU 面板" button appears above the input box. Each maintenance operation also has a button, hidden by default; turn them on in the panel's 设置 (Settings) page.

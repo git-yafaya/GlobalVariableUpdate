@@ -914,6 +914,27 @@ test('重演：从指定楼层起按上一楼的数据依次重算', async () =>
   await assert.rejects((await setup({ chat: [] })).runtime.replayFloors(0), /没有楼层/);
 });
 
+test('重算后正文没变、数据变了：写好变量后刷新已显示的楼层，数据没变或未显示的楼层不刷新', async t => {
+  const kept = `乙${push('aaa', 'b')}\n\n<GlobalStatusPlaceHolderImpl_aaa/>`;
+  const env = await setup({
+    chat: [user('你好'), slotted(settledFloor(`甲${set('aaa', 3)}`, { x: 3, 列表: [] })), user('继续'), slotted(settledFloor(kept, { x: 3, 列表: ['b'] }))],
+  });
+  env.chat[1].message = `甲${set('aaa', 5)}\n\n<GlobalStatusPlaceHolderImpl_aaa/>`;
+  const container = { length: 1, siblings: () => ({ remove() {} }), after() {} };
+  globalThis.retrieveDisplayedMessage = id => (id === 3 ? container : { length: 0 });
+  const seen = [];
+  const original = globalThis.setChatMessages;
+  t.mock.method(globalThis, 'setChatMessages', (updates, options) => {
+    for (const { message_id } of updates) seen.push([message_id, valueOf(env, message_id), options.refresh]);
+    return original(updates, options);
+  });
+  await env.runtime.replayFloors(0);
+  assert.deepEqual(seen, [[3, 5, 'affected']], '刷新时变量已是新值');
+  assert.equal(env.chat[3].message, kept);
+  await env.runtime.replayFloors(0);
+  assert.equal(seen.length, 1, '数据没变时不再刷新');
+});
+
 test('新建 swipe 生成前：新候选里复制来的原候选数据换成上一版，结算后切回原候选仍是原值', async () => {
   const env = await setup({
     chat: [user('你好'), slotted(settledFloor(`甲${set('aaa', 7)}`, { x: 7, 列表: [] })), user('继续'), slotted(settledFloor(`乙${set('aaa', 9)}`, { x: 9, 列表: [] }))],

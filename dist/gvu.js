@@ -3198,7 +3198,9 @@ function parentBase(decl, floor) {
   return data;
 }
 function writeRecords(floor, updates) {
-  if (updates.length === 0) return;
+  if (updates.length === 0) return false;
+  const before = readFloorVariables(floor);
+  const changed = updates.some(({ id, data }) => !sameData(ownRecord(before, id)?.data, data));
   updateVariablesWith(
     (variables) => {
       const registry = { ...variables[REGISTRY_KEY] ?? {} };
@@ -3212,6 +3214,7 @@ function writeRecords(floor, updates) {
     { type: "message", message_id: floor }
   );
   state.floorCache?.delete(floor);
+  return changed;
 }
 function initializeMissing(decls, floor) {
   while (floor >= 0 && isToolFloor(floor)) floor -= 1;
@@ -3227,24 +3230,25 @@ function initializeMissing(decls, floor) {
       return { id: decl.id, data: settleBlocks(decl, parentBase(decl, floor), blocks).data };
     })
   );
-  writeRecords(floor, updates);
-  if (text !== void 0 && !isGenerating()) placeStatusPlaceholders(floor);
+  const changed = writeRecords(floor, updates);
+  if (text !== void 0 && !isGenerating()) placeStatusPlaceholders(floor, { dataChanged: changed });
   return updates.map((update) => update.id);
 }
-function placeStatusPlaceholders(messageId, ids, batch) {
+function placeStatusPlaceholders(messageId, { ids, batch, dataChanged = false } = {}) {
   if (messageId === 0) return;
   const message = isAssistantFloor(messageId);
   if (!message || stripStatusPlaceholders(message.message).trim() === "") return;
   const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
-  if (next === message.message) return;
+  const stale = dataChanged && !isEditingFloor(messageId) && retrieveDisplayedMessage(messageId).length > 0;
+  if (next === message.message && !stale) return;
   const update = { message_id: messageId, message: next };
   if (batch) {
     batch.push(update);
     return;
   }
   setChatMessages([update], { refresh: "affected" }).catch((error) => {
-    logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
-    notifier.error(`第 ${messageId} 楼的状态栏占位符添加失败`, "GVU");
+    logError(`第 ${messageId} 楼刷新状态栏失败`, error);
+    notifier.error(`第 ${messageId} 楼的状态栏刷新失败`, "GVU");
   });
 }
 function stripPlaceholdersFromChat({ chat }) {
@@ -3381,8 +3385,8 @@ function settleFloor(messageId, decls, batch) {
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;
-  writeRecords(messageId, updates);
-  placeStatusPlaceholders(messageId, void 0, batch);
+  const dataChanged = writeRecords(messageId, updates);
+  placeStatusPlaceholders(messageId, { batch, dataChanged });
   return complete;
 }
 function ensureFloorConsistent(messageId) {
@@ -3580,13 +3584,13 @@ async function runParse(parse) {
   }
   const floor = parseFloor(parse);
   if (floor < 0) return { floor, missing: [], failure };
-  let message;
+  const updates = [];
   if (parsed.size > 0) {
-    message = withParsedBlocks(isAssistantFloor(floor).message, parsed);
-    await setChatMessages([{ message_id: floor, message }], { refresh: "none" });
+    updates.push({ message_id: floor, message: withParsedBlocks(isAssistantFloor(floor).message, parsed) });
+    await setChatMessages(updates, { refresh: "none" });
   }
-  withFloorCache(() => settleFloor(floor, parse.decls));
-  if (parsed.size > 0) await setChatMessages([{ message_id: floor, message }], { refresh: "affected" });
+  withFloorCache(() => settleFloor(floor, parse.decls, updates));
+  if (updates.length > 0) await setChatMessages(updates, { refresh: "affected" });
   const expected = parse.active.size > 0 || parse.idle ? parse.active : new Set(parse.decls.keys());
   const missing = [...expected].filter((id) => !parsed.has(id));
   parse.updated = parsed.size > 0 && missing.length === 0;
@@ -3924,12 +3928,20 @@ async function writeEdit({ decl, floor, text, message }, edit, parent, snapshot)
   }
   const { chatKey, swipeId } = snapshot;
   const locator = chatLocator();
-  if (next !== text) await setChatMessages([{ message_id: floor, message: next }], { refresh: "affected" });
-  if (currentChatKey() !== chatKey || tavern().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId || latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
-  withFloorCache(() => {
-    if (!settleFloor(floor, /* @__PURE__ */ new Map([[id, decl]])) || !sameData(ownRecord(readFloorVariables(floor), id)?.data, edit.data)) throw staleError();
+  const assertCurrent = () => {
+    if (currentChatKey() !== chatKey || tavern().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId || latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
+  };
+  const updates = next === text ? [] : [{ message_id: floor, message: next }];
+  if (updates.length > 0) await setChatMessages(updates, { refresh: "none" });
+  assertCurrent();
+  const settled = withFloorCache(() => {
+    if (!settleFloor(floor, /* @__PURE__ */ new Map([[id, decl]]), updates) || !sameData(ownRecord(readFloorVariables(floor), id)?.data, edit.data)) return false;
     for (let later = floor + 1; later <= lastMessageId(); later += 1) refreshCopies(later);
+    return true;
   });
+  if (updates.length > 0) await setChatMessages(updates, { refresh: "affected" });
+  if (!settled) throw staleError();
+  assertCurrent();
   renderDisplay(floor);
   try {
     await tavern().saveChat();
@@ -4051,7 +4063,7 @@ function onMessageUpdated(id) {
   }
   if (!isGenerating() && state.decls.size > 0 && state.declsChat === chatKey) {
     const ids = registeredIdsOf(readFloorVariables(floor));
-    if (ids.some((id2) => state.decls.has(id2))) placeStatusPlaceholders(floor, ids);
+    if (ids.some((id2) => state.decls.has(id2))) placeStatusPlaceholders(floor, { ids });
   }
   renderDisplay(floor);
 }

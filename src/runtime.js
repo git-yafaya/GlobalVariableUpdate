@@ -339,9 +339,11 @@ function parentBase(decl, floor) {
   return data;
 }
 
-/** 把各 ID 的数据连同登记写进某楼当前候选，其他键不动。 */
+/** 把各 ID 的数据连同登记写进某楼当前候选，其他键不动。返回是否有数据变了。 */
 function writeRecords(floor, updates) {
-  if (updates.length === 0) return;
+  if (updates.length === 0) return false;
+  const before = readFloorVariables(floor);
+  const changed = updates.some(({ id, data }) => !sameData(ownRecord(before, id)?.data, data));
   updateVariablesWith(
     variables => {
       const registry = { ...(variables[REGISTRY_KEY] ?? {}) };
@@ -356,6 +358,7 @@ function writeRecords(floor, updates) {
     { type: 'message', message_id: floor },
   );
   state.floorCache?.delete(floor);
+  return changed;
 }
 
 /**
@@ -379,29 +382,35 @@ function initializeMissing(decls, floor) {
       return { id: decl.id, data: settleBlocks(decl, parentBase(decl, floor), blocks).data };
     }),
   );
-  writeRecords(floor, updates);
+  const changed = writeRecords(floor, updates);
   // 生成前的初始化不改正文：续写会读取该楼正文，等收到回复结算时再补
-  if (text !== undefined && !isGenerating()) placeStatusPlaceholders(floor);
+  if (text !== undefined && !isGenerating()) placeStatusPlaceholders(floor, { dataChanged: changed });
   return updates.map(update => update.id);
 }
 
-/** 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>），开场白除外。 */
-function placeStatusPlaceholders(messageId, ids, batch) {
+/**
+ * 在 AI 楼层当前回复末尾放好本楼已登记 ID 的状态栏占位符（对标 MVU 在回复末尾补 <StatusPlaceHolderImpl/>），开场白除外。
+ * 状态栏只在楼层显示时读一次数据：dataChanged 为真时，正文没变也刷新已显示的楼层。
+ * @param {object[]} [options.batch] 传入时只收集更新，由调用方写回并刷新
+ */
+function placeStatusPlaceholders(messageId, { ids, batch, dataChanged = false } = {}) {
   // 开场白是角色卡写好的正文，有的卡按开场白原文挂载自己的开场页，补了占位符就认不出；与 MVU 相同，开场白不补（第六节）
   if (messageId === 0) return;
   const message = isAssistantFloor(messageId);
   // 新建 swipe 时切换事件早于生成，此时正文为空：不往空候选里补占位符
   if (!message || stripStatusPlaceholders(message.message).trim() === '') return;
   const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
-  if (next === message.message) return;
+  // 正在编辑的楼层不刷新，以免冲掉编辑框；编辑结束时酒馆会重新显示
+  const stale = dataChanged && !isEditingFloor(messageId) && retrieveDisplayedMessage(messageId).length > 0;
+  if (next === message.message && !stale) return;
   const update = { message_id: messageId, message: next };
   if (batch) {
     batch.push(update);
     return;
   }
   setChatMessages([update], { refresh: 'affected' }).catch(error => {
-    logError(`第 ${messageId} 楼补充状态栏占位符失败`, error);
-    notifier.error(`第 ${messageId} 楼的状态栏占位符添加失败`, 'GVU');
+    logError(`第 ${messageId} 楼刷新状态栏失败`, error);
+    notifier.error(`第 ${messageId} 楼的状态栏刷新失败`, 'GVU');
   });
 }
 
@@ -586,7 +595,7 @@ function awaitsSettling(round) {
  * 与 MVU 相同：某个 AI 楼层当前 swipe 的数据 = 上一版数据 + 本楼正文中的全部更新块，按正文从头算，写入该楼层的变量。
  * 结果只取决于正文和之前的楼层，重复结算不会重复生效。续写也从头算：SillyTavern 写回的续写前缀若被提示词正则去掉了旧块，旧块的效果随之消失（MVU 同样如此）。
  * @param {Map<string, object>} decls 要结算的声明；未列出的 ID 保持原样
- * @param {object[]} [batch] 托管聊天重演时收集占位符，最后一次刷新
+ * @param {object[]} [batch] 收集正文更新和待刷新的楼层，由调用方一次写回并刷新
  * @returns {boolean} 是否所有 ID 都已处理（有 ID 因同名外部键跳过时为假）
  */
 function settleFloor(messageId, decls, batch) {
@@ -607,8 +616,8 @@ function settleFloor(messageId, decls, batch) {
     updates.push({ id: decl.id, data: result.data });
   }
   if (updates.length === 0) return complete;
-  writeRecords(messageId, updates);
-  placeStatusPlaceholders(messageId, undefined, batch);
+  const dataChanged = writeRecords(messageId, updates);
+  placeStatusPlaceholders(messageId, { batch, dataChanged });
   return complete;
 }
 
@@ -871,14 +880,14 @@ async function runParse(parse) {
   }
   const floor = parseFloor(parse);
   if (floor < 0) return { floor, missing: [], failure };
-  let message;
+  const updates = [];
   if (parsed.size > 0) {
-    message = withParsedBlocks(isAssistantFloor(floor).message, parsed);
-    await setChatMessages([{ message_id: floor, message }], { refresh: 'none' });
+    updates.push({ message_id: floor, message: withParsedBlocks(isAssistantFloor(floor).message, parsed) });
+    await setChatMessages(updates, { refresh: 'none' });
   }
-  withFloorCache(() => settleFloor(floor, parse.decls));
+  withFloorCache(() => settleFloor(floor, parse.decls, updates));
   // 写好变量后再刷新，状态栏读到的才是新数据
-  if (parsed.size > 0) await setChatMessages([{ message_id: floor, message }], { refresh: 'affected' });
+  if (updates.length > 0) await setChatMessages(updates, { refresh: 'affected' });
   const expected = parse.active.size > 0 || parse.idle ? parse.active : new Set(parse.decls.keys());
   const missing = [...expected].filter(id => !parsed.has(id));
   parse.updated = parsed.size > 0 && missing.length === 0;
@@ -1337,13 +1346,22 @@ async function writeEdit({ decl, floor, text, message }, edit, parent, snapshot)
   }
   const { chatKey, swipeId } = snapshot;
   const locator = chatLocator();
-  if (next !== text) await setChatMessages([{ message_id: floor, message: next }], { refresh: 'affected' });
-  if (currentChatKey() !== chatKey || tavernContext().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId ||
-      latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
-  withFloorCache(() => {
-    if (!settleFloor(floor, new Map([[id, decl]])) || !sameData(ownRecord(readFloorVariables(floor), id)?.data, edit.data)) throw staleError();
+  const assertCurrent = () => {
+    if (currentChatKey() !== chatKey || tavernContext().chat[floor] !== message || (message.swipe_id ?? 0) !== swipeId ||
+        latestAssistantFloor() !== floor || isAssistantFloor(floor)?.message !== next) throw staleError();
+  };
+  const updates = next === text ? [] : [{ message_id: floor, message: next }];
+  if (updates.length > 0) await setChatMessages(updates, { refresh: 'none' });
+  assertCurrent();
+  const settled = withFloorCache(() => {
+    if (!settleFloor(floor, new Map([[id, decl]]), updates) || !sameData(ownRecord(readFloorVariables(floor), id)?.data, edit.data)) return false;
     for (let later = floor + 1; later <= lastMessageId(); later += 1) refreshCopies(later);
+    return true;
   });
+  // 写好变量后再刷新，状态栏读到的才是新数据；没有结算成时正文也已写入，同样要刷新
+  if (updates.length > 0) await setChatMessages(updates, { refresh: 'affected' });
+  if (!settled) throw staleError();
+  assertCurrent();
   renderDisplay(floor);
   // 酒馆的 saveChat 在超时和部分失败时也正常返回。按开始时的聊天、候选及正文核对，失败时允许重试本次修改。
   try {
@@ -1501,7 +1519,7 @@ function onMessageUpdated(id) {
   }
   if (!isGenerating() && state.decls.size > 0 && state.declsChat === chatKey) {
     const ids = registeredIdsOf(readFloorVariables(floor));
-    if (ids.some(id => state.decls.has(id))) placeStatusPlaceholders(floor, ids);
+    if (ids.some(id => state.decls.has(id))) placeStatusPlaceholders(floor, { ids });
   }
   renderDisplay(floor);
 }

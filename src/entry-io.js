@@ -2,7 +2,7 @@
 import { checkId, matchEntryComment, sameData, saveAsAction } from './core.js';
 import { logWarn } from './debug-log.js';
 import { entryUid } from './package.js';
-import { PENDING_SAVE_WAIT_MS, flushWorldbook, hasUnsavedEdits, postJson, readBook, refreshWorldbookCache, serverWorldNames, sleep } from './package-io.js';
+import { PENDING_SAVE_WAIT_MS, flushWorldbook, hasUnsavedEdits, postJson, readBook, refreshWorldbookCache, serverWorldNames, sleep } from './tavern-io.js';
 
 /** 带 stale 标记的错误：条目与打开时不同，界面据此重新读取。 */
 const staleError = message => Object.assign(new Error(message), { stale: true });

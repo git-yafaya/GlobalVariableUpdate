@@ -131,6 +131,7 @@ Object.assign(globalThis, {
 });
 
 const io = await import('../src/package-io.js');
+const tavernIo = await import('../src/tavern-io.js');
 const entryIo = await import('../src/entry-io.js');
 
 beforeEach(() => {
@@ -230,7 +231,7 @@ test('核对页说明只按条件出现', async () => {
 });
 
 test('位置：可选位置中找不到时为 null；未允许的位置给出提示', () => {
-  const locations = io.currentLocations();
+  const locations = tavernIo.currentLocations();
   assert.equal(io.locationKeyOf(locations, { 类型: '全局' }), '全局');
   assert.equal(io.locationKeyOf(locations, { 类型: '角色', avatar: 'a.png', 目标: '角色' }), null);
   assert.equal(io.notAllowedNotice({ 类型: '全局' }), null);
@@ -305,7 +306,7 @@ for (const target of ['全局', '预设']) {
     env.serverRegex = [];
     env.preset.saved = [];
     env.requests.length = 0; // 从选择导入文件起计数
-    const locations = io.currentLocations();
+    const locations = tavernIo.currentLocations();
     if (target === '预设') await io.buildPreview(pkg, locations.全局); // 核对页先显示默认位置，玩家再切换
     const { plan } = await importAll(pkg, locations[target]);
     assert.deepEqual(states([...plan.books, ...plan.regexes]), Array(4).fill('已写入'));
@@ -340,7 +341,7 @@ test('延时保存：两本覆盖书与全局正则在同一轮读回，后续�
   });
   t.mock.method(globalThis, 'setTimeout', (resolve, ms) => {
     trace.push(ms);
-    if (ms === io.PENDING_SAVE_WAIT_MS) delete env.books.附册;
+    if (ms === tavernIo.PENDING_SAVE_WAIT_MS) delete env.books.附册;
     queueMicrotask(resolve);
   });
   const location = io.defaultLocation(pkg);
@@ -349,7 +350,7 @@ test('延时保存：两本覆盖书与全局正则在同一轮读回，后续�
   const plan = io.toPlan(preview.books, preview.regexes, preview.baseline);
   assert.equal(await io.recheckTargets(preview, plan), null);
   await io.startImport(pkg, plan, location);
-  assert.deepEqual(trace, ['读设置', '读设置', io.PENDING_SAVE_WAIT_MS, '读设置', 500, '读设置']);
+  assert.deepEqual(trace, ['读设置', '读设置', tavernIo.PENDING_SAVE_WAIT_MS, '读设置', 500, '读设置']);
   assert.deepEqual(states([...plan.books, ...plan.regexes]), ['已写入', '未确认', '已写入', '已写入']);
   assert.match(plan.books[1].错误, /未出现在世界书列表/);
   assert.equal(io.readIndex().示例.世界书.附册, undefined, '等待期间删除的空书仍须以新名单为准');
@@ -399,7 +400,7 @@ test('保存失败后重试：本页只多了上次写入的正则时照常重�
 
 test('并发导入：全局和命名预设各用自己的核对结果，互不覆盖', async () => {
   env.preset = { name: '当前预设', page: [], saved: [] };
-  const locations = io.currentLocations();
+  const locations = tavernIo.currentLocations();
   const packages = ['全局', '预设'].map(name => buildPackage({ 名称: name }, [], [nativeRegex(name)]));
   const results = await Promise.all(packages.map(pkg => importAll(pkg, locations[pkg.名称])));
   assert.equal(settingsReads(), 4);
@@ -411,7 +412,7 @@ test('并发导入：全局和命名预设各用自己的核对结果，互不�
 test('仅导入角色正则：只读取该卡，确认以后卡上的修改不会被覆盖', async () => {
   env.character = { name: '角色甲', avatar: 'a.png', saved: [] };
   const pkg = buildPackage({ 名称: '角色包' }, [], [nativeRegex('隐藏')]);
-  const location = io.currentLocations().角色;
+  const location = tavernIo.currentLocations().角色;
   const { plan } = await importAll(pkg, location);
   assert.deepEqual(states(plan.regexes), ['已写入']);
   assert.equal(io.hasWrittenRegex(plan.regexes), true);
@@ -805,9 +806,9 @@ test('世界书缓存仅字段顺序不同可继续保存，条目内容变化�
   const entry = book.entries[0];
   worldInfo.worldInfoCache.set('书', { entries: { 0: Object.fromEntries(Object.entries(entry).reverse()) } });
   t.after(() => worldInfo.worldInfoCache.delete('书'));
-  assert.equal(await io.hasUnsavedEdits('书', book), false);
+  assert.equal(await tavernIo.hasUnsavedEdits('书', book), false);
   entry.content = '修改后';
-  assert.equal(await io.hasUnsavedEdits('书', book), true);
+  assert.equal(await tavernIo.hasUnsavedEdits('书', book), true);
 });
 
 test('保存条目：改写结构和初始变量并写入服务器，复核收到改后的结构与按条目顺序排列的初始变量', async () => {
@@ -1148,10 +1149,10 @@ test('服务器返回的设置缺少内容时停止导入：说明原因，附�
   // 缺少名单时也要停下：当成没有世界书会直接覆盖同名的书
   for (response of [{ world_names: [] }, { settings: '{}' }, { result: 'ok' }]) {
     await assert.rejects(io.recheckTargets(preview, plan), error => /设置不完整/.test(error.message) && error.cause === `返回的字段：${Object.keys(response)[0]}`);
-    await assert.rejects(io.checkSettings(), /设置不完整/);
+    await assert.rejects(tavernIo.checkSettings(), /设置不完整/);
   }
   assert.deepEqual(env.books, {});
   assert.deepEqual(env.extensionSettings.regex, []);
   response = { settings: '{}', world_names: [] };
-  await io.checkSettings();
+  await tavernIo.checkSettings();
 });

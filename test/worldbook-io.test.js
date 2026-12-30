@@ -44,7 +44,7 @@ Object.assign(globalThis, {
 
 const io = await import('../src/worldbook-io.js');
 const { createInitEntry, saveEntries } = await import('../src/entry-io.js');
-const { PENDING_SAVE_WAIT_MS } = await import('../src/package-io.js');
+const { PENDING_SAVE_WAIT_MS } = await import('../src/tavern-io.js');
 
 beforeEach(reset);
 

@@ -2,7 +2,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { isTauriTavern } from '../../../host.js';
 import { notifier } from '../../../toast.js';
-import { defaultPackageName, downloadBlob, locationLabel, makePackage, packingSources } from '../../../package-io.js';
+import { defaultPackageName, downloadBlob, makePackage, packingSources } from '../../../package-io.js';
+import { locationLabel } from '../../../tavern-io.js';
 import { guarded } from '../../../runtime.js';
 import { usePanel } from '../../context.js';
 import { Icon } from '../../icons.jsx';

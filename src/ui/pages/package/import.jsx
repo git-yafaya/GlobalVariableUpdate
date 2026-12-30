@@ -4,7 +4,6 @@ import { regexStage } from '../../../package.js';
 import {
   buildPreview,
   carryBookChoices,
-  currentLocations,
   defaultLocation,
   finalBookName,
   finalRegexName,
@@ -20,6 +19,7 @@ import {
   toPlan,
   writePending,
 } from '../../../package-io.js';
+import { currentLocations } from '../../../tavern-io.js';
 import { logWarn } from '../../../debug-log.js';
 import { guarded, mountedWorldbooks } from '../../../runtime.js';
 import { Icon } from '../../icons.jsx';

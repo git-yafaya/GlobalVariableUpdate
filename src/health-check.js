@@ -1,7 +1,7 @@
 // 调试页的检查：读取运行环境，逐项核对酒馆版本、设置接口、世界书和 GVU 结构。只读取，不写入任何数据。
 import { hintFor, logWarn, readableReason } from './debug-log.js';
 import { hostWindow, importHostModule, tavern } from './host.js';
-import { checkSettings, readBook } from './package-io.js';
+import { checkSettings, readBook } from './tavern-io.js';
 import { mountedWorldbooks, readSchemaPage } from './runtime.js';
 import { compareVersions } from './update-check.js';
 

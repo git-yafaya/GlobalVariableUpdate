@@ -1,6 +1,7 @@
 // 包页主视图“已安装”：按导入记录列出每个包的世界书和正则，标出已不存在的项；可连同世界书和正则一起删除，或只移除记录。
 import { useEffect, useState } from 'preact/hooks';
-import { loadInstalled, locationLabel, planRemoval, removePackage, removeRecord } from '../../../package-io.js';
+import { loadInstalled, planRemoval, removePackage, removeRecord } from '../../../package-io.js';
+import { locationLabel } from '../../../tavern-io.js';
 import { guarded } from '../../../runtime.js';
 import { notifier } from '../../../toast.js';
 import { usePanel } from '../../context.js';

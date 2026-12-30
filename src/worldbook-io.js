@@ -2,7 +2,7 @@
 // 只读写单本书的文件，不下载整份酒馆设置：页面列出的书来自本页已挂载的名单，开关时每次都要快。
 import { CATEGORY_COMMENT, readCategories } from './categories.js';
 import { queueBookOperation, readForEdit, writeAndConfirm } from './entry-io.js';
-import { flushWorldbook, readBook } from './package-io.js';
+import { flushWorldbook, readBook } from './tavern-io.js';
 
 const staleError = message => Object.assign(new Error(message), { stale: true });
 

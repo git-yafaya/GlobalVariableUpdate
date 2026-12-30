@@ -1,4 +1,4 @@
-// 独立模型解析：保存玩家填写的 API 配置，并用它单独请求一次变量更新。请求经酒馆助手的 generateRaw 发出，条目分流和结算在 runtime.js。
+// 独立模型解析：保存玩家填写的 API 配置，并用它单独请求一次变量更新。请求经酒馆助手的 generateRaw 发出，条目分流和结算在 runtime/extra-parse.js。
 import { tavern } from './host.js';
 
 // 与 MVU 相同存在酒馆的扩展设置里。不能存脚本变量：导出脚本时可以带上脚本变量，KEY 会随脚本泄露

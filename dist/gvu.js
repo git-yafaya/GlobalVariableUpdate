@@ -114,56 +114,6 @@ function onDebugLog(listener) {
   return () => listeners.delete(listener);
 }
 
-// src/extra-model.js
-var SETTINGS_KEY = "gvu_extra_model";
-var DEFAULTS = { enabled: false, url: "", key: "", model: "" };
-var HISTORY_FLOORS = 2;
-var PROVIDER_DEFAULTS = Object.fromEntries(
-  ["max_tokens", "temperature", "frequency_penalty", "presence_penalty", "top_p", "top_k"].map((name) => [name, "unset"])
-);
-var MAX_ERROR_LENGTH = 200;
-var TASK = `你的任务是更新变量，不是续写剧情，也不扮演任何角色。
-上文列出的变量数据，是最后一条回复发生之前的状态。请按上文的更新条例分析最后一条回复带来的变化，并按条例规定的格式输出更新块。
-条例要求更新的每个 ID 各输出一个完整的 <GlobalUpdateVariable_ID> 块，没有变化时补丁写 []。除更新块外不输出任何内容。`;
-var readExtraModel = () => ({ ...DEFAULTS, ...tavern().extensionSettings?.[SETTINGS_KEY] });
-function writeExtraModel(changes) {
-  const context = tavern();
-  context.extensionSettings[SETTINGS_KEY] = { ...readExtraModel(), ...changes };
-  context.saveSettingsDebounced();
-}
-function customApi() {
-  const { url, key, model } = readExtraModel();
-  if (!url) return model ? { model } : void 0;
-  if (!model) throw new Error("请先在模型解析页填写模型");
-  return { ...PROVIDER_DEFAULTS, apiurl: url, key, model };
-}
-function errorText(error) {
-  const text = String(error?.message ?? error);
-  const { key } = readExtraModel();
-  return (key ? text.replaceAll(key, "***") : text).slice(0, MAX_ERROR_LENGTH);
-}
-async function requestUpdate(generationId) {
-  return await generateRaw({
-    generation_id: generationId,
-    user_input: "请输出更新块。",
-    max_chat_history: HISTORY_FLOORS,
-    custom_api: customApi(),
-    ordered_prompts: [
-      "persona_description",
-      "char_description",
-      "world_info_before",
-      "world_info_after",
-      "chat_history",
-      { role: "system", content: TASK },
-      "user_input"
-    ]
-  });
-}
-function listModels() {
-  const { url, key } = readExtraModel();
-  return getModelList({ apiurl: url, key });
-}
-
 // src/ui/themes.js
 var THEMES = {
   fir: {
@@ -1446,53 +1396,107 @@ function destroyToasts() {
   stack = null;
 }
 
-// src/tidy.js
-var COMMENT = /<!--[\s\S]*?-->/g;
-var TAG_NAME = "[A-Za-z\\u4e00-\\u9fff][\\w\\u4e00-\\u9fff-]*";
-var TAG_ATTRS = "(?:\\s[^<>\\n]*)?";
-var TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRS}>[^<>\\n]+</\\1>|</?${TAG_NAME}${TAG_ATTRS}/?>`, "g");
-var CODE_OR_PATCH = /(```[\s\S]*?```|(?<=<UpdateVariable>)[\s\S]*?(?=<\/UpdateVariable>)|(?<=<(?:GVU)?JSONPatch>)[\s\S]*?(?=<\/(?:GVU)?JSONPatch>))/i;
-var CODE_PATCH_OR_COMMENT = new RegExp(`(${CODE_OR_PATCH.source.slice(1, -1)}|<!--[\\s\\S]*?-->)`, "i");
-var HTML_TAGS = new Set(
-  `a abbr audio b bdi bdo big blockquote body br button caption center cite code col colgroup dd del details dfn div dl dt
-  em fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label
-  legend li link main mark meta nav ol optgroup option p pre progress q rp rt ruby s samp script section select small
-  source span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr tt u
-  ul var video`.split(/\s+/)
-);
-function putOnOwnLine(text, pattern, protectedPattern, shouldMove = () => true) {
-  const ranges = [...text.matchAll(new RegExp(protectedPattern.source, "gi"))].map((m3) => [m3.index, m3.index + m3[0].length]);
-  const movable = (match, offset) => !ranges.some(([start, end]) => offset >= start && offset < end) && shouldMove(match);
-  const sticky = new RegExp(pattern.source, "y");
-  const startsWithTarget = (position) => {
-    sticky.lastIndex = position;
-    const next = sticky.exec(text);
-    return next !== null && movable(next[0], position);
-  };
-  return text.replace(pattern, (match, ...args) => {
-    const offset = args.at(-2);
-    if (!movable(match, offset)) return match;
-    const end = offset + match.length;
-    const lineBefore = text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset);
-    const lineEnd = text.indexOf("\n", end);
-    const lineAfter = text.slice(end, lineEnd === -1 ? void 0 : lineEnd);
-    const before = lineBefore.trim() ? "\n" : "";
-    const nextContent = end + lineAfter.length - lineAfter.trimStart().length;
-    const after = lineAfter.trim() && !startsWithTarget(nextContent) ? "\n" : "";
-    return before + match + after;
-  });
+// src/runtime/state.js
+var PREPARE_GRACE_MS = 1e4;
+var MAX_REJECTION_LINES = 3;
+var state = {
+  /** @type {Map<string, object>} 当前聊天生效的声明，键为 ID */
+  decls: /* @__PURE__ */ new Map(),
+  /** decls 属于哪个聊天；换了聊天、新的扫描完成之前不用旧聊天的声明 */
+  declsChat: null,
+  /** 上次扫描时可读的全局名单和世界书保存次数，供变量页核对。 */
+  scannedBooks: [],
+  scannedVersion: -1,
+  /** 已提示过的问题，避免每轮重复弹出 */
+  reported: /* @__PURE__ */ new Set(),
+  /** 已提示过的被撤销指令（聊天身份 + 内容），重算同一楼时不再弹出 */
+  rejectionsShown: /* @__PURE__ */ new Set(),
+  /** 等待合并成一条提示的被撤销指令 */
+  pendingRejections: [],
+  rejectionTimer: null,
+  /** 生成期间待核对的楼层：消息本身 → 聊天身份，生成结束后回查 */
+  touched: /* @__PURE__ */ new Map(),
+  /** 删除候选后，助手的变量没有前移。从这个槽位起，已有登记不能证明数据属于当前正文。 */
+  shiftedFrom: /* @__PURE__ */ new WeakMap(),
+  /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
+  round: null,
+  /** 独立模型解析：等待显示后开始或正在进行的一次，见 createParse */
+  parse: null,
+  parseSeq: 0,
+  /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
+  roundSeq: 0,
+  /** 生成前正在准备本轮：SillyTavern 在这之后才设置自己的生成状态 */
+  preparing: false,
+  /** 准备本轮结束的时刻；到生成结束前的一小段时间仍算生成中（PREPARE_GRACE_MS） */
+  preparedAt: 0,
+  /** 世界书扫描的序号，较早发起的扫描不能覆盖较新的结果 */
+  scanSeq: 0,
+  /** 已在内存中清除、尚未确认保存的 ID：聊天身份 → (ID → 发起清除的序号) */
+  pendingClear: /* @__PURE__ */ new Map(),
+  clearSeq: 0,
+  /** 一次重算中读过的楼层变量；酒馆助手每次读取都会复制整楼变量 */
+  floorCache: null,
+  /** 延后的改动等生成状态解除的计时器：宿主没有发结束事件（上锁前退出、结束后才解除标记）时也能处理 */
+  touchedTimer: null,
+  /** 清理时只记下受影响的楼层和 ID，不保留数据副本，也不写入聊天。 */
+  clearedIds: /* @__PURE__ */ new WeakMap()
+};
+function currentChatKey() {
+  const context = tavern();
+  const chatId = context.getCurrentChatId?.();
+  if (!chatId) return null;
+  if (context.groupId) return `group:${context.groupId}:${chatId}`;
+  return `char:${context.characters?.[context.characterId]?.avatar ?? context.characterId}:${chatId}`;
 }
-var isCustomTag = (tag) => !HTML_TAGS.has(tag.match(/^<\/?([^\s/>]+)/)[1].toLowerCase());
-var fixLiteralNewlines = (text) => text.split(CODE_OR_PATCH).map((part, index) => index % 2 ? part : part.replace(/\\n(\r?\n)?/g, "\n")).join("");
-var isolateComments = (text) => putOnOwnLine(text, COMMENT, CODE_OR_PATCH);
-var tagsOnOwnLine = (text) => putOnOwnLine(text, TAG, CODE_PATCH_OR_COMMENT, isCustomTag);
-var TIDY_RULES = [
-  { key: "gvu_tidy_newlines", label: "\\n 转为换行", run: fixLiteralNewlines },
-  { key: "gvu_tidy_comments", label: "HTML 注释单独成行", run: isolateComments },
-  { key: "gvu_tidy_tags", label: "标签各占一行", run: tagsOnOwnLine }
-];
-function tidyText(text, enabled = () => true) {
-  return TIDY_RULES.filter((rule) => enabled(rule.key)).reduce((current2, rule) => rule.run(current2), text);
+function lastMessageId() {
+  return tavern().chat.length - 1;
+}
+var isParsing = () => Boolean(state.parse?.request) && state.parse.chatKey === currentChatKey();
+var hostIsGenerating = () => hostWindow.document?.body?.dataset?.generating === "true";
+function isGenerating() {
+  return state.preparing || isParsing() || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
+}
+function assertIdle() {
+  if (isGenerating()) throw new Error("正在生成回复，请在生成结束后再试");
+  if (state.declsChat !== currentChatKey()) throw new Error("世界书尚未读取完成，请稍后再试");
+}
+function reportRejections(id, messageId, rejected) {
+  for (const { operation, reason } of rejected) {
+    logWarn(`${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
+    const path2 = typeof operation?.path === "string" ? ` ${operation.path}` : "";
+    const line = `${id} 第 ${messageId} 楼${path2}：${reason}`;
+    const key = `${currentChatKey()}
+${line}`;
+    if (state.rejectionsShown.has(key)) continue;
+    state.rejectionsShown.add(key);
+    state.pendingRejections.push(line);
+  }
+  if (state.pendingRejections.length > 0 && state.rejectionTimer === null) state.rejectionTimer = setTimeout(flushRejections, 0);
+}
+function flushRejections() {
+  state.rejectionTimer = null;
+  const lines = state.pendingRejections.splice(0);
+  if (lines.length === 0) return;
+  const rest = lines.length > MAX_REJECTION_LINES ? `；等共 ${lines.length} 条` : "";
+  notifier.warning(lines.slice(0, MAX_REJECTION_LINES).join("；") + rest, "GVU 指令已撤销");
+}
+function report(problems) {
+  for (const problem of problems) {
+    if (state.reported.has(problem)) continue;
+    state.reported.add(problem);
+    notifier.warning(problem, "GVU");
+    logWarn(problem);
+  }
+}
+function guarded(name, handler) {
+  return async (...args) => {
+    try {
+      await handler(...args);
+    } catch (error) {
+      logError(`${name}失败`, error);
+      notifier.error(`${name}失败：${readableReason(error)}`, "GVU");
+    }
+  };
 }
 
 // node_modules/fast-json-patch/index.mjs
@@ -2970,60 +2974,7 @@ function clearRegisteredIds(chat, requested, until = chat.length, onClear) {
   return changed;
 }
 
-// src/runtime.js
-var DISPLAY_CLASS = "gvu-data";
-var STYLE_ID = "gvu-style";
-var DISPLAY_SETTING_KEY = "gvu_show_data";
-var SKIPPED_GENERATION_TYPES = /* @__PURE__ */ new Set(["quiet", "impersonate"]);
-var REPLACING_GENERATION_TYPES = /* @__PURE__ */ new Set(["swipe", "continue"]);
-var NON_REPLY_TYPES = /* @__PURE__ */ new Set(["command", "first_message", "extension"]);
-var PREPARE_GRACE_MS = 1e4;
-var TOUCHED_POLL_MS = 1e3;
-var CLEAR_SAVE_ATTEMPTS = 3;
-var PARSE_ATTEMPTS = 3;
-var state = {
-  /** @type {Map<string, object>} 当前聊天生效的声明，键为 ID */
-  decls: /* @__PURE__ */ new Map(),
-  /** decls 属于哪个聊天；换了聊天、新的扫描完成之前不用旧聊天的声明 */
-  declsChat: null,
-  /** 上次扫描时可读的全局名单和世界书保存次数，供变量页核对。 */
-  scannedBooks: [],
-  scannedVersion: -1,
-  /** 已提示过的问题，避免每轮重复弹出 */
-  reported: /* @__PURE__ */ new Set(),
-  /** 已提示过的被撤销指令（聊天身份 + 内容），重算同一楼时不再弹出 */
-  rejectionsShown: /* @__PURE__ */ new Set(),
-  /** 等待合并成一条提示的被撤销指令 */
-  pendingRejections: [],
-  rejectionTimer: null,
-  /** 生成期间待核对的楼层：消息本身 → 聊天身份，生成结束后回查 */
-  touched: /* @__PURE__ */ new Map(),
-  /** 删除候选后，助手的变量没有前移。从这个槽位起，已有登记不能证明数据属于当前正文。 */
-  shiftedFrom: /* @__PURE__ */ new WeakMap(),
-  /** 本轮生成开始时生效的 ID 与目标；结算时只认这一组 */
-  round: null,
-  /** 独立模型解析：等待显示后开始或正在进行的一次，见 createParse */
-  parse: null,
-  parseSeq: 0,
-  /** 生成前准备的序号，较早的准备不能覆盖较新的一轮 */
-  roundSeq: 0,
-  /** 生成前正在准备本轮：SillyTavern 在这之后才设置自己的生成状态 */
-  preparing: false,
-  /** 准备本轮结束的时刻；到生成结束前的一小段时间仍算生成中（PREPARE_GRACE_MS） */
-  preparedAt: 0,
-  /** 世界书扫描的序号，较早发起的扫描不能覆盖较新的结果 */
-  scanSeq: 0,
-  /** 已在内存中清除、尚未确认保存的 ID：聊天身份 → (ID → 发起清除的序号) */
-  pendingClear: /* @__PURE__ */ new Map(),
-  clearSeq: 0,
-  /** 一次重算中读过的楼层变量；酒馆助手每次读取都会复制整楼变量 */
-  floorCache: null,
-  /** 延后的改动等生成状态解除的计时器：宿主没有发结束事件（上锁前退出、结束后才解除标记）时也能处理 */
-  touchedTimer: null,
-  /** 清理时只记下受影响的楼层和 ID，不保留数据副本，也不写入聊天。 */
-  clearedIds: /* @__PURE__ */ new WeakMap()
-};
-var readInitVar = (text) => globalThis.YAML.parse(substitudeMacros(text));
+// src/runtime/floors.js
 function readJsonOrYaml(text) {
   try {
     return JSON.parse(text);
@@ -3038,46 +2989,270 @@ function readJsonOrYaml(text) {
   }
 }
 var blocksIn = (text) => extractBlocks(text, readJsonOrYaml);
-var MAX_REJECTION_LINES = 3;
-function reportRejections(id, messageId, rejected) {
-  for (const { operation, reason } of rejected) {
-    logWarn(`${id} 第 ${messageId} 楼的指令被撤销：${reason}`, operation);
-    const path2 = typeof operation?.path === "string" ? ` ${operation.path}` : "";
-    const line = `${id} 第 ${messageId} 楼${path2}：${reason}`;
-    const key = `${currentChatKey()}
-${line}`;
-    if (state.rejectionsShown.has(key)) continue;
-    state.rejectionsShown.add(key);
-    state.pendingRejections.push(line);
-  }
-  if (state.pendingRejections.length > 0 && state.rejectionTimer === null) state.rejectionTimer = setTimeout(flushRejections, 0);
+function readFloorVariables(messageId) {
+  const cache = state.floorCache;
+  if (cache?.has(messageId)) return cache.get(messageId);
+  const variables = getVariables({ type: "message", message_id: messageId });
+  cache?.set(messageId, variables);
+  return variables;
 }
-function flushRejections() {
-  state.rejectionTimer = null;
-  const lines = state.pendingRejections.splice(0);
-  if (lines.length === 0) return;
-  const rest = lines.length > MAX_REJECTION_LINES ? `；等共 ${lines.length} 条` : "";
-  notifier.warning(lines.slice(0, MAX_REJECTION_LINES).join("；") + rest, "GVU 指令已撤销");
-}
-function report(problems) {
-  for (const problem of problems) {
-    if (state.reported.has(problem)) continue;
-    state.reported.add(problem);
-    notifier.warning(problem, "GVU");
-    logWarn(problem);
+function withFloorCache(run) {
+  if (state.floorCache) return run();
+  state.floorCache = /* @__PURE__ */ new Map();
+  try {
+    return run();
+  } finally {
+    state.floorCache = null;
   }
 }
-var hostIsGenerating = () => hostWindow.document?.body?.dataset?.generating === "true";
-function isGenerating() {
-  return state.preparing || isParsing() || Date.now() - state.preparedAt < PREPARE_GRACE_MS || hostIsGenerating();
+function isToolFloor(id) {
+  if (!isTauriTavern()) return false;
+  const message = tavern().chat[id];
+  if (message?.role === "tool") return true;
+  if (!message?.tool_calls?.length) return false;
+  const text = message.mes?.trim();
+  return (!text || text === "...") && !message.extra?.reasoning?.trim() && !message.extra?.media?.length;
 }
-function currentChatKey() {
-  const context = tavern();
-  const chatId = context.getCurrentChatId?.();
-  if (!chatId) return null;
-  if (context.groupId) return `group:${context.groupId}:${chatId}`;
-  return `char:${context.characters?.[context.characterId]?.avatar ?? context.characterId}:${chatId}`;
+function isAssistantFloor(messageId) {
+  if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId() || isToolFloor(messageId)) return null;
+  const [message] = getChatMessages(messageId);
+  return message?.role === "assistant" ? message : null;
 }
+function latestAssistantFloor() {
+  for (let floor = lastMessageId(); floor >= 0; floor -= 1) if (isAssistantFloor(floor)) return floor;
+  return -1;
+}
+var isEditingFloor = (floor) => $(`#chat .mes[mesid="${floor}"] #curEditTextarea`).length > 0;
+function ownRecord(variables, id) {
+  const registry = variables[REGISTRY_KEY];
+  if (!registry || !Object.hasOwn(registry, id) || !Object.hasOwn(variables, id)) return null;
+  return { data: variables[id], registration: registry[id] };
+}
+function findParentRecord(id, beforeFloor) {
+  let userFloorRecord = null;
+  for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
+    if (isToolFloor(floor)) continue;
+    const record2 = ownRecord(readFloorVariables(floor), id);
+    if (!record2) continue;
+    if (isAssistantFloor(floor)) return { ...record2, floor };
+    userFloorRecord ??= { ...record2, floor };
+  }
+  return userFloorRecord;
+}
+function isForeignKey(variables, id) {
+  return Object.hasOwn(variables, id) && !(variables[REGISTRY_KEY] && Object.hasOwn(variables[REGISTRY_KEY], id));
+}
+function isForeignAt(floor, id) {
+  for (let index = floor; index >= 0; index -= 1) {
+    const variables = readFloorVariables(index);
+    if (Object.hasOwn(variables, id)) return isForeignKey(variables, id);
+  }
+  return false;
+}
+function parentBase(decl, floor) {
+  const parent = findParentRecord(decl.id, floor);
+  let data = parent ? conformData(decl.schema, parent.data, decl.defaultData) : structuredClone(decl.defaultData);
+  for (let index = parent ? parent.floor + 1 : 0; index < floor; index += 1) {
+    const message = isAssistantFloor(index);
+    if (!message) continue;
+    if (parent && !state.clearedIds.get(tavern().chat[index])?.has(decl.id) && !message.message.includes(statusPlaceholder(decl.id))) continue;
+    data = settleBlocks(decl, data, blocksIn(message.message)).data;
+  }
+  return data;
+}
+function writeRecords(floor, updates) {
+  if (updates.length === 0) return false;
+  const before = readFloorVariables(floor);
+  const changed = updates.some(({ id, data }) => !sameData(ownRecord(before, id)?.data, data));
+  updateVariablesWith(
+    (variables) => {
+      const registry = { ...variables[REGISTRY_KEY] ?? {} };
+      for (const { id, data } of updates) {
+        variables[id] = data;
+        registry[id] = { 协议: PROTOCOL_VERSION };
+      }
+      variables[REGISTRY_KEY] = registry;
+      return variables;
+    },
+    { type: "message", message_id: floor }
+  );
+  state.floorCache?.delete(floor);
+  return changed;
+}
+function resetToParent(floor, active) {
+  writeRecords(floor, [...active.values()].map((decl) => ({ id: decl.id, data: parentBase(decl, floor) })));
+}
+function macroFloor(floor) {
+  const { chat } = tavern();
+  const variablesAt = (index) => chat[index].variables?.[chat[index].swipe_id ?? 0];
+  while (floor >= 0 && (typeof variablesAt(floor) !== "object" || variablesAt(floor) === null)) floor -= 1;
+  return floor;
+}
+function carryToMacroFloor(from, active) {
+  const floor = macroFloor(from);
+  if (floor < 0 || isToolFloor(floor)) return;
+  const settled = isAssistantFloor(floor) ? readFloorVariables(floor) : {};
+  const due = [...active.values()].filter((decl) => !ownRecord(settled, decl.id) && !isForeignAt(floor, decl.id));
+  writeRecords(floor, due.map((decl) => ({ id: decl.id, data: parentBase(decl, floor + 1) })));
+}
+function refreshCopies(floor) {
+  if (isToolFloor(floor)) return;
+  const variables = readFloorVariables(floor);
+  const updates = [...state.decls.values()].filter((decl) => ownRecord(variables, decl.id)).map((decl) => [decl.id, parentBase(decl, floor)]);
+  if (updates.length === 0) return;
+  updateVariablesWith(
+    (current2) => {
+      for (const [id, data] of updates) current2[id] = data;
+      return current2;
+    },
+    { type: "message", message_id: floor }
+  );
+  state.floorCache?.delete(floor);
+}
+function initializeMissing(decls, floor) {
+  while (floor >= 0 && isToolFloor(floor)) floor -= 1;
+  if (floor < 0 || floor > lastMessageId() || decls.size === 0) return [];
+  const missing = withFloorCache(
+    () => [...decls.values()].filter((decl) => !isForeignAt(floor, decl.id) && !findParentRecord(decl.id, floor + 1))
+  );
+  if (missing.length === 0) return [];
+  const text = isAssistantFloor(floor)?.message;
+  const blocks = text === void 0 ? [] : blocksIn(text);
+  const updates = withFloorCache(
+    () => missing.map((decl) => {
+      return { id: decl.id, data: settleBlocks(decl, parentBase(decl, floor), blocks).data };
+    })
+  );
+  const changed = writeRecords(floor, updates);
+  if (text !== void 0 && !isGenerating()) placeStatusPlaceholders(floor, { dataChanged: changed });
+  return updates.map((update) => update.id);
+}
+function placeStatusPlaceholders(messageId, { ids, batch, dataChanged = false } = {}) {
+  if (messageId === 0) return;
+  const message = isAssistantFloor(messageId);
+  if (!message || stripStatusPlaceholders(message.message).trim() === "") return;
+  const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
+  const stale = dataChanged && !isEditingFloor(messageId) && retrieveDisplayedMessage(messageId).length > 0;
+  if (next === message.message && !stale) return;
+  const update = { message_id: messageId, message: next };
+  if (batch) {
+    batch.push(update);
+    return;
+  }
+  setChatMessages([update], { refresh: "affected" }).catch((error) => {
+    logError(`第 ${messageId} 楼刷新状态栏失败`, error);
+    notifier.error(`第 ${messageId} 楼的状态栏刷新失败`, "GVU");
+  });
+}
+function activeDecls(decls, foreignFloor) {
+  const active = /* @__PURE__ */ new Map();
+  for (const decl of decls.values()) {
+    if (isForeignAt(foreignFloor, decl.id)) {
+      report([`ID ${decl.id} 与其他扩展使用的变量同名，世界书“${decl.worldbook}”未加载`]);
+      continue;
+    }
+    active.set(decl.id, decl);
+  }
+  return active;
+}
+function settleFloor(messageId, decls, batch) {
+  const message = isAssistantFloor(messageId);
+  if (!message || decls.size === 0) return true;
+  const blocks = blocksIn(message.message);
+  const updates = [];
+  let complete = true;
+  for (const decl of decls.values()) {
+    if (isForeignAt(messageId, decl.id)) {
+      complete = false;
+      continue;
+    }
+    const result = settleBlocks(decl, parentBase(decl, messageId), blocks);
+    reportRejections(decl.id, messageId, result.rejected);
+    for (const { operation, reason } of result.ignored) logWarn(`${decl.id} 第 ${messageId} 楼的写入值有部分被忽略：${reason}`, operation);
+    updates.push({ id: decl.id, data: result.data });
+  }
+  if (updates.length === 0) return complete;
+  const dataChanged = writeRecords(messageId, updates);
+  placeStatusPlaceholders(messageId, { batch, dataChanged });
+  return complete;
+}
+
+// src/runtime/display.js
+var DISPLAY_CLASS = "gvu-data";
+var STYLE_ID = "gvu-style";
+var DISPLAY_SETTING_KEY = "gvu_show_data";
+function ensureStyle() {
+  if ($(`#${STYLE_ID}`).length > 0) return;
+  $("head").append(
+    $("<style>", { id: STYLE_ID }).text(`
+.${DISPLAY_CLASS} { margin-top: 6px; font-size: 0.85em; opacity: 0.85; }
+.${DISPLAY_CLASS} summary { cursor: pointer; user-select: none; }
+.${DISPLAY_CLASS} pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-all; font-size: 0.95em; }
+`)
+  );
+}
+function renderDisplay(messageId) {
+  const container = retrieveDisplayedMessage(messageId);
+  if (container.length === 0) return;
+  container.siblings(`.${DISPLAY_CLASS}`).remove();
+  if (!isDataDisplayOn() || !isAssistantFloor(messageId) || state.declsChat !== currentChatKey()) return;
+  const variables = readFloorVariables(messageId);
+  const sections = [];
+  for (const decl of state.decls.values()) {
+    const record2 = ownRecord(variables, decl.id);
+    if (record2) sections.push([`[${decl.id}]`, ...renderData(decl.schema, record2.data)].join("\n"));
+  }
+  if (sections.length === 0) return;
+  ensureStyle();
+  const details = $("<details>", { class: DISPLAY_CLASS }).append($("<summary>").text("GVU")).append($("<pre>").text(sections.join("\n\n")));
+  container.after(details);
+}
+var isDataDisplayOn = () => getVariables({ type: "script" })?.[DISPLAY_SETTING_KEY] === true;
+function setDataDisplay(on) {
+  updateVariablesWith(
+    (variables) => {
+      variables[DISPLAY_SETTING_KEY] = on;
+      return variables;
+    },
+    { type: "script" }
+  );
+  renderAllDisplays();
+}
+var displayObserver;
+function stopWatchingDisplays() {
+  displayObserver?.disconnect();
+  displayObserver = null;
+}
+function watchMountedDisplays() {
+  stopWatchingDisplays();
+  if (!usesManagedChat() || !isDataDisplayOn()) return;
+  const chat = hostWindow.document.getElementById("chat");
+  if (!chat) return;
+  displayObserver = new hostWindow.MutationObserver(guarded("显示历史楼层数据", (records) => {
+    const added = /* @__PURE__ */ new Set();
+    for (const record2 of records) {
+      for (const node of record2.addedNodes) {
+        if (node.parentNode !== chat || !node.matches?.(".mes[mesid]")) continue;
+        const id = Number(node.getAttribute("mesid"));
+        if (Number.isInteger(id) && id >= 0 && id <= lastMessageId()) added.add(id);
+      }
+    }
+    for (const id of added) renderDisplay(id);
+  }));
+  displayObserver.observe(chat, { childList: true });
+}
+if (usesManagedChat()) window.addEventListener("pagehide", stopWatchingDisplays, { once: true });
+function renderAllDisplays() {
+  watchMountedDisplays();
+  $("#chat > .mes").each((_index, element) => {
+    const messageId = Number($(element).attr("mesid"));
+    if (Number.isInteger(messageId)) renderDisplay(messageId);
+  });
+}
+
+// src/runtime/declarations.js
+var readInitVar = (text) => globalThis.YAML.parse(substitudeMacros(text));
+var sameList = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
 var activeWorldbookNames = () => [...new Set(getGlobalWorldbookNames())];
 function availableBooks() {
   const known = new Set(getWorldbookNames());
@@ -3141,254 +3316,28 @@ async function scanWorldbooks({ quiet = false } = {}) {
   }
   return { decls, mentioned, problems, failed, seq, declared };
 }
-function lastMessageId() {
-  return tavern().chat.length - 1;
-}
-function readFloorVariables(messageId) {
-  const cache = state.floorCache;
-  if (cache?.has(messageId)) return cache.get(messageId);
-  const variables = getVariables({ type: "message", message_id: messageId });
-  cache?.set(messageId, variables);
-  return variables;
-}
-function withFloorCache(run) {
-  if (state.floorCache) return run();
-  state.floorCache = /* @__PURE__ */ new Map();
-  try {
-    return run();
-  } finally {
-    state.floorCache = null;
-  }
-}
-function ownRecord(variables, id) {
-  const registry = variables[REGISTRY_KEY];
-  if (!registry || !Object.hasOwn(registry, id) || !Object.hasOwn(variables, id)) return null;
-  return { data: variables[id], registration: registry[id] };
-}
-function findParentRecord(id, beforeFloor) {
-  let userFloorRecord = null;
-  for (let floor = beforeFloor - 1; floor >= 0; floor -= 1) {
-    if (isToolFloor(floor)) continue;
-    const record2 = ownRecord(readFloorVariables(floor), id);
-    if (!record2) continue;
-    if (isAssistantFloor(floor)) return { ...record2, floor };
-    userFloorRecord ??= { ...record2, floor };
-  }
-  return userFloorRecord;
-}
-function isForeignKey(variables, id) {
-  return Object.hasOwn(variables, id) && !(variables[REGISTRY_KEY] && Object.hasOwn(variables[REGISTRY_KEY], id));
-}
-function isForeignAt(floor, id) {
-  for (let index = floor; index >= 0; index -= 1) {
-    const variables = readFloorVariables(index);
-    if (Object.hasOwn(variables, id)) return isForeignKey(variables, id);
-  }
-  return false;
-}
-function parentBase(decl, floor) {
-  const parent = findParentRecord(decl.id, floor);
-  let data = parent ? conformData(decl.schema, parent.data, decl.defaultData) : structuredClone(decl.defaultData);
-  for (let index = parent ? parent.floor + 1 : 0; index < floor; index += 1) {
-    const message = isAssistantFloor(index);
-    if (!message) continue;
-    if (parent && !state.clearedIds.get(tavern().chat[index])?.has(decl.id) && !message.message.includes(statusPlaceholder(decl.id))) continue;
-    data = settleBlocks(decl, data, blocksIn(message.message)).data;
-  }
-  return data;
-}
-function writeRecords(floor, updates) {
-  if (updates.length === 0) return false;
-  const before = readFloorVariables(floor);
-  const changed = updates.some(({ id, data }) => !sameData(ownRecord(before, id)?.data, data));
-  updateVariablesWith(
-    (variables) => {
-      const registry = { ...variables[REGISTRY_KEY] ?? {} };
-      for (const { id, data } of updates) {
-        variables[id] = data;
-        registry[id] = { 协议: PROTOCOL_VERSION };
-      }
-      variables[REGISTRY_KEY] = registry;
-      return variables;
-    },
-    { type: "message", message_id: floor }
-  );
-  state.floorCache?.delete(floor);
-  return changed;
-}
-function initializeMissing(decls, floor) {
-  while (floor >= 0 && isToolFloor(floor)) floor -= 1;
-  if (floor < 0 || floor > lastMessageId() || decls.size === 0) return [];
-  const missing = withFloorCache(
-    () => [...decls.values()].filter((decl) => !isForeignAt(floor, decl.id) && !findParentRecord(decl.id, floor + 1))
-  );
-  if (missing.length === 0) return [];
-  const text = isAssistantFloor(floor)?.message;
-  const blocks = text === void 0 ? [] : blocksIn(text);
-  const updates = withFloorCache(
-    () => missing.map((decl) => {
-      return { id: decl.id, data: settleBlocks(decl, parentBase(decl, floor), blocks).data };
-    })
-  );
-  const changed = writeRecords(floor, updates);
-  if (text !== void 0 && !isGenerating()) placeStatusPlaceholders(floor, { dataChanged: changed });
-  return updates.map((update) => update.id);
-}
-function placeStatusPlaceholders(messageId, { ids, batch, dataChanged = false } = {}) {
-  if (messageId === 0) return;
-  const message = isAssistantFloor(messageId);
-  if (!message || stripStatusPlaceholders(message.message).trim() === "") return;
-  const next = withStatusPlaceholders(message.message, ids ?? registeredIdsOf(readFloorVariables(messageId)));
-  const stale = dataChanged && !isEditingFloor(messageId) && retrieveDisplayedMessage(messageId).length > 0;
-  if (next === message.message && !stale) return;
-  const update = { message_id: messageId, message: next };
-  if (batch) {
-    batch.push(update);
-    return;
-  }
-  setChatMessages([update], { refresh: "affected" }).catch((error) => {
-    logError(`第 ${messageId} 楼刷新状态栏失败`, error);
-    notifier.error(`第 ${messageId} 楼的状态栏刷新失败`, "GVU");
-  });
-}
-function stripPlaceholdersFromChat({ chat }) {
-  for (const message of chat ?? []) {
-    if (typeof message.content === "string") message.content = stripStatusPlaceholders(message.content);
-    else if (Array.isArray(message.content)) {
-      for (const part of message.content) if (typeof part?.text === "string") part.text = stripStatusPlaceholders(part.text);
-    }
-  }
-}
-function stripPlaceholdersFromText(data) {
-  if (typeof data?.prompt === "string") data.prompt = stripStatusPlaceholders(data.prompt);
-}
-function isToolFloor(id) {
-  if (!isTauriTavern()) return false;
-  const message = tavern().chat[id];
-  if (message?.role === "tool") return true;
-  if (!message?.tool_calls?.length) return false;
-  const text = message.mes?.trim();
-  return (!text || text === "...") && !message.extra?.reasoning?.trim() && !message.extra?.media?.length;
-}
-function isAssistantFloor(messageId) {
-  if (!Number.isInteger(messageId) || messageId < 0 || messageId > lastMessageId() || isToolFloor(messageId)) return null;
-  const [message] = getChatMessages(messageId);
-  return message?.role === "assistant" ? message : null;
-}
-async function onGenerationAfterCommands(type, option2, dryRun) {
-  if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
-  const byHelper = Object.keys(option2 ?? {}).length === 0;
-  if (byHelper && (state.parse && parseFloor(state.parse) >= 0 || awaitsSettling(state.round))) return;
-  if (state.parse?.request) await state.parse.request;
-  state.parse = null;
-  state.round = null;
-  const seq = ++state.roundSeq;
+async function rescanIdle() {
+  assertIdle();
   const chatKey = currentChatKey();
-  state.preparing = true;
-  try {
-    await prepareRound(type, seq, chatKey, byHelper);
-  } finally {
-    if (seq === state.roundSeq && state.preparing) {
-      state.preparing = false;
-      if (!byHelper) state.preparedAt = Date.now();
-    }
-  }
-}
-async function prepareRound(type, seq, chatKey, byHelper) {
   const scan = await scanWorldbooks();
-  if (seq !== state.roundSeq || currentChatKey() !== chatKey) return;
-  const chat = tavern().chat;
-  const last = chat.length - 1;
-  const replacesLast = type === "regenerate" ? last >= 0 && !chat[last].is_user : REPLACING_GENERATION_TYPES.has(type) && Boolean(isAssistantFloor(last));
-  const foreignFloor = type === "regenerate" && replacesLast ? last - 1 : last;
-  initializeMissing(scan.decls, replacesLast ? last - 1 : last);
-  const active = withFloorCache(() => activeDecls(scan.decls, foreignFloor));
-  withFloorCache(() => {
-    if (type === "swipe" && replacesLast && macroFloor(last) === last) resetToParent(last, active);
-    else carryToMacroFloor(foreignFloor, active);
-  });
-  const round = {
-    chatKey,
-    target: replacesLast && type !== "regenerate" ? chat[last] : null,
-    existing: new WeakSet(chat),
-    settleOnFinish: type === "continue" && replacesLast,
-    decls: active,
-    byHelper,
-    ready: true
-  };
-  if (round.target) round.swipeId = chat[last].swipe_id ?? 0;
-  state.round = round;
+  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error("聊天已切换，请重试");
+  assertIdle();
+  return chatKey;
 }
-function resetToParent(floor, active) {
-  writeRecords(floor, [...active.values()].map((decl) => ({ id: decl.id, data: parentBase(decl, floor) })));
+async function refreshDataDeclarations(chatKey) {
+  const changed = () => state.scannedVersion !== worldbookRevision || !sameList(state.scannedBooks, availableBooks());
+  if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新打开");
+  if (state.declsChat !== chatKey || changed()) await scanWorldbooks({ quiet: true });
+  if (currentChatKey() !== chatKey || state.declsChat !== chatKey || changed()) throw new Error("聊天或世界书已变化，请重新读取");
 }
-function macroFloor(floor) {
-  const { chat } = tavern();
-  const variablesAt = (index) => chat[index].variables?.[chat[index].swipe_id ?? 0];
-  while (floor >= 0 && (typeof variablesAt(floor) !== "object" || variablesAt(floor) === null)) floor -= 1;
-  return floor;
+async function readSchemaPage() {
+  const { declared, failed } = await scanWorldbooks({ quiet: true });
+  return { items: declared, failed };
 }
-function carryToMacroFloor(from, active) {
-  const floor = macroFloor(from);
-  if (floor < 0 || isToolFloor(floor)) return;
-  const settled = isAssistantFloor(floor) ? readFloorVariables(floor) : {};
-  const due = [...active.values()].filter((decl) => !ownRecord(settled, decl.id) && !isForeignAt(floor, decl.id));
-  writeRecords(floor, due.map((decl) => ({ id: decl.id, data: parentBase(decl, floor + 1) })));
-}
-function onUserMessageRendered(messageId) {
-  const floor = Number(messageId);
-  if (floor !== lastMessageId() || state.declsChat !== currentChatKey()) return;
-  initializeMissing(state.decls, floor);
-  withFloorCache(() => carryToMacroFloor(floor, state.decls));
-}
-function activeDecls(decls, foreignFloor) {
-  const active = /* @__PURE__ */ new Map();
-  for (const decl of decls.values()) {
-    if (isForeignAt(foreignFloor, decl.id)) {
-      report([`ID ${decl.id} 与其他扩展使用的变量同名，世界书“${decl.worldbook}”未加载`]);
-      continue;
-    }
-    active.set(decl.id, decl);
-  }
-  return active;
-}
-var sameList = (a4, b) => JSON.stringify(a4) === JSON.stringify(b);
-var targetFloorOf = (round) => round.target ? tavern().chat.indexOf(round.target) : -1;
-var isCardReply = (round, messageId, type) => type === "extension" && round.byHelper && Boolean(isAssistantFloor(messageId)) && !tavern().chat[messageId].extra?.media?.length;
-function matchesRound(round, messageId, type) {
-  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
-  if (NON_REPLY_TYPES.has(type) && !isCardReply(round, messageId, type)) return false;
-  const message = tavern().chat[messageId];
-  if (round.target) return message === round.target;
-  return Boolean(message) && !round.existing.has(message);
-}
-function awaitsSettling(round) {
-  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
-  if (round.target) return targetFloorOf(round) >= 0;
-  const last = lastMessageId();
-  return Boolean(isAssistantFloor(last)) && !round.existing.has(tavern().chat[last]);
-}
-function settleFloor(messageId, decls, batch) {
-  const message = isAssistantFloor(messageId);
-  if (!message || decls.size === 0) return true;
-  const blocks = blocksIn(message.message);
-  const updates = [];
-  let complete = true;
-  for (const decl of decls.values()) {
-    if (isForeignAt(messageId, decl.id)) {
-      complete = false;
-      continue;
-    }
-    const result = settleBlocks(decl, parentBase(decl, messageId), blocks);
-    reportRejections(decl.id, messageId, result.rejected);
-    for (const { operation, reason } of result.ignored) logWarn(`${decl.id} 第 ${messageId} 楼的写入值有部分被忽略：${reason}`, operation);
-    updates.push({ id: decl.id, data: result.data });
-  }
-  if (updates.length === 0) return complete;
-  const dataChanged = writeRecords(messageId, updates);
-  placeStatusPlaceholders(messageId, { batch, dataChanged });
-  return complete;
-}
+var checkDeclaration = (id, structureText2, initTexts) => parseStructureEntry(structureText2, id, initTexts.length > 0 ? initTexts : null, readInitVar);
+
+// src/runtime/recheck.js
+var TOUCHED_POLL_MS = 1e3;
 function ensureFloorConsistent(messageId) {
   return withFloorCache(() => {
     if (!isAssistantFloor(messageId) || state.decls.size === 0 || state.declsChat !== currentChatKey()) return false;
@@ -3447,24 +3396,6 @@ function recheckFloor(messageId) {
   if (ensureFloorConsistent(messageId)) warnIfLaterFloorsDepend(messageId);
   renderDisplay(messageId);
 }
-function onGenerationFinished() {
-  state.preparedAt = 0;
-  const round = state.round;
-  if (round?.settleOnFinish && round.chatKey === currentChatKey()) {
-    const floor = targetFloorOf(round);
-    if (floor >= 0) settleRound(round, floor);
-  }
-  processTouched();
-}
-function onGenerationStopped(generationId) {
-  if (state.parse?.request && (generationId === void 0 || generationId === state.parse.id)) state.parse.stopped = true;
-  if (state.preparing) {
-    state.preparing = false;
-    state.round = null;
-    state.roundSeq += 1;
-  }
-  onGenerationFinished();
-}
 function processTouched() {
   const chatKey = currentChatKey();
   if (state.declsChat !== chatKey) return;
@@ -3477,34 +3408,83 @@ function processTouched() {
     renderDisplay(index);
   }
 }
-function settleRound(round, messageId) {
-  if (round.target) {
-    const target2 = tavern().chat[messageId];
-    if (round.lost || target2 !== round.target || (target2.swipe_id ?? 0) !== round.swipeId) {
-      if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选回复有变化，GVU 没有结算这次回复，请核对数据`]);
-      ensureFloorConsistent(messageId);
-      return false;
-    }
-  }
-  withFloorCache(() => settleFloor(messageId, round.decls));
-  return true;
-}
-async function onMessageReceived(messageId, type) {
-  if (SKIPPED_GENERATION_TYPES.has(type) || isToolFloor(messageId)) return;
-  if (!NON_REPLY_TYPES.has(type)) await tidyReply(messageId);
+function onMessageUpdated(id) {
+  const floor = Number(id);
+  const message = tavern().chat[floor];
+  if (!message || isPendingSwipe(message)) return;
   const round = state.round;
-  if (matchesRound(round, messageId, type)) {
-    state.round = null;
-    state.preparedAt = 0;
-    state.touched.delete(tavern().chat[messageId]);
-    if (settleRound(round, messageId) && readExtraModel().enabled) queueParse(messageId, round.decls);
-  } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
-    ensureFloorConsistent(messageId);
+  const chatKey = currentChatKey();
+  if (round?.settleOnFinish && round.target === message && round.chatKey === chatKey && (state.preparedAt === 0 || !hostIsGenerating())) {
+    round.settleOnFinish = false;
   }
-  renderDisplay(messageId);
-  if (type === "extension") await parseReply(messageId);
+  if (!isGenerating() && state.decls.size > 0 && state.declsChat === chatKey) {
+    const ids = registeredIdsOf(readFloorVariables(floor));
+    if (ids.some((id2) => state.decls.has(id2))) placeStatusPlaceholders(floor, { ids });
+  }
+  renderDisplay(floor);
 }
-var isParsing = () => Boolean(state.parse?.request) && state.parse.chatKey === currentChatKey();
+var refreshChat = guarded("切换聊天", async () => {
+  const chatKey = currentChatKey();
+  const scan = await scanWorldbooks();
+  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) return;
+  if (!isGenerating()) processTouched();
+  recheckFloor(lastMessageId());
+  if (!isGenerating()) initializeMissing(scan.decls, lastMessageId());
+  renderAllDisplays();
+});
+
+// src/extra-model.js
+var SETTINGS_KEY = "gvu_extra_model";
+var DEFAULTS = { enabled: false, url: "", key: "", model: "" };
+var HISTORY_FLOORS = 2;
+var PROVIDER_DEFAULTS = Object.fromEntries(
+  ["max_tokens", "temperature", "frequency_penalty", "presence_penalty", "top_p", "top_k"].map((name) => [name, "unset"])
+);
+var MAX_ERROR_LENGTH = 200;
+var TASK = `你的任务是更新变量，不是续写剧情，也不扮演任何角色。
+上文列出的变量数据，是最后一条回复发生之前的状态。请按上文的更新条例分析最后一条回复带来的变化，并按条例规定的格式输出更新块。
+条例要求更新的每个 ID 各输出一个完整的 <GlobalUpdateVariable_ID> 块，没有变化时补丁写 []。除更新块外不输出任何内容。`;
+var readExtraModel = () => ({ ...DEFAULTS, ...tavern().extensionSettings?.[SETTINGS_KEY] });
+function writeExtraModel(changes) {
+  const context = tavern();
+  context.extensionSettings[SETTINGS_KEY] = { ...readExtraModel(), ...changes };
+  context.saveSettingsDebounced();
+}
+function customApi() {
+  const { url, key, model } = readExtraModel();
+  if (!url) return model ? { model } : void 0;
+  if (!model) throw new Error("请先在模型解析页填写模型");
+  return { ...PROVIDER_DEFAULTS, apiurl: url, key, model };
+}
+function errorText(error) {
+  const text = String(error?.message ?? error);
+  const { key } = readExtraModel();
+  return (key ? text.replaceAll(key, "***") : text).slice(0, MAX_ERROR_LENGTH);
+}
+async function requestUpdate(generationId) {
+  return await generateRaw({
+    generation_id: generationId,
+    user_input: "请输出更新块。",
+    max_chat_history: HISTORY_FLOORS,
+    custom_api: customApi(),
+    ordered_prompts: [
+      "persona_description",
+      "char_description",
+      "world_info_before",
+      "world_info_after",
+      "chat_history",
+      { role: "system", content: TASK },
+      "user_input"
+    ]
+  });
+}
+function listModels() {
+  const { url, key } = readExtraModel();
+  return getModelList({ apiurl: url, key });
+}
+
+// src/runtime/extra-parse.js
+var PARSE_ATTEMPTS = 3;
 var splitDecls = (decls) => new Map([...decls].filter(([, decl]) => decl.split));
 function createParse(messageId, decls) {
   const message = tavern().chat[messageId];
@@ -3629,6 +3609,211 @@ async function parseLatest() {
   else if (parse.updated) notifier.success(`已重新解析第 ${floor} 楼的变量`, "GVU");
   await tavern().saveChat();
 }
+
+// src/tidy.js
+var COMMENT = /<!--[\s\S]*?-->/g;
+var TAG_NAME = "[A-Za-z\\u4e00-\\u9fff][\\w\\u4e00-\\u9fff-]*";
+var TAG_ATTRS = "(?:\\s[^<>\\n]*)?";
+var TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRS}>[^<>\\n]+</\\1>|</?${TAG_NAME}${TAG_ATTRS}/?>`, "g");
+var CODE_OR_PATCH = /(```[\s\S]*?```|(?<=<UpdateVariable>)[\s\S]*?(?=<\/UpdateVariable>)|(?<=<(?:GVU)?JSONPatch>)[\s\S]*?(?=<\/(?:GVU)?JSONPatch>))/i;
+var CODE_PATCH_OR_COMMENT = new RegExp(`(${CODE_OR_PATCH.source.slice(1, -1)}|<!--[\\s\\S]*?-->)`, "i");
+var HTML_TAGS = new Set(
+  `a abbr audio b bdi bdo big blockquote body br button caption center cite code col colgroup dd del details dfn div dl dt
+  em fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label
+  legend li link main mark meta nav ol optgroup option p pre progress q rp rt ruby s samp script section select small
+  source span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr tt u
+  ul var video`.split(/\s+/)
+);
+function putOnOwnLine(text, pattern, protectedPattern, shouldMove = () => true) {
+  const ranges = [...text.matchAll(new RegExp(protectedPattern.source, "gi"))].map((m3) => [m3.index, m3.index + m3[0].length]);
+  const movable = (match, offset) => !ranges.some(([start, end]) => offset >= start && offset < end) && shouldMove(match);
+  const sticky = new RegExp(pattern.source, "y");
+  const startsWithTarget = (position) => {
+    sticky.lastIndex = position;
+    const next = sticky.exec(text);
+    return next !== null && movable(next[0], position);
+  };
+  return text.replace(pattern, (match, ...args) => {
+    const offset = args.at(-2);
+    if (!movable(match, offset)) return match;
+    const end = offset + match.length;
+    const lineBefore = text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset);
+    const lineEnd = text.indexOf("\n", end);
+    const lineAfter = text.slice(end, lineEnd === -1 ? void 0 : lineEnd);
+    const before = lineBefore.trim() ? "\n" : "";
+    const nextContent = end + lineAfter.length - lineAfter.trimStart().length;
+    const after = lineAfter.trim() && !startsWithTarget(nextContent) ? "\n" : "";
+    return before + match + after;
+  });
+}
+var isCustomTag = (tag) => !HTML_TAGS.has(tag.match(/^<\/?([^\s/>]+)/)[1].toLowerCase());
+var fixLiteralNewlines = (text) => text.split(CODE_OR_PATCH).map((part, index) => index % 2 ? part : part.replace(/\\n(\r?\n)?/g, "\n")).join("");
+var isolateComments = (text) => putOnOwnLine(text, COMMENT, CODE_OR_PATCH);
+var tagsOnOwnLine = (text) => putOnOwnLine(text, TAG, CODE_PATCH_OR_COMMENT, isCustomTag);
+var TIDY_RULES = [
+  { key: "gvu_tidy_newlines", label: "\\n 转为换行", run: fixLiteralNewlines },
+  { key: "gvu_tidy_comments", label: "HTML 注释单独成行", run: isolateComments },
+  { key: "gvu_tidy_tags", label: "标签各占一行", run: tagsOnOwnLine }
+];
+function tidyText(text, enabled = () => true) {
+  return TIDY_RULES.filter((rule) => enabled(rule.key)).reduce((current2, rule) => rule.run(current2), text);
+}
+
+// src/runtime/round.js
+var SKIPPED_GENERATION_TYPES = /* @__PURE__ */ new Set(["quiet", "impersonate"]);
+var REPLACING_GENERATION_TYPES = /* @__PURE__ */ new Set(["swipe", "continue"]);
+var NON_REPLY_TYPES = /* @__PURE__ */ new Set(["command", "first_message", "extension"]);
+function stripPlaceholdersFromChat({ chat }) {
+  for (const message of chat ?? []) {
+    if (typeof message.content === "string") message.content = stripStatusPlaceholders(message.content);
+    else if (Array.isArray(message.content)) {
+      for (const part of message.content) if (typeof part?.text === "string") part.text = stripStatusPlaceholders(part.text);
+    }
+  }
+}
+function stripPlaceholdersFromText(data) {
+  if (typeof data?.prompt === "string") data.prompt = stripStatusPlaceholders(data.prompt);
+}
+async function onGenerationAfterCommands(type, option2, dryRun) {
+  if (dryRun || SKIPPED_GENERATION_TYPES.has(type)) return;
+  const byHelper = Object.keys(option2 ?? {}).length === 0;
+  if (byHelper && (state.parse && parseFloor(state.parse) >= 0 || awaitsSettling(state.round))) return;
+  if (state.parse?.request) await state.parse.request;
+  state.parse = null;
+  state.round = null;
+  const seq = ++state.roundSeq;
+  const chatKey = currentChatKey();
+  state.preparing = true;
+  try {
+    await prepareRound(type, seq, chatKey, byHelper);
+  } finally {
+    if (seq === state.roundSeq && state.preparing) {
+      state.preparing = false;
+      if (!byHelper) state.preparedAt = Date.now();
+    }
+  }
+}
+async function prepareRound(type, seq, chatKey, byHelper) {
+  const scan = await scanWorldbooks();
+  if (seq !== state.roundSeq || currentChatKey() !== chatKey) return;
+  const chat = tavern().chat;
+  const last = chat.length - 1;
+  const replacesLast = type === "regenerate" ? last >= 0 && !chat[last].is_user : REPLACING_GENERATION_TYPES.has(type) && Boolean(isAssistantFloor(last));
+  const foreignFloor = type === "regenerate" && replacesLast ? last - 1 : last;
+  initializeMissing(scan.decls, replacesLast ? last - 1 : last);
+  const active = withFloorCache(() => activeDecls(scan.decls, foreignFloor));
+  withFloorCache(() => {
+    if (type === "swipe" && replacesLast && macroFloor(last) === last) resetToParent(last, active);
+    else carryToMacroFloor(foreignFloor, active);
+  });
+  const round = {
+    chatKey,
+    target: replacesLast && type !== "regenerate" ? chat[last] : null,
+    existing: new WeakSet(chat),
+    settleOnFinish: type === "continue" && replacesLast,
+    decls: active,
+    byHelper,
+    ready: true
+  };
+  if (round.target) round.swipeId = chat[last].swipe_id ?? 0;
+  state.round = round;
+}
+function onUserMessageRendered(messageId) {
+  const floor = Number(messageId);
+  if (floor !== lastMessageId() || state.declsChat !== currentChatKey()) return;
+  initializeMissing(state.decls, floor);
+  withFloorCache(() => carryToMacroFloor(floor, state.decls));
+}
+var targetFloorOf = (round) => round.target ? tavern().chat.indexOf(round.target) : -1;
+var isCardReply = (round, messageId, type) => type === "extension" && round.byHelper && Boolean(isAssistantFloor(messageId)) && !tavern().chat[messageId].extra?.media?.length;
+function matchesRound(round, messageId, type) {
+  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
+  if (NON_REPLY_TYPES.has(type) && !isCardReply(round, messageId, type)) return false;
+  const message = tavern().chat[messageId];
+  if (round.target) return message === round.target;
+  return Boolean(message) && !round.existing.has(message);
+}
+function awaitsSettling(round) {
+  if (!round?.ready || round.chatKey !== currentChatKey()) return false;
+  if (round.target) return targetFloorOf(round) >= 0;
+  const last = lastMessageId();
+  return Boolean(isAssistantFloor(last)) && !round.existing.has(tavern().chat[last]);
+}
+function onGenerationFinished() {
+  state.preparedAt = 0;
+  const round = state.round;
+  if (round?.settleOnFinish && round.chatKey === currentChatKey()) {
+    const floor = targetFloorOf(round);
+    if (floor >= 0) settleRound(round, floor);
+  }
+  processTouched();
+}
+function onGenerationStopped(generationId) {
+  if (state.parse?.request && (generationId === void 0 || generationId === state.parse.id)) state.parse.stopped = true;
+  if (state.preparing) {
+    state.preparing = false;
+    state.round = null;
+    state.roundSeq += 1;
+  }
+  onGenerationFinished();
+}
+function settleRound(round, messageId) {
+  if (round.target) {
+    const target2 = tavern().chat[messageId];
+    if (round.lost || target2 !== round.target || (target2.swipe_id ?? 0) !== round.swipeId) {
+      if (round.decls.size > 0) report([`第 ${messageId} 楼生成期间候选回复有变化，GVU 没有结算这次回复，请核对数据`]);
+      ensureFloorConsistent(messageId);
+      return false;
+    }
+  }
+  withFloorCache(() => settleFloor(messageId, round.decls));
+  return true;
+}
+async function onMessageReceived(messageId, type) {
+  if (SKIPPED_GENERATION_TYPES.has(type) || isToolFloor(messageId)) return;
+  if (!NON_REPLY_TYPES.has(type)) await tidyReply(messageId);
+  const round = state.round;
+  if (matchesRound(round, messageId, type)) {
+    state.round = null;
+    state.preparedAt = 0;
+    state.touched.delete(tavern().chat[messageId]);
+    if (settleRound(round, messageId) && readExtraModel().enabled) queueParse(messageId, round.decls);
+  } else if (!round || round.chatKey !== currentChatKey() || !isGenerating()) {
+    ensureFloorConsistent(messageId);
+  }
+  renderDisplay(messageId);
+  if (type === "extension") await parseReply(messageId);
+}
+async function tidyReply(messageId) {
+  const message = isAssistantFloor(messageId);
+  if (!message) return;
+  const next = tidyText(message.message, isTidyOn);
+  if (next !== message.message) await setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" });
+}
+var isTidyOn = (key) => getVariables({ type: "script" })?.[key] !== false;
+function setTidy(key, on) {
+  updateVariablesWith(
+    (variables) => {
+      variables[key] = on;
+      return variables;
+    },
+    { type: "script" }
+  );
+}
+function onSwipeDeleted({ messageId, swipeId }) {
+  const round = state.round;
+  if (round?.target && round.chatKey === currentChatKey() && targetFloorOf(round) === messageId) {
+    if (swipeId < round.swipeId) round.swipeId -= 1;
+    else if (swipeId === round.swipeId) round.lost = true;
+  }
+  const message = tavern().chat[messageId];
+  if (message) state.shiftedFrom.set(message, Math.min(swipeId, state.shiftedFrom.get(message) ?? Infinity));
+  if (message && Array.isArray(message.swipes) && message.mes !== message.swipes[message.swipe_id ?? 0]) return;
+  recheckFloor(messageId);
+}
+
+// src/runtime/maintenance.js
+var CLEAR_SAVE_ATTEMPTS = 3;
 async function readMentionedIds() {
   const names = activeWorldbookNames();
   const context = tavern();
@@ -3736,18 +3921,6 @@ async function retryClearSave(chatKey) {
   if (ids.length === 0 || currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新打开");
   return (await clearStoredIds(ids, chatKey)).saved;
 }
-function assertIdle() {
-  if (isGenerating()) throw new Error("正在生成回复，请在生成结束后再试");
-  if (state.declsChat !== currentChatKey()) throw new Error("世界书尚未读取完成，请稍后再试");
-}
-async function rescanIdle() {
-  assertIdle();
-  const chatKey = currentChatKey();
-  const scan = await scanWorldbooks();
-  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) throw new Error("聊天已切换，请重试");
-  assertIdle();
-  return chatKey;
-}
 async function replayFloors(start) {
   const chatKey = await rescanIdle();
   const last = lastMessageId();
@@ -3770,20 +3943,6 @@ async function replayFloors(start) {
   }
   await tavern().saveChat();
   return { floors };
-}
-function refreshCopies(floor) {
-  if (isToolFloor(floor)) return;
-  const variables = readFloorVariables(floor);
-  const updates = [...state.decls.values()].filter((decl) => ownRecord(variables, decl.id)).map((decl) => [decl.id, parentBase(decl, floor)]);
-  if (updates.length === 0) return;
-  updateVariablesWith(
-    (current2) => {
-      for (const [id, data] of updates) current2[id] = data;
-      return current2;
-    },
-    { type: "message", message_id: floor }
-  );
-  state.floorCache?.delete(floor);
 }
 async function clearOldFloors() {
   assertIdle();
@@ -3810,19 +3969,11 @@ async function reloadInitialData() {
   renderAllDisplays();
   return { loaded: [...scan.decls.keys()], initialized, problems: scan.problems };
 }
+
+// src/runtime/data-page.js
 var STALE_MESSAGE = "回复已变化，请重新修改";
 var FOREIGN_MESSAGE = "与其他扩展的变量同名，不能修改";
 var staleError = () => Object.assign(new Error(STALE_MESSAGE), { stale: true });
-async function refreshDataDeclarations(chatKey) {
-  const changed = () => state.scannedVersion !== worldbookRevision || !sameList(state.scannedBooks, availableBooks());
-  if (currentChatKey() !== chatKey) throw new Error("聊天已切换，请重新打开");
-  if (state.declsChat !== chatKey || changed()) await scanWorldbooks({ quiet: true });
-  if (currentChatKey() !== chatKey || state.declsChat !== chatKey || changed()) throw new Error("聊天或世界书已变化，请重新读取");
-}
-function latestAssistantFloor() {
-  for (let floor = lastMessageId(); floor >= 0; floor -= 1) if (isAssistantFloor(floor)) return floor;
-  return -1;
-}
 function latestData(decl, floor, blocks) {
   const record2 = floor >= 0 ? ownRecord(readFloorVariables(floor), decl.id) : findParentRecord(decl.id, lastMessageId() + 1);
   if (record2) return conformData(decl.schema, record2.data, decl.defaultData);
@@ -3890,12 +4041,6 @@ function readDebugInfo() {
     return { chat: true, ready, floor, ids, problems: [...state.reported], blocks };
   });
 }
-async function readSchemaPage() {
-  const { declared, failed } = await scanWorldbooks({ quiet: true });
-  return { items: declared, failed };
-}
-var checkDeclaration = (id, structureText2, initTexts) => parseStructureEntry(structureText2, id, initTexts.length > 0 ? initTexts : null, readInitVar);
-var isEditingFloor = (floor) => $(`#chat .mes[mesid="${floor}"] #curEditTextarea`).length > 0;
 function prepareManualWrite(id, snapshot) {
   assertIdle();
   if (snapshot?.chatKey !== currentChatKey()) throw new Error("聊天已切换，请重新打开");
@@ -3968,126 +4113,8 @@ async function saveManualEdit(id, desired, snapshot, origins) {
   await writeEdit(target2, edit, parent, snapshot);
   return { floor, data: edit.data, adjusted: edit.adjusted };
 }
-function ensureStyle() {
-  if ($(`#${STYLE_ID}`).length > 0) return;
-  $("head").append(
-    $("<style>", { id: STYLE_ID }).text(`
-.${DISPLAY_CLASS} { margin-top: 6px; font-size: 0.85em; opacity: 0.85; }
-.${DISPLAY_CLASS} summary { cursor: pointer; user-select: none; }
-.${DISPLAY_CLASS} pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-all; font-size: 0.95em; }
-`)
-  );
-}
-function renderDisplay(messageId) {
-  const container = retrieveDisplayedMessage(messageId);
-  if (container.length === 0) return;
-  container.siblings(`.${DISPLAY_CLASS}`).remove();
-  if (!isDataDisplayOn() || !isAssistantFloor(messageId) || state.declsChat !== currentChatKey()) return;
-  const variables = readFloorVariables(messageId);
-  const sections = [];
-  for (const decl of state.decls.values()) {
-    const record2 = ownRecord(variables, decl.id);
-    if (record2) sections.push([`[${decl.id}]`, ...renderData(decl.schema, record2.data)].join("\n"));
-  }
-  if (sections.length === 0) return;
-  ensureStyle();
-  const details = $("<details>", { class: DISPLAY_CLASS }).append($("<summary>").text("GVU")).append($("<pre>").text(sections.join("\n\n")));
-  container.after(details);
-}
-async function tidyReply(messageId) {
-  const message = isAssistantFloor(messageId);
-  if (!message) return;
-  const next = tidyText(message.message, isTidyOn);
-  if (next !== message.message) await setChatMessages([{ message_id: messageId, message: next }], { refresh: "affected" });
-}
-var isTidyOn = (key) => getVariables({ type: "script" })?.[key] !== false;
-function setTidy(key, on) {
-  updateVariablesWith(
-    (variables) => {
-      variables[key] = on;
-      return variables;
-    },
-    { type: "script" }
-  );
-}
-var isDataDisplayOn = () => getVariables({ type: "script" })?.[DISPLAY_SETTING_KEY] === true;
-function setDataDisplay(on) {
-  updateVariablesWith(
-    (variables) => {
-      variables[DISPLAY_SETTING_KEY] = on;
-      return variables;
-    },
-    { type: "script" }
-  );
-  renderAllDisplays();
-}
-var displayObserver;
-function stopWatchingDisplays() {
-  displayObserver?.disconnect();
-  displayObserver = null;
-}
-function watchMountedDisplays() {
-  stopWatchingDisplays();
-  if (!usesManagedChat() || !isDataDisplayOn()) return;
-  const chat = hostWindow.document.getElementById("chat");
-  if (!chat) return;
-  displayObserver = new hostWindow.MutationObserver(guarded("显示历史楼层数据", (records) => {
-    const added = /* @__PURE__ */ new Set();
-    for (const record2 of records) {
-      for (const node of record2.addedNodes) {
-        if (node.parentNode !== chat || !node.matches?.(".mes[mesid]")) continue;
-        const id = Number(node.getAttribute("mesid"));
-        if (Number.isInteger(id) && id >= 0 && id <= lastMessageId()) added.add(id);
-      }
-    }
-    for (const id of added) renderDisplay(id);
-  }));
-  displayObserver.observe(chat, { childList: true });
-}
-if (usesManagedChat()) window.addEventListener("pagehide", stopWatchingDisplays, { once: true });
-function renderAllDisplays() {
-  watchMountedDisplays();
-  $("#chat > .mes").each((_index, element) => {
-    const messageId = Number($(element).attr("mesid"));
-    if (Number.isInteger(messageId)) renderDisplay(messageId);
-  });
-}
-function onMessageUpdated(id) {
-  const floor = Number(id);
-  const message = tavern().chat[floor];
-  if (!message || isPendingSwipe(message)) return;
-  const round = state.round;
-  const chatKey = currentChatKey();
-  if (round?.settleOnFinish && round.target === message && round.chatKey === chatKey && (state.preparedAt === 0 || !hostIsGenerating())) {
-    round.settleOnFinish = false;
-  }
-  if (!isGenerating() && state.decls.size > 0 && state.declsChat === chatKey) {
-    const ids = registeredIdsOf(readFloorVariables(floor));
-    if (ids.some((id2) => state.decls.has(id2))) placeStatusPlaceholders(floor, { ids });
-  }
-  renderDisplay(floor);
-}
-function guarded(name, handler) {
-  return async (...args) => {
-    try {
-      await handler(...args);
-    } catch (error) {
-      logError(`${name}失败`, error);
-      notifier.error(`${name}失败：${readableReason(error)}`, "GVU");
-    }
-  };
-}
-function onSwipeDeleted({ messageId, swipeId }) {
-  const round = state.round;
-  if (round?.target && round.chatKey === currentChatKey() && targetFloorOf(round) === messageId) {
-    if (swipeId < round.swipeId) round.swipeId -= 1;
-    else if (swipeId === round.swipeId) round.lost = true;
-  }
-  const message = tavern().chat[messageId];
-  if (message) state.shiftedFrom.set(message, Math.min(swipeId, state.shiftedFrom.get(message) ?? Infinity));
-  if (message && Array.isArray(message.swipes) && message.mes !== message.swipes[message.swipe_id ?? 0]) return;
-  recheckFloor(messageId);
-}
+
+// src/runtime.js
 eventOn(tavern_events.GENERATION_AFTER_COMMANDS, guarded("生成前准备", onGenerationAfterCommands));
 eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY, stripPlaceholdersFromChat);
 eventOn(tavern_events.GENERATE_AFTER_COMBINE_PROMPTS, stripPlaceholdersFromText);
@@ -4104,15 +4131,6 @@ eventOn(tavern_events.WORLDINFO_ENTRIES_LOADED, routeEntries);
 eventOn(tavern_events.WORLD_INFO_ACTIVATED, onEntriesActivated);
 eventOn(tavern_events.GENERATE_AFTER_DATA, onPromptBuilt);
 eventOn(tavern_events.MORE_MESSAGES_LOADED, guarded("显示数据", renderAllDisplays));
-var refreshChat = guarded("切换聊天", async () => {
-  const chatKey = currentChatKey();
-  const scan = await scanWorldbooks();
-  if (scan.seq !== state.scanSeq || currentChatKey() !== chatKey) return;
-  if (!isGenerating()) processTouched();
-  recheckFloor(lastMessageId());
-  if (!isGenerating()) initializeMissing(scan.decls, lastMessageId());
-  renderAllDisplays();
-});
 eventOn(tavern_events.CHAT_CHANGED, () => {
   if (state.parse?.request && state.parse.chatKey !== currentChatKey()) stopGenerationById(state.parse.id);
 });

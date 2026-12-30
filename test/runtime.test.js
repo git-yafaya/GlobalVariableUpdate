@@ -1,6 +1,16 @@
 // 运行时测试：用假的酒馆助手全局函数按 SillyTavern 的事件顺序驱动，核对初始化、结算和重算楼层。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+
+// 每次 setup 载入一份新的运行时：runtime/ 下的模块跟随 runtime.js 的 ?instance 参数，各实例的状态互不影响
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    const instance = /\?instance=\d+$/.exec(context.parentURL ?? '')?.[0];
+    return instance && resolved.url.includes('/src/runtime/') ? { ...resolved, url: resolved.url + instance } : resolved;
+  },
+});
 
 const STRUCTURE = id => JSON.stringify({ x: 'int', 列表: 'str[]' });
 const INIT = JSON.stringify({ x: 1 });

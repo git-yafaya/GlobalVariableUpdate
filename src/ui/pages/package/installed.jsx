@@ -1,7 +1,8 @@
-// 包页主视图“已安装”：按导入记录列出每个包的世界书和正则，标出已不存在的项；可从记录中移除。
+// 包页主视图“已安装”：按导入记录列出每个包的世界书和正则，标出已不存在的项；可连同世界书和正则一起删除，或只移除记录。
 import { useEffect, useState } from 'preact/hooks';
-import { loadInstalled, locationLabel, removeRecord } from '../../../package-io.js';
+import { loadInstalled, locationLabel, planRemoval, removePackage, removeRecord } from '../../../package-io.js';
 import { guarded } from '../../../runtime.js';
+import { notifier } from '../../../toast.js';
 import { usePanel } from '../../context.js';
 import { Icon } from '../../icons.jsx';
 import { Banner, Button, Empty, Menu, Skeleton, cx } from '../../kit.jsx';
@@ -29,7 +30,18 @@ function Chips({ items }) {
   );
 }
 
-function PackageCard({ card, onRemove }) {
+/** 删除前的说明：要删什么、留下什么，以及对聊天的影响。 */
+function removalBody({ books, regexes, kept }) {
+  const lines = [];
+  if (books.length > 0) lines.push(`世界书：${books.join('、')}`);
+  if (regexes.length > 0) lines.push(`正则：${regexes.map(regex => regex.名称).join('、')}`);
+  if (kept.length > 0) lines.push(`保留（之后导入的包也在使用）：${kept.join('、')}`);
+  lines.push('', '导入后对它们的修改一并删除，无法恢复。聊天内容和 GVU 数据保留。');
+  if (regexes.length > 0) lines.push('隐藏更新块的正则删除后，旧回复中的更新块会显示出来。');
+  return lines.join('\n');
+}
+
+function PackageCard({ card, deleting, busy, onDelete, onForget }) {
   const { record } = card;
   const meta = [record.版本, record.作者].filter(Boolean).join(' · ');
   return (
@@ -39,8 +51,15 @@ function PackageCard({ card, onRemove }) {
           <span class="pk-card-name">{card.name}</span>
           {meta && <span class="pk-card-meta">{meta}</span>}
         </div>
-        <span class="pk-card-time num">{formatTime(record.时间)}</span>
-        <Menu label={`${card.name}的更多操作`} title={card.name} items={[{ label: '从记录中移除', icon: 'trash', danger: true, onSelect: onRemove }]} />
+        <span class="pk-card-time num" role={deleting ? 'status' : undefined}>{deleting ? '正在删除' : formatTime(record.时间)}</span>
+        <Menu
+          label={`${card.name}的更多操作`}
+          title={card.name}
+          items={[
+            { label: '仅移除记录', icon: 'x', disabled: busy, onSelect: onForget },
+            { label: '删除世界书和正则', icon: 'trash', danger: true, disabled: busy, onSelect: onDelete },
+          ]}
+        />
       </header>
       <ul class="pk-lines">
         {card.books.map(book => (
@@ -68,11 +87,12 @@ function PackageCard({ card, onRemove }) {
   );
 }
 
-/** @param {{onImport: () => void, onCreate: () => void}} props */
-export function InstalledView({ onImport, onCreate }) {
+/** @param {{onImport: () => void, onCreate: () => void, onBusy: (on: boolean) => void}} props */
+export function InstalledView({ onImport, onCreate, onBusy }) {
   const { confirm, layout } = usePanel();
   const [cards, setCards] = useState(null);
   const [failure, setFailure] = useState(null);
+  const [deleting, setDeleting] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -85,20 +105,40 @@ export function InstalledView({ onImport, onCreate }) {
     };
   }, []);
 
-  const remove = guarded('移除记录', async name => {
-    const ok = await confirm({ title: `从记录中移除“${name}”？`, body: '世界书和正则不会被删除。', confirmLabel: '移除', danger: true });
+  const forget = guarded('移除记录', async (name, body = '世界书和正则不会被删除。') => {
+    const ok = await confirm({ title: `从记录中移除“${name}”？`, body, confirmLabel: '移除', danger: true });
     if (!ok) return;
     removeRecord(name);
     setCards(list => list.filter(card => card.name !== name));
   });
 
+  const remove = guarded('删除包', async name => {
+    const plan = await planRemoval(name);
+    if (plan.books.length + plan.regexes.length === 0) {
+      await forget(name, plan.kept.length > 0 ? '世界书和正则由之后导入的包使用，不会被删除。' : '世界书和正则均已不存在。');
+      return;
+    }
+    if (!(await confirm({ title: `删除“${name}”？`, body: removalBody(plan), confirmLabel: '删除', danger: true }))) return;
+    setDeleting(name);
+    onBusy(true);
+    try {
+      const notices = await removePackage(name, plan);
+      notifier.success(`已删除“${name}”`, 'GVU');
+      for (const notice of notices) notifier.warning(notice, 'GVU');
+    } finally {
+      onBusy(false);
+      setDeleting(null);
+      setCards(await loadInstalled());
+    }
+  });
+
   const createButton = (
-    <Button icon="plus" onClick={onCreate}>
+    <Button icon="plus" disabled={deleting !== null} onClick={onCreate}>
       新建包
     </Button>
   );
   const importButton = (
-    <Button kind="primary" icon="in" onClick={onImport}>
+    <Button kind="primary" icon="in" disabled={deleting !== null} onClick={onImport}>
       导入
     </Button>
   );
@@ -125,7 +165,16 @@ export function InstalledView({ onImport, onCreate }) {
       </Empty>
     );
   }
-  else content = cards.map(card => <PackageCard key={card.name} card={card} onRemove={() => remove(card.name)} />);
+  else content = cards.map(card => (
+    <PackageCard
+      key={card.name}
+      card={card}
+      deleting={deleting === card.name}
+      busy={deleting !== null}
+      onDelete={() => remove(card.name)}
+      onForget={() => forget(card.name)}
+    />
+  ));
   return (
     <Page crumb={['GVU 包']} actions={actions}>
       {content}

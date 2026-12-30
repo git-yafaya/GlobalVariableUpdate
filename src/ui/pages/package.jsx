@@ -1,4 +1,4 @@
-// 包页：主视图“已安装”，子流程“导入”和“新建包”。负责在三者之间切换、选择或拖入包文件，以及导入写入期间拦截离开。
+// 包页：主视图“已安装”，子流程“导入”和“新建包”。负责在三者之间切换、选择或拖入包文件，以及导入和删除期间拦截离开。
 import { useRef, useState } from 'preact/hooks';
 import { notifier } from '../../toast.js';
 import { usePanel } from '../context.js';
@@ -31,7 +31,7 @@ export function PackagePage() {
     setLeaveGuard(
       on
         ? async () => {
-            notifier.info('正在导入，请稍候', 'GVU');
+            notifier.info('操作尚未完成，请稍候', 'GVU');
             return false;
           }
         : null,
@@ -68,7 +68,7 @@ export function PackagePage() {
   let view;
   if (flow.kind === 'import') view = <ImportFlow key={flow.id} file={flow.file} onPick={pickFile} onExit={home} onBusy={onBusy} />;
   else if (flow.kind === 'pack') view = <PackFlow onExit={home} />;
-  else view = <InstalledView onImport={pickFile} onCreate={() => setFlow({ kind: 'pack' })} />;
+  else view = <InstalledView onImport={pickFile} onCreate={() => setFlow({ kind: 'pack' })} onBusy={onBusy} />;
   return (
     <div class={cx('pk-root', dragging && 'is-drop')} {...dropHandlers}>
       {view}

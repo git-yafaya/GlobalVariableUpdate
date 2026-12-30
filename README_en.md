@@ -76,7 +76,7 @@ Click "GVU 面板" in the magic wand menu to open the panel (the interface is in
 | Page | Purpose |
 | --- | --- |
 | 变量 (Variables) | View the GVU data in the current chat, edit the data of the latest reply, run maintenance, and clear data left by unmounted worldbooks |
-| GVU 包 (GVU packages) | Review imported GVU packages; import a GVU package, with regexes placed globally, in the current preset, or in the current character; create a package: pick worldbooks and regexes, set their pairing, and generate a GVU package (a JSON file) |
+| GVU 包 (GVU packages) | Review imported GVU packages, or delete one together with its worldbooks and regexes; import a GVU package, with regexes placed globally, in the current preset, or in the current character; create a package: pick worldbooks and regexes, set their pairing, and generate a GVU package (a JSON file) |
 | 世界书 (Worldbooks) | Lists the enabled global worldbooks; sort entries into categories and turn them on or off by category or one by one. Toggles change the worldbook itself, so they apply to every chat that uses it |
 | 模型解析 (Model parsing) | Turn on the separate model for updates and set its API URL, key, and model; left blank, it uses SillyTavern's main model |
 | 结构 (Structure) | For worldbook authors, shown after turning it on in 设置 (Settings): edit each ID's structure and initial variables visually or as source, and save them back to the worldbook; you can also save them to another worldbook, or import, copy, and export them as JSON |

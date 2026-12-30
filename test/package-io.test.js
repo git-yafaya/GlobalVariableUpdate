@@ -10,7 +10,7 @@ import { MAX_PACKAGE_BYTES, buildPackage, validatePackage } from '../src/package
 // SillyTavern 的世界书模块：写入后 GVU 会刷新它的缓存
 const tavernRoot = mkdtempSync(join(tmpdir(), 'gvu-tavern-'));
 mkdirSync(join(tavernRoot, 'scripts'));
-writeFileSync(join(tavernRoot, 'scripts', 'world-info.js'), 'export const worldInfoCache = new Map(), world_names = [], selected_world_info = [];\n');
+writeFileSync(join(tavernRoot, 'scripts', 'world-info.js'), 'export const worldInfoCache = new Map(), world_names = [], selected_world_info = [];\nexport const deleteWorldInfo = name => globalThis.deleteBookInTavern(name);\n');
 const worldInfo = await import(pathToFileURL(join(tavernRoot, 'scripts', 'world-info.js')));
 after(() => rmSync(tavernRoot, { recursive: true }));
 
@@ -46,6 +46,7 @@ function reset() {
     editorReloads: [],
     uuid: 0,
     settingsFail: false,
+    deleteFail: null,
     requests: [],
     selects: { world_info: fakeSelect(), world_editor_select: fakeSelect() },
   });
@@ -116,6 +117,12 @@ Object.assign(globalThis, {
       getWorldInfoNames: () => env.pageNames ?? Object.keys(env.books),
       loadWorldInfo: async name => env.books[name] ?? null,
     }),
+  },
+  // 酒馆的 deleteWorldInfo：成功时返回 true，请求失败时返回 false
+  deleteBookInTavern: async name => {
+    if (env.deleteFail === name || !env.books[name]) return false;
+    delete env.books[name];
+    return true;
   },
   getVariables: () => structuredClone(env.scriptVariables),
   updateVariablesWith: updater => {
@@ -659,6 +666,56 @@ test('从记录中移除只删记录', async () => {
   assert.deepEqual(io.readIndex(), {});
   assert.ok(env.books['示例世界书']);
   assert.equal(env.serverRegex.length, 2);
+});
+
+test('删除包：删去记录中的世界书和正则及记录，别的世界书和正则不动', async () => {
+  env.books['别的书'] = { entries: {} };
+  env.serverRegex = [nativeRegex('隐藏', { id: 'mine' })];
+  env.extensionSettings.regex = structuredClone(env.serverRegex);
+  await importAll(demoPackage());
+  assert.equal(env.serverRegex.length, 3);
+  const plan = await io.planRemoval('示例');
+  assert.deepEqual([plan.books, plan.regexes.length, plan.kept], [['示例世界书'], 2, []]);
+  const reloads = env.reloads;
+  assert.deepEqual(await io.removePackage('示例', plan), []);
+  assert.deepEqual(Object.keys(env.books), ['别的书']);
+  assert.deepEqual(env.serverRegex.map(script => script.id), ['mine'], '同名但不是导入的正则保留');
+  assert.deepEqual(io.readIndex(), {});
+  assert.equal(env.reloads, reloads + 1, '重新载入聊天，楼层按剩下的正则显示');
+});
+
+test('删除包：之后导入的包也在使用的项保留；较早的记录不妨碍删除', async () => {
+  await importAll(demoPackage());
+  const own = io.readIndex()['示例'];
+  const [, shared] = Object.entries(own.正则)[0];
+  io.updateRecord('后来', () => ({ ...own, 时间: '9999-01-01T00:00:00.000Z', 正则: { 甲: shared } }));
+  const plan = await io.planRemoval('示例');
+  assert.deepEqual(plan.books, []);
+  assert.equal(plan.regexes.length, 1);
+  assert.deepEqual(plan.kept, ['示例世界书', shared.名称]);
+  const later = await io.planRemoval('后来');
+  assert.deepEqual([later.books, later.kept], [['示例世界书'], []]);
+});
+
+test('删除包：本页正则与服务器不一致时什么都不删；世界书没删成时记录保留，可再删一次', async t => {
+  t.mock.method(console, 'warn', () => {});
+  await importAll(demoPackage());
+  const plan = await io.planRemoval('示例');
+  env.extensionSettings.regex.push(nativeRegex('未保存', { id: 'x' }));
+  await assert.rejects(io.removePackage('示例', plan), /本页的正则与服务器上的不一致/);
+  assert.ok(env.books['示例世界书']);
+  assert.equal(env.serverRegex.length, 2);
+
+  env.extensionSettings.regex.pop();
+  env.deleteFail = '示例世界书';
+  await assert.rejects(io.removePackage('示例', plan), /未能删除世界书“示例世界书”/);
+  assert.equal(env.serverRegex.length, 0);
+  assert.ok(io.readIndex()['示例']);
+  env.deleteFail = null;
+  const rest = await io.planRemoval('示例');
+  assert.deepEqual([rest.books, rest.regexes], [['示例世界书'], []]);
+  await io.removePackage('示例', rest);
+  assert.deepEqual([env.books, io.readIndex()], [{}, {}]);
 });
 
 test('新建包：只选一本世界书时全部配对，多本时按所属世界书；导出前用导入的规则校验', async () => {

@@ -6173,6 +6173,10 @@ function describeMismatch(page, server) {
   const fields = Object.keys({ ...page[index], ...server[index] }).filter((key) => !sameData(page[index]?.[key], server[index]?.[key]));
   return `第 ${index + 1} 条（${page[index]?.scriptName ?? "无名"}）的 ${fields.join("、")} 不同`;
 }
+function reportMismatch(location, server) {
+  logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), server)}`);
+  return "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试";
+}
 function isLocationAllowed(location) {
   const settings = st().extensionSettings;
   if (location.类型 === "全局") return true;
@@ -6432,8 +6436,8 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
   }
   const pageHasOwnWrite = plan.regexWritten && sameData(readRegexes(location), plan.regexWritten);
   if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
-    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
-    for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", "本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试");
+    const reason = reportMismatch(location, scripts);
+    for (const item of items) mark(item, item.状态 === "未确认" ? "未确认" : "未写入", reason);
     return;
   }
   if (!alreadySaved && !sameData(scripts, plan.regexBaseline)) {
@@ -6526,23 +6530,23 @@ async function writePending(pkg, plan, location, onProgress = () => {
   }
   if (regexes.length === 0) return;
   onProgress(total, total);
-  if (hasWrittenRegex(regexes)) await refreshRegexView(plan, location);
+  if (hasWrittenRegex(regexes)) await refreshRegexView(plan.notices, location, "正则未出现");
 }
 var hasWrittenRegex = (regexes) => regexes.some((item) => item.状态 === "已写入");
 var SELF_SYNCED_REGEX_LIST = ".bai-bai-regex-vue-list";
-async function refreshRegexView(plan, location) {
+async function refreshRegexView(notices, location, problem) {
   if (hostDocument.body.dataset.generating === "true") {
-    plan.notices.add("正则未出现，请在回复生成结束后刷新页面");
+    notices.add(`${problem}，请在回复生成结束后刷新页面`);
     return;
   }
   try {
     await st().reloadCurrentChat();
   } catch (error) {
-    logWarn("导入正则后重新载入聊天失败", error);
-    plan.notices.add("正则未出现，请刷新页面");
+    logWarn("更新正则后重新载入聊天失败", error);
+    notices.add(`${problem}，请刷新页面`);
     return;
   }
-  if (location.类型 !== "角色" && hostDocument.querySelector(SELF_SYNCED_REGEX_LIST)) plan.notices.add("正则未出现，请刷新页面");
+  if (location.类型 !== "角色" && hostDocument.querySelector(SELF_SYNCED_REGEX_LIST)) notices.add(`${problem}，请刷新页面`);
 }
 async function readPackageFile(file) {
   if (file.size > MAX_PACKAGE_BYTES) return { ok: false, errors: [`文件超过 ${MAX_PACKAGE_BYTES / 1024 / 1024} MB 上限，无法导入`] };
@@ -6623,6 +6627,7 @@ async function startImport(pkg, plan, location, onProgress) {
 var isPlanDone = (plan) => [...plan.books, ...plan.regexes].every((item) => item.状态 === "已写入");
 async function existingRegexIds(location) {
   if (!location) return /* @__PURE__ */ new Set();
+  if (location.类型 === "角色" && !st().characters.some((character) => character.avatar === location.avatar)) return /* @__PURE__ */ new Set();
   try {
     const scripts = location.类型 === "角色" ? await loadRegexes(location) : readRegexes(location);
     return new Set(scripts.map((script) => script.id));
@@ -6649,6 +6654,52 @@ async function loadInstalled() {
   const records = Object.entries(readIndex()).sort(([, a4], [, b]) => String(b.时间).localeCompare(String(a4.时间)));
   const regexIds = await Promise.all(records.map(([, record2]) => existingRegexIds(record2.位置)));
   return records.map(([name, record2], index) => ({ name, record: record2, ...describeRecord(record2, bookNames, regexIds[index]) }));
+}
+async function planRemoval(packageName) {
+  const records = readIndex();
+  const record2 = records[packageName];
+  const later = Object.values(records).filter((other) => String(other.时间) > String(record2.时间));
+  const laterBooks = new Set(later.flatMap((other) => Object.values(other.世界书 ?? {}).map((book) => book.名称)));
+  const laterIds = new Set(later.flatMap((other) => Object.values(other.正则 ?? {}).map((regex) => regex.id)));
+  const bookNames = new Set(st().getWorldInfoNames());
+  const regexIds = await existingRegexIds(record2.位置);
+  if (!regexIds) throw new Error("未能读取正则，请稍后重试");
+  const books = Object.values(record2.世界书 ?? {}).map((book) => book.名称).filter((name) => bookNames.has(name));
+  const regexes = Object.values(record2.正则 ?? {}).filter((regex) => regexIds.has(regex.id));
+  return {
+    location: record2.位置,
+    books: books.filter((name) => !laterBooks.has(name)),
+    regexes: regexes.filter((regex) => !laterIds.has(regex.id)),
+    kept: [...books.filter((name) => laterBooks.has(name)), ...regexes.filter((regex) => laterIds.has(regex.id)).map((regex) => regex.名称)]
+  };
+}
+async function deleteRegexes(location, ids) {
+  const scripts = await loadRegexes(location);
+  if (!pageMatchesServer(location, scripts)) throw new Error(reportMismatch(location, scripts));
+  const kept = scripts.filter((script) => !ids.has(script.id));
+  await writeRegexes(location, structuredClone(kept));
+  for (let attempt2 = 0; attempt2 < SAVE_CHECK_ATTEMPTS; attempt2 += 1) {
+    if (sameData(await loadRegexes(location), kept)) return;
+    await sleep(SAVE_CHECK_INTERVAL_MS);
+  }
+  throw new Error("未能确认正则已删除，请刷新页面后核对");
+}
+async function deleteBook(name) {
+  await flushWorldbook(name);
+  const { deleteWorldInfo } = await worldInfoModule();
+  if (!await deleteWorldInfo(name)) throw new Error(`未能删除世界书“${name}”`);
+  markWorldbookChanged();
+}
+async function removePackage(packageName, { location, books, regexes }) {
+  const notices = /* @__PURE__ */ new Set();
+  if (regexes.length > 0) await deleteRegexes(location, new Set(regexes.map((regex) => regex.id)));
+  try {
+    for (const name of books) await deleteBook(name);
+    removeRecord(packageName);
+  } finally {
+    if (regexes.length > 0) await refreshRegexView(notices, location, "正则列表未更新");
+  }
+  return [...notices];
 }
 async function packingSources() {
   const sources = [];
@@ -7391,7 +7442,16 @@ function Chips({ items }) {
     ] }, index);
   }) });
 }
-function PackageCard({ card, onRemove }) {
+function removalBody({ books, regexes, kept }) {
+  const lines = [];
+  if (books.length > 0) lines.push(`世界书：${books.join("、")}`);
+  if (regexes.length > 0) lines.push(`正则：${regexes.map((regex) => regex.名称).join("、")}`);
+  if (kept.length > 0) lines.push(`保留（之后导入的包也在使用）：${kept.join("、")}`);
+  lines.push("", "导入后对它们的修改一并删除，无法恢复。聊天内容和 GVU 数据保留。");
+  if (regexes.length > 0) lines.push("隐藏更新块的正则删除后，旧回复中的更新块会显示出来。");
+  return lines.join("\n");
+}
+function PackageCard({ card, deleting, busy, onDelete, onForget }) {
   const { record: record2 } = card;
   const meta = [record2.版本, record2.作者].filter(Boolean).join(" · ");
   return /* @__PURE__ */ a3("article", { class: "pk-card", children: [
@@ -7400,8 +7460,18 @@ function PackageCard({ card, onRemove }) {
         /* @__PURE__ */ a3("span", { class: "pk-card-name", children: card.name }),
         meta && /* @__PURE__ */ a3("span", { class: "pk-card-meta", children: meta })
       ] }),
-      /* @__PURE__ */ a3("span", { class: "pk-card-time num", children: formatTime(record2.时间) }),
-      /* @__PURE__ */ a3(Menu, { label: `${card.name}的更多操作`, title: card.name, items: [{ label: "从记录中移除", icon: "trash", danger: true, onSelect: onRemove }] })
+      /* @__PURE__ */ a3("span", { class: "pk-card-time num", role: deleting ? "status" : void 0, children: deleting ? "正在删除" : formatTime(record2.时间) }),
+      /* @__PURE__ */ a3(
+        Menu,
+        {
+          label: `${card.name}的更多操作`,
+          title: card.name,
+          items: [
+            { label: "仅移除记录", icon: "x", disabled: busy, onSelect: onForget },
+            { label: "删除世界书和正则", icon: "trash", danger: true, disabled: busy, onSelect: onDelete }
+          ]
+        }
+      )
     ] }),
     /* @__PURE__ */ a3("ul", { class: "pk-lines", children: [
       card.books.map((book) => /* @__PURE__ */ a3("li", { class: "pk-line", children: [
@@ -7426,10 +7496,11 @@ function PackageCard({ card, onRemove }) {
     ] })
   ] });
 }
-function InstalledView({ onImport, onCreate }) {
+function InstalledView({ onImport, onCreate, onBusy }) {
   const { confirm, layout } = usePanel();
   const [cards, setCards] = d2(null);
   const [failure, setFailure] = d2(null);
+  const [deleting, setDeleting] = d2(null);
   A2(() => {
     let alive = true;
     loadInstalled().then(
@@ -7440,14 +7511,33 @@ function InstalledView({ onImport, onCreate }) {
       alive = false;
     };
   }, []);
-  const remove = guarded("移除记录", async (name) => {
-    const ok2 = await confirm({ title: `从记录中移除“${name}”？`, body: "世界书和正则不会被删除。", confirmLabel: "移除", danger: true });
+  const forget = guarded("移除记录", async (name, body = "世界书和正则不会被删除。") => {
+    const ok2 = await confirm({ title: `从记录中移除“${name}”？`, body, confirmLabel: "移除", danger: true });
     if (!ok2) return;
     removeRecord(name);
     setCards((list) => list.filter((card) => card.name !== name));
   });
-  const createButton = /* @__PURE__ */ a3(Button, { icon: "plus", onClick: onCreate, children: "新建包" });
-  const importButton = /* @__PURE__ */ a3(Button, { kind: "primary", icon: "in", onClick: onImport, children: "导入" });
+  const remove = guarded("删除包", async (name) => {
+    const plan = await planRemoval(name);
+    if (plan.books.length + plan.regexes.length === 0) {
+      await forget(name, plan.kept.length > 0 ? "世界书和正则由之后导入的包使用，不会被删除。" : "世界书和正则均已不存在。");
+      return;
+    }
+    if (!await confirm({ title: `删除“${name}”？`, body: removalBody(plan), confirmLabel: "删除", danger: true })) return;
+    setDeleting(name);
+    onBusy(true);
+    try {
+      const notices = await removePackage(name, plan);
+      notifier.success(`已删除“${name}”`, "GVU");
+      for (const notice of notices) notifier.warning(notice, "GVU");
+    } finally {
+      onBusy(false);
+      setDeleting(null);
+      setCards(await loadInstalled());
+    }
+  });
+  const createButton = /* @__PURE__ */ a3(Button, { icon: "plus", disabled: deleting !== null, onClick: onCreate, children: "新建包" });
+  const importButton = /* @__PURE__ */ a3(Button, { kind: "primary", icon: "in", disabled: deleting !== null, onClick: onImport, children: "导入" });
   const emptyOnPhone = layout === "phone" && cards?.length === 0;
   const actions = emptyOnPhone ? null : /* @__PURE__ */ a3($2, { children: [
     createButton,
@@ -7464,7 +7554,17 @@ function InstalledView({ onImport, onCreate }) {
       importButton,
       createButton
     ] }) });
-  } else content = cards.map((card) => /* @__PURE__ */ a3(PackageCard, { card, onRemove: () => remove(card.name) }, card.name));
+  } else content = cards.map((card) => /* @__PURE__ */ a3(
+    PackageCard,
+    {
+      card,
+      deleting: deleting === card.name,
+      busy: deleting !== null,
+      onDelete: () => remove(card.name),
+      onForget: () => forget(card.name)
+    },
+    card.name
+  ));
   return /* @__PURE__ */ a3(Page, { crumb: ["GVU 包"], actions, children: content });
 }
 
@@ -7656,7 +7756,7 @@ function PackagePage() {
     busy.current = on;
     setLeaveGuard(
       on ? async () => {
-        notifier.info("正在导入，请稍候", "GVU");
+        notifier.info("操作尚未完成，请稍候", "GVU");
         return false;
       } : null
     );
@@ -7686,7 +7786,7 @@ function PackagePage() {
   let view;
   if (flow.kind === "import") view = /* @__PURE__ */ a3(ImportFlow, { file: flow.file, onPick: pickFile, onExit: home, onBusy }, flow.id);
   else if (flow.kind === "pack") view = /* @__PURE__ */ a3(PackFlow, { onExit: home });
-  else view = /* @__PURE__ */ a3(InstalledView, { onImport: pickFile, onCreate: () => setFlow({ kind: "pack" }) });
+  else view = /* @__PURE__ */ a3(InstalledView, { onImport: pickFile, onCreate: () => setFlow({ kind: "pack" }), onBusy });
   return /* @__PURE__ */ a3("div", { class: cx("pk-root", dragging && "is-drop"), ...dropHandlers, children: [
     view,
     /* @__PURE__ */ a3(

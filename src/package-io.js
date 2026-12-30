@@ -165,6 +165,12 @@ function describeMismatch(page, server) {
   return `第 ${index + 1} 条（${page[index]?.scriptName ?? '无名'}）的 ${fields.join('、')} 不同`;
 }
 
+/** 本页与服务器的正则不一致：细节写进调试页，返回给用户看的原因。 */
+function reportMismatch(location, server) {
+  logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), server)}`);
+  return '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试';
+}
+
 function isLocationAllowed(location) {
   const settings = st().extensionSettings;
   if (location.类型 === '全局') return true;
@@ -501,8 +507,8 @@ async function writeRegexGroup(pkg, plan, pendingItems, location, getScripts) {
   // 上次保存没有落盘时，本页已是那次写入后的列表：差异出自本次导入自己，照常重写，否则重试永远被拒、只能刷新页面
   const pageHasOwnWrite = plan.regexWritten && sameData(readRegexes(location), plan.regexWritten);
   if (!pageHasOwnWrite && !pageMatchesServer(location, scripts)) {
-    logWarn(`写入正则前核对不一致（${locationLabel(location)}）：${describeMismatch(readRegexes(location), scripts)}`);
-    for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', '本页的正则与服务器上的不一致（可能有尚未保存的修改，或在其他窗口改过），请稍候或刷新页面后重试');
+    const reason = reportMismatch(location, scripts);
+    for (const item of items) mark(item, item.状态 === '未确认' ? '未确认' : '未写入', reason);
     return;
   }
   if (!alreadySaved && !sameData(scripts, plan.regexBaseline)) {
@@ -606,7 +612,7 @@ export async function writePending(pkg, plan, location, onProgress = () => {}, c
   }
   if (regexes.length === 0) return;
   onProgress(total, total);
-  if (hasWrittenRegex(regexes)) await refreshRegexView(plan, location);
+  if (hasWrittenRegex(regexes)) await refreshRegexView(plan.notices, location, '正则未出现');
 }
 
 export const hasWrittenRegex = regexes => regexes.some(item => item.状态 === '已写入');
@@ -614,20 +620,20 @@ export const hasWrittenRegex = regexes => regexes.some(item => item.状态 === '
 /** 柏宝箱接管正则列表后，聊天载入时只同步角色正则，全局和预设正则要刷新页面才显示 */
 const SELF_SYNCED_REGEX_LIST = '.bai-bai-regex-vue-list';
 
-/** 重新载入当前聊天：SillyTavern 未公开刷新正则页面的接口，正则扩展在聊天载入时重绘列表，已显示的楼层也随之按新正则渲染（设计草稿第十二节第 11 项补充）。 */
-async function refreshRegexView(plan, location) {
+/** 重新载入当前聊天：SillyTavern 未公开刷新正则页面的接口，正则扩展在聊天载入时重绘列表，已显示的楼层也随之按新正则渲染（设计草稿第十二节第 11 项补充）。problem 是没有刷新成时提示的现象。 */
+async function refreshRegexView(notices, location, problem) {
   if (parentDocument.body.dataset.generating === 'true') {
-    plan.notices.add('正则未出现，请在回复生成结束后刷新页面');
+    notices.add(`${problem}，请在回复生成结束后刷新页面`);
     return;
   }
   try {
     await st().reloadCurrentChat();
   } catch (error) {
-    logWarn('导入正则后重新载入聊天失败', error);
-    plan.notices.add('正则未出现，请刷新页面');
+    logWarn('更新正则后重新载入聊天失败', error);
+    notices.add(`${problem}，请刷新页面`);
     return;
   }
-  if (location.类型 !== '角色' && parentDocument.querySelector(SELF_SYNCED_REGEX_LIST)) plan.notices.add('正则未出现，请刷新页面');
+  if (location.类型 !== '角色' && parentDocument.querySelector(SELF_SYNCED_REGEX_LIST)) notices.add(`${problem}，请刷新页面`);
 }
 
 // ── 导入流程（界面按顺序调用） ──
@@ -746,6 +752,8 @@ export const isPlanDone = plan => [...plan.books, ...plan.regexes].every(item =>
 /** 记录位置现有的正则 ID；读取失败时为 null，此时不判断是否已删除。全局和预设读本页内存：从服务器读要下载整份设置（含全部预设，常有数 MB），网速慢时包页会一直停在加载中。 */
 async function existingRegexIds(location) {
   if (!location) return new Set();
+  // 角色已删除，卡上的正则随之删除
+  if (location.类型 === '角色' && !st().characters.some(character => character.avatar === location.avatar)) return new Set();
   try {
     const scripts = location.类型 === '角色' ? await loadRegexes(location) : readRegexes(location);
     return new Set(scripts.map(script => script.id));
@@ -782,6 +790,70 @@ export async function loadInstalled() {
   const records = Object.entries(readIndex()).sort(([, a], [, b]) => String(b.时间).localeCompare(String(a.时间)));
   const regexIds = await Promise.all(records.map(([, record]) => existingRegexIds(record.位置)));
   return records.map(([name, record], index) => ({ name, record, ...describeRecord(record, bookNames, regexIds[index]) }));
+}
+
+// ── 删除包 ──
+
+/**
+ * 按导入记录列出删除一个包时要删的世界书和正则，只列仍存在的。
+ * 之后导入的包也登记了同一项时（覆盖了它），它已属于那个包，列在 kept 中，不删。
+ * @returns {Promise<{location: Location | null, books: string[], regexes: {名称: string, id: string}[], kept: string[]}>}
+ */
+export async function planRemoval(packageName) {
+  const records = readIndex();
+  const record = records[packageName];
+  const later = Object.values(records).filter(other => String(other.时间) > String(record.时间));
+  const laterBooks = new Set(later.flatMap(other => Object.values(other.世界书 ?? {}).map(book => book.名称)));
+  const laterIds = new Set(later.flatMap(other => Object.values(other.正则 ?? {}).map(regex => regex.id)));
+  const bookNames = new Set(st().getWorldInfoNames());
+  const regexIds = await existingRegexIds(record.位置);
+  if (!regexIds) throw new Error('未能读取正则，请稍后重试');
+  const books = Object.values(record.世界书 ?? {}).map(book => book.名称).filter(name => bookNames.has(name));
+  const regexes = Object.values(record.正则 ?? {}).filter(regex => regexIds.has(regex.id));
+  return {
+    location: record.位置,
+    books: books.filter(name => !laterBooks.has(name)),
+    regexes: regexes.filter(regex => !laterIds.has(regex.id)),
+    kept: [...books.filter(name => laterBooks.has(name)), ...regexes.filter(regex => laterIds.has(regex.id)).map(regex => regex.名称)],
+  };
+}
+
+/** 从目标位置删去这些 ID 的正则，其他正则不动，并读回确认已保存。 */
+async function deleteRegexes(location, ids) {
+  const scripts = await loadRegexes(location);
+  if (!pageMatchesServer(location, scripts)) throw new Error(reportMismatch(location, scripts));
+  const kept = scripts.filter(script => !ids.has(script.id));
+  await writeRegexes(location, structuredClone(kept));
+  for (let attempt = 0; attempt < SAVE_CHECK_ATTEMPTS; attempt += 1) {
+    if (sameData(await loadRegexes(location), kept)) return;
+    await sleep(SAVE_CHECK_INTERVAL_MS);
+  }
+  throw new Error('未能确认正则已删除，请刷新页面后核对');
+}
+
+/** 用酒馆自己的函数删除：它同时取消全局、角色和用户设定对这本书的绑定，并刷新名单和编辑器。 */
+async function deleteBook(name) {
+  await flushWorldbook(name);
+  const { deleteWorldInfo } = await worldInfoModule();
+  if (!(await deleteWorldInfo(name))) throw new Error(`未能删除世界书“${name}”`);
+  markWorldbookChanged();
+}
+
+/**
+ * 按 planRemoval 的结果删除，全部删完才移除记录；中途失败时抛出原因，记录留着，可再次删除剩下的。
+ * @returns {Promise<string[]>} 需要用户处理的提示
+ */
+export async function removePackage(packageName, { location, books, regexes }) {
+  const notices = new Set();
+  if (regexes.length > 0) await deleteRegexes(location, new Set(regexes.map(regex => regex.id)));
+  try {
+    for (const name of books) await deleteBook(name);
+    removeRecord(packageName);
+  } finally {
+    // 世界书没删成时，已删除的正则也要从页面上消失
+    if (regexes.length > 0) await refreshRegexView(notices, location, '正则列表未更新');
+  }
+  return [...notices];
 }
 
 // ── 新建包 ──

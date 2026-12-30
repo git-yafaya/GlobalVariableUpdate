@@ -1,4 +1,4 @@
-// GlobalVarUpdate（GVU）0.8.4：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
+// GlobalVarUpdate（GVU）0.8.5：全局世界书变量更新。由 build.mjs 生成，请勿直接修改。
 var __defProp = Object.defineProperty;
 var __export = (target2, all) => {
   for (var name in all)
@@ -6507,7 +6507,7 @@ var entryLines = (entries2, time) => entries2.length === 0 ? ["- 无"] : entries
 function reportText({ environment, checks, info, entries: entries2, previous: previous2 }) {
   const extensions = environment?.extensions;
   const lines = [
-    `GVU ${"0.8.4"} · SillyTavern ${environment?.tavern ?? UNKNOWN} · 酒馆助手 ${environment?.helper ?? UNKNOWN}`,
+    `GVU ${"0.8.5"} · SillyTavern ${environment?.tavern ?? UNKNOWN} · 酒馆助手 ${environment?.helper ?? UNKNOWN}`,
     ...isTauriTavern() ? [`运行环境：${tauriHost()}`] : [],
     `浏览器：${environment?.browser ?? UNKNOWN}`,
     `已启用的第三方扩展：${extensions ? extensions.join("、") || "无" : UNKNOWN}`,
@@ -6609,7 +6609,7 @@ function DebugPage() {
       ] })
     ] }) : /* @__PURE__ */ a3(Section, { title: "聊天", children: /* @__PURE__ */ a3(Empty, { icon: info.error ? "warn" : "db", title: info.error ? `读取失败：${info.error}` : "当前没有打开的聊天" }) }),
     /* @__PURE__ */ a3(Section, { title: "环境", children: /* @__PURE__ */ a3(Group, { children: [
-      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.8.4" }) }),
+      /* @__PURE__ */ a3(Row, { label: "GVU", children: /* @__PURE__ */ a3("span", { class: "muted num", children: "0.8.5" }) }),
       isTauriTavern() && /* @__PURE__ */ a3(Row, { label: "运行环境", children: /* @__PURE__ */ a3("span", { children: tauriHost() }) }),
       /* @__PURE__ */ a3(Row, { label: isTauriTavern() ? "SillyTavern 前端" : "SillyTavern", children: /* @__PURE__ */ a3("span", { class: "muted num", children: environment ? environment.tavern ?? UNKNOWN : "…" }) }),
       /* @__PURE__ */ a3(Row, { label: "酒馆助手", children: /* @__PURE__ */ a3("span", { class: "muted num", children: environment ? environment.helper ?? UNKNOWN : "…" }) })
@@ -9255,7 +9255,7 @@ function VersionRow() {
   const check = async () => {
     setState({ phase: "checking" });
     try {
-      const { latest, newer } = await checkForUpdate("0.8.4");
+      const { latest, newer } = await checkForUpdate("0.8.5");
       setState({ phase: newer ? "newer" : "latest", latest, installable: newer && canUpdate(latest) });
     } catch (error) {
       logWarn("检查更新失败", error);
@@ -9293,7 +9293,7 @@ function VersionRow() {
     error: "检查失败，请稍后再试"
   }[state2.phase];
   return /* @__PURE__ */ a3(Row, { label: "版本", hint, children: [
-    /* @__PURE__ */ a3("span", { class: "muted num", children: "0.8.4" }),
+    /* @__PURE__ */ a3("span", { class: "muted num", children: "0.8.5" }),
     state2.installable ? /* @__PURE__ */ a3(Button, { kind: "primary", size: "sm", disabled: state2.phase === "updating", onClick: update, children: state2.phase === "updating" ? "更新中" : "更新" }) : /* @__PURE__ */ a3(Button, { kind: "ghost", size: "sm", disabled: state2.phase === "checking", onClick: check, children: state2.phase === "checking" ? "检查中" : "检查更新" })
   ] });
 }
@@ -10317,8 +10317,8 @@ wandLabel.textContent = BUTTON_NAME;
 wandItem.append(wandIcon, wandLabel);
 wandItem.addEventListener("click", open);
 hostDocument.getElementById("extensionsMenu")?.append(wandItem);
-var updateResult = takeUpdateResult("0.8.4");
-if (updateResult === "updated") notifier.success(`已更新至 ${"0.8.4"}`);
+var updateResult = takeUpdateResult("0.8.5");
+if (updateResult === "updated") notifier.success(`已更新至 ${"0.8.5"}`);
 if (updateResult === "stale") notifier.warning("更新未生效，请刷新页面");
 window.addEventListener("pagehide", () => {
   destroyPanel();
